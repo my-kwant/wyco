@@ -1,0 +1,21 @@
+{
+    "name": "@wyco/evals",
+    "version": "0.1.0",
+    "private": true,
+    "type": "module",
+    "scripts": {
+        "build": "tsc",
+        "typecheck": "tsc --noEmit",
+        "test": "tsc && node --test test/*.test.ts",
+        "eval": "tsc && node dist/cli.js"
+    },
+    "dependencies": {
+        "@wyco/core": "workspace:*",
+        "rxjs": "^7.8.0",
+        "typescript": "^5.9.0"
+    },
+    "devDependencies": {
+        "@types/node": "^24.0.0",
+        "@types/react": "^19.0.0"
+    }
+}

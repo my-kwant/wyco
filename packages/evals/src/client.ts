@@ -1,0 +1,162 @@
+export interface ChatMessage {
+    role: "system" | "user" | "assistant";
+    content: string;
+}
+
+export interface ChatCompletionOptions {
+    baseUrl: string;
+    model: string;
+    apiKey?: string;
+    messages: ChatMessage[];
+    temperature?: number;
+    maxTokens?: number;
+    timeoutMs?: number;
+}
+
+export interface ChatCompletionResult {
+    model: string;
+    rawContent: string;
+    content: string;
+    reasoning: string | null;
+    latencyMs: number;
+    promptTokens: number | null;
+    completionTokens: number | null;
+    totalTokens: number | null;
+    tokensPerSec: number | null;
+    finishReason: string | null;
+}
+
+export async function resolveModel(
+    baseUrl: string,
+    configuredModel?: string,
+    apiKey?: string,
+): Promise<string> {
+    if (configuredModel && configuredModel.trim().length > 0) {
+        return configuredModel.trim();
+    }
+
+    const headers: Record<string, string> = {};
+    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+
+    const res = await fetch(`${baseUrl.replace(/\/$/, "")}/models`, {
+        headers,
+        signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) {
+        throw new Error(`GET ${baseUrl}/models failed: ${res.status} ${await res.text()}`);
+    }
+
+    const body = (await res.json()) as { data?: Array<{ id?: string }> };
+    const firstId = body.data?.[0]?.id;
+    if (!firstId) {
+        throw new Error(`No models returned by ${baseUrl}/models`);
+    }
+    return firstId;
+}
+
+/** Strip <think>...</think> reasoning blocks if the model emits them inline. */
+export function splitReasoning(raw: string): { content: string; reasoning: string | null } {
+    const thinkMatches = [...raw.matchAll(/<think>([\s\S]*?)<\/think>/gi)];
+    if (thinkMatches.length === 0) {
+        // Handle unclosed <think> tag if max_tokens cut off mid-thought
+        const openIdx = raw.search(/<think>/i);
+        if (openIdx !== -1) {
+            return {
+                content: raw.slice(0, openIdx).trim(),
+                reasoning: raw.slice(openIdx + "<think>".length).trim(),
+            };
+        }
+        return { content: raw.trim(), reasoning: null };
+    }
+
+    const reasoning = thinkMatches.map((m) => m[1].trim()).join("\n\n");
+    const content = raw.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+    return { content, reasoning };
+}
+
+/** Extract the best fenced code block (or raw trimmed body if unfenced). */
+export function extractCodeBlock(text: string, preferredLangs: readonly string[] = []): string {
+    const blocks = [...text.matchAll(/```([a-zA-Z0-9_-]*)\s*\n([\s\S]*?)```/g)].map((m) => ({
+        lang: (m[1] ?? "").toLowerCase(),
+        body: m[2].trim(),
+    }));
+
+    if (blocks.length === 0) {
+        return text.trim();
+    }
+
+    const lowerPreferred = preferredLangs.map((l) => l.toLowerCase());
+    for (const lang of lowerPreferred) {
+        const match = blocks.find((b) => b.lang === lang);
+        if (match) return match.body;
+    }
+
+    // Fall back to the last fenced block (models often show snippets then final answer)
+    return blocks[blocks.length - 1].body;
+}
+
+export async function chatCompletion(opts: ChatCompletionOptions): Promise<ChatCompletionResult> {
+    const url = `${opts.baseUrl.replace(/\/$/, "")}/chat/completions`;
+    const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+    };
+    if (opts.apiKey) headers.Authorization = `Bearer ${opts.apiKey}`;
+
+    const start = performance.now();
+    const res = await fetch(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+            model: opts.model,
+            messages: opts.messages,
+            temperature: opts.temperature ?? 0,
+            max_tokens: opts.maxTokens ?? 4096,
+        }),
+        signal: AbortSignal.timeout(opts.timeoutMs ?? 120_000),
+    });
+    const latencyMs = Math.round(performance.now() - start);
+
+    if (!res.ok) {
+        throw new Error(`POST ${url} failed: ${res.status} ${await res.text()}`);
+    }
+
+    const json = (await res.json()) as {
+        model?: string;
+        choices?: Array<{
+            finish_reason?: string | null;
+            message?: {
+                content?: string | null;
+                reasoning_content?: string | null;
+            };
+        }>;
+        usage?: {
+            prompt_tokens?: number;
+            completion_tokens?: number;
+            total_tokens?: number;
+        };
+    };
+
+    const choice = json.choices?.[0];
+    const rawContent = choice?.message?.content ?? "";
+    const split = splitReasoning(rawContent);
+    const reasoning = choice?.message?.reasoning_content?.trim() || split.reasoning;
+
+    const completionTokens = json.usage?.completion_tokens ?? null;
+    const tokensPerSec =
+        completionTokens !== null && latencyMs > 0
+            ? Number(((completionTokens / latencyMs) * 1000).toFixed(1))
+            : null;
+
+    return {
+        model: json.model ?? opts.model,
+        rawContent,
+        content: split.content,
+        reasoning,
+        latencyMs,
+        promptTokens: json.usage?.prompt_tokens ?? null,
+        completionTokens,
+        totalTokens: json.usage?.total_tokens ?? null,
+        tokensPerSec,
+        finishReason: choice?.finish_reason ?? null,
+    };
+}

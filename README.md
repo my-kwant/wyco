@@ -1,56 +1,66 @@
-# callus
+# wyco
 
-PNPM monorepo for the callus project, orchestrated with [Task](https://taskfile.dev).
+> *"with your consent, obviously"* — a local-first consent boundary and persistent software layer for AI agents.
 
-## Layout
+See [docs/design.md](docs/design.md) for the locked v1 architecture specification: the consent boundary, disclosure tiers, input constraints, two-layer `Signal<T>` / vanilla RxJS+React runtime, 2-bit DIFC model, and NAS Demo roadmap.
+
+## Workspace Layout
 
 ```
-callus/
-├── Taskfile.yml          # task runner entry points
-├── pnpm-workspace.yaml   # workspace globs: apps/*, packages/*
-├── tsconfig.base.json    # shared strict ESM TypeScript config
+wyco/
+├── Taskfile.yml          # Task runner entry points
+├── pnpm-workspace.yaml   # Workspace globs: apps/*, packages/*
+├── tsconfig.base.json    # Shared strict ESM TypeScript config
+├── docs/
+│   └── design.md         # Locked v1 architecture specification
 ├── apps/
-│   ├── daemon/           # @callus/daemon — background service
-│   ├── mcp-server/       # @callus/mcp-server — MCP server
-│   └── web-ui/           # @callus/web-ui — frontend (placeholder, see notes)
+│   ├── daemon/           # @wyco/daemon — Node/Hono control plane, gate, projector, DIFC, codegen
+│   ├── mcp-server/       # @wyco/mcp-server — MCP front-end for external agent harnesses (M5)
+│   └── web-ui/           # @wyco/web-ui — Trusted Shell + sandboxed iframe host (M5)
 └── packages/
-    ├── core/             # @callus/core — core library
-    └── shared/           # @callus/shared — shared utilities
+    ├── core/             # @wyco/core — Canonical Zod contracts, Signal<T>, wyco.json, wire frames
+    ├── evals/            # @wyco/evals — Local/remote LLM authoring benchmark suite
+    └── shared/           # @wyco/shared — Shared utilities (placeholder)
 ```
 
-All packages are ESM (`"type": "module"`), compiled with `tsc` to `dist/`, and
-currently `private: true` (nothing is published).
+All packages are ESM (`"type": "module"`), compiled with `tsc` to `dist/`, and currently `private: true`.
 
 ## Prerequisites
 
-- Node.js ≥ 22.6 (the `dev` scripts rely on native TypeScript type-stripping via `node --watch src/*.ts`)
-- pnpm 12.30.1 — pinned via `packageManager` in the root `package.json`; use corepack (`corepack enable`)
-- [Task](https://taskfile.dev) for the task runner (optional — the root `package.json` scripts mirror the tasks with plain pnpm)
+- **Node.js ≥ 22.6** (native TypeScript type-stripping and built-in `node --test`)
+- **pnpm 12.30.1** (pinned via `packageManager` in root `package.json`)
+- **Deno** (required for M4 `--deny-all` watcher workers)
+- **[Task](https://taskfile.dev)** (optional — root `package.json` scripts mirror every task with plain `pnpm`)
 
 ## Commands
 
 ```sh
-task install     # pnpm install
-task build       # pnpm -r build (all packages/apps)
-task typecheck   # pnpm -r --if-present typecheck
-task test        # pnpm -r --if-present test (no test scripts yet — add them per package)
-task dev         # pnpm -r --parallel --if-present dev (watch mode)
-task clean       # remove dist/ output everywhere
+pnpm install       # Install workspace dependencies (or: task install)
+pnpm build         # Build all packages and apps in topological order (or: task build)
+pnpm typecheck     # Type-check all packages and apps (or: task typecheck)
+pnpm test          # Run unit tests across the workspace (or: task test)
+pnpm eval          # Run wyco authoring evals against local/remote LLM (or: task eval)
+pnpm dev           # Run dev watchers in parallel (or: task dev)
+pnpm clean         # Remove dist/ output everywhere (or: task clean)
 ```
 
-Equivalent pnpm-only equivalents exist as root npm scripts (e.g. `pnpm build`).
+### Running Evaluations
 
-## Notes & next steps
+`@wyco/evals` targets any OpenAI-compatible endpoint (defaulting to `http://127.0.0.1:8080/v1` and auto-detecting the loaded model from `GET /v1/models`):
 
-- **Inter-package deps:** when a package needs another, add e.g.
-  `"@callus/core": "workspace:*"` to its `package.json` — `pnpm -r` then builds
-  them in topological order automatically.
-- **web-ui:** currently a plain-TS placeholder (`index.html` + `src/main.ts`).
-  Once you pick a framework, swap in Vite (`pnpm add -D vite` in `apps/web-ui`)
-  and replace the `build`/`dev` scripts; the DOM lib is already enabled in its
-  tsconfig.
-- **mcp-server:** placeholder entry point; add `@modelcontextprotocol/sdk` when
-  you're ready to implement tools/resources.
-- **Tests:** no test scripts are defined yet. When adding them, prefer
-  `node --test` (built into Node) so no extra tooling is needed, and the root
-  `task test` will pick them up via `--if-present`.
+```sh
+pnpm eval
+WYCO_EVAL_BASE_URL=http://127.0.0.1:8080/v1 WYCO_EVAL_TASKS=plan-nas-dashboard,watcher-nas-alerts pnpm eval
+```
+
+JSON reports are written to `packages/evals/results/` (gitignored).
+
+## Milestone Status
+
+- **M0 (Workspace & Daemon Scaffold):** Done
+- **M1 (Core Contracts & Wire Frames — `@wyco/core`):** Done (12 tests)
+- **Evals (`@wyco/evals` baseline on `qwen4-35b-a3b-gsq-rco-iq3_xxs`):** Done (3 grader tests; 5 tasks wired)
+- **M2 (Daemon Core — Projector, Validator, JSDoc Codegen, 2-bit DIFC, Rate Limiter, Audit, `wyco.yaml`):** Done (10 tests)
+- **M3 (`@wyco/sdk` + Mock NAS Server + stdio MCP transport):** Next
+- **M4 (Deno `--deny-all` Worker Supervisor + `esbuild` bundler):** Pending
+- **M5 (Trusted Shell, Strict-CSP Iframe Host, `/view/json`, `apps/mcp-server`):** Pending

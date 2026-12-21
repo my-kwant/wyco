@@ -1,5 +1,8 @@
 node_modules/
 dist/
+.eval-tmp/
+.wyco-tmp/
+packages/evals/results/*.json
 *.tsbuildinfo
 .env
 .env.*

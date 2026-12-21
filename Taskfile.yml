@@ -27,6 +27,11 @@ tasks:
     cmds:
       - pnpm -r --if-present test
 
+  eval:
+    desc: Run wyco authoring evaluations against the configured LLM endpoint
+    cmds:
+      - pnpm --filter @wyco/evals eval
+
   dev:
     desc: Run dev watchers in parallel
     cmds:
