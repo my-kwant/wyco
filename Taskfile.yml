@@ -1,0 +1,38 @@
+version: "3"
+
+tasks:
+  default:
+    desc: List available tasks
+    silent: true
+    cmds:
+      - task --list-all
+
+  install:
+    desc: Install workspace dependencies
+    cmds:
+      - pnpm install
+
+  build:
+    desc: Build all packages and apps (topologically ordered)
+    cmds:
+      - pnpm -r build
+
+  typecheck:
+    desc: Type-check all packages and apps
+    cmds:
+      - pnpm -r --if-present typecheck
+
+  test:
+    desc: Run tests across the workspace
+    cmds:
+      - pnpm -r --if-present test
+
+  dev:
+    desc: Run dev watchers in parallel
+    cmds:
+      - pnpm -r --parallel --if-present dev
+
+  clean:
+    desc: Remove build output
+    cmds:
+      - pnpm -r exec rm -rf dist

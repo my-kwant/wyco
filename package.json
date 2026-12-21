@@ -1,0 +1,21 @@
+{
+    "name": "callus",
+    "version": "1.0.0",
+    "private": true,
+    "type": "module",
+    "scripts": {
+        "build": "pnpm -r build",
+        "typecheck": "pnpm -r --if-present typecheck",
+        "test": "pnpm -r --if-present test",
+        "dev": "pnpm -r --parallel --if-present dev",
+        "clean": "pnpm -r exec rm -rf dist"
+    },
+    "devEngines": {
+        "packageManager": {
+            "name": "pnpm",
+            "version": "12.30.1",
+            "onFail": "download"
+        }
+    },
+    "packageManager": "pnpm@12.30.1"
+}
