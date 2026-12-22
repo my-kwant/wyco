@@ -4,10 +4,11 @@
     "private": true,
     "type": "module",
     "scripts": {
-        "build": "tsc",
+        "build": "tsc -p tsconfig.build.json",
         "typecheck": "tsc --noEmit",
-        "test": "tsc && node --test test/*.test.ts",
+        "test": "tsc -p tsconfig.build.json && node --test test/*.test.ts",
         "start": "node dist/index.js",
+        "pair": "node dist/pair.js",
         "dev": "node --watch src/index.ts"
     },
     "dependencies": {

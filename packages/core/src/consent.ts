@@ -1,33 +1,63 @@
 import { z } from "zod";
-import { TaintLabelSchema } from "./capability.js";
+import { CapabilityLabelSchema } from "./capability.js";
 
 /** Direct agent invocation channel: returned to LLM vs. Trusted Shell /view/json. */
 export const CallerChannelSchema = z.enum(["agent", "view_only"]);
 export type CallerChannel = z.infer<typeof CallerChannelSchema>;
 
-/** Individual recorded taint source inside an agent session's 2-bit DIFC ExposureState. */
-export const ExposureSourceSchema = z
-    .object({
-        source_id: z.string().min(1),
-        capability_id: z.string().min(1),
-        label: TaintLabelSchema,
-        disclosure_tier_id: z.string().min(1),
-        preview: z.string(),
-        declassified: z.boolean().default(false),
-    })
-    .strict();
-export type ExposureSource = z.infer<typeof ExposureSourceSchema>;
+/** What a caller is asking the user to decide. */
+export const ApprovalKindSchema = z.enum(["agent_call", "app_call", "props"]);
+export type ApprovalKind = z.infer<typeof ApprovalKindSchema>;
 
-/** Persistent 2-bit DIFC exposure state tracked per agent session. */
-export const ExposureStateSchema = z
+/**
+ * Lifecycle of an approval request.
+ * `awaiting_confirmation` decides whether the action runs; `awaiting_release` decides whether
+ * an already-held `sensitive` result reaches the agent. They are separate user decisions.
+ */
+export const ApprovalStatusSchema = z.enum([
+    "awaiting_confirmation",
+    "running",
+    "awaiting_release",
+    "released",
+    "collected",
+    "declined",
+    "failed",
+    "expired",
+]);
+export type ApprovalStatus = z.infer<typeof ApprovalStatusSchema>;
+
+export const ApprovalDecisionSchema = z.enum(["approve", "decline"]);
+export type ApprovalDecision = z.infer<typeof ApprovalDecisionSchema>;
+
+/** Which of the two decisions the user is answering (guards against answering an unseen one). */
+export const ApprovalStageSchema = z.enum(["confirmation", "release"]);
+export type ApprovalStage = z.infer<typeof ApprovalStageSchema>;
+
+/**
+ * Trusted-Shell-only view of a pending request. `input` and `payload` hold private values and
+ * must never be returned to an agent or written to the audit log.
+ */
+export const ApprovalRequestSchema = z
     .object({
-        session_id: z.string().min(1),
-        has_private_data: z.boolean(),
-        has_untrusted_input: z.boolean(),
-        sources: z.array(ExposureSourceSchema),
+        id: z.string().min(1),
+        kind: ApprovalKindSchema,
+        status: ApprovalStatusSchema,
+        required: z.enum(["none", "per_invocation", "typed_confirm"]),
+        /** Capability id, or the app id for a props update. Typed confirmation must match it. */
+        target: z.string().min(1),
+        disclosure_tier_id: z.string().min(1).optional(),
+        channel: CallerChannelSchema.optional(),
+        labels: z.array(CapabilityLabelSchema),
+        actor_id: z.string().min(1),
+        purpose: z.string(),
+        input: z.unknown(),
+        payload: z.unknown().optional(),
+        shell_error: z.string().optional(),
+        created_at: z.number().int().nonnegative(),
+        expires_at: z.number().int().nonnegative(),
     })
     .strict();
-export type ExposureState = z.infer<typeof ExposureStateSchema>;
+export type ApprovalRequest = z.infer<typeof ApprovalRequestSchema>;
 
 export const DecisionActorSchema = z.enum(["agent", "app"]);
 export type DecisionActor = z.infer<typeof DecisionActorSchema>;
@@ -36,11 +66,10 @@ export const DecisionOutcomeSchema = z.enum([
     "granted",
     "denied",
     "modified",
-    "declassified",
 ]);
 export type DecisionOutcome = z.infer<typeof DecisionOutcomeSchema>;
 
-/** Immutable audit log record for every gate decision, approval, and declassification. */
+/** Immutable audit log record for every gate decision, approval, and release. */
 export const DecisionRecordSchema = z
     .object({
         id: z.string().min(1),

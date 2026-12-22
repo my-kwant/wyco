@@ -130,13 +130,14 @@ servers:
                 input: { name: "smb" },
             });
             assert.equal(needConfirm.status, "awaiting_approval");
+            await gate.decideRequest(needConfirm.request_id!, "confirmation", "approve");
 
             const restarted = await gate.invokeAsApp({
                 appId: "app_nas_control_v1",
                 component: "view",
                 capabilityId: "nas.service.restart",
                 input: { name: "smb" },
-                confirmed: "per_invocation",
+                confirmationId: needConfirm.request_id,
             });
             assert.equal(restarted.status, "ok");
             assert.equal((restarted.signal?.value as { service: string }).service, "smb");

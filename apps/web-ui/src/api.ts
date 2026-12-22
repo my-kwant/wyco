@@ -1,23 +1,66 @@
 import type {
     ApplicationLifecycle,
     ApplicationManifest,
+    ApprovalDecision,
+    ApprovalRequest,
+    ApprovalStage,
     BoundaryAttestation,
     CapabilityDescriptor,
     ConfirmationMode,
     DecisionRecord,
-    ExposureState,
     NotificationLevel,
     Signal,
 } from "@wyco/core";
 
-const envDaemonUrl = (import.meta as unknown as { env?: Record<string, string> }).env
-    ?.VITE_WYCO_DAEMON_URL;
+/**
+ * The shell is always same-origin with the daemon (Vite proxies in development), so the
+ * HttpOnly session cookie is sent and no cross-origin access is needed.
+ */
+export const DAEMON_URL = window.location.origin;
 
-export const DAEMON_URL =
-    envDaemonUrl ??
-    (typeof window !== "undefined" && window.location.port !== "5173"
-        ? window.location.origin
-        : "http://127.0.0.1:3000");
+/** This browser has not been paired with the daemon, or its session ended. */
+export class NotPairedError extends Error {}
+
+async function getJson<T>(route: string): Promise<T> {
+    const res = await fetch(`${DAEMON_URL}${route}`);
+    if (res.status === 401) throw new NotPairedError();
+    if (!res.ok) throw new Error(`GET ${route} failed: ${res.status}`);
+    return (await res.json()) as T;
+}
+
+export async function pairShell(code: string): Promise<boolean> {
+    const res = await fetch(`${DAEMON_URL}/shell/pair`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code }),
+    });
+    return res.ok;
+}
+
+export interface PendingRequests {
+    requests: ApprovalRequest[];
+    errors: Array<{ capability_id: string; message: string; at: number }>;
+    agent_access: Record<string, "deny" | { allow_tiers: string[] }>;
+}
+
+export const fetchRequests = () => getJson<PendingRequests>("/requests");
+
+export async function decideRequest(
+    id: string,
+    stage: ApprovalStage,
+    decision: ApprovalDecision,
+    typed?: string,
+): Promise<void> {
+    const res = await fetch(`${DAEMON_URL}/requests/${encodeURIComponent(id)}/decide`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ stage, decision, ...(typed === undefined ? {} : { typed }) }),
+    });
+    if (!res.ok) {
+        const err = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(err.error ?? `Decision failed: ${res.status}`);
+    }
+}
 
 export interface AppSummary {
     id: string;
@@ -25,6 +68,7 @@ export interface AppSummary {
     manifest: ApplicationManifest;
     frozen: boolean;
     privileged: boolean;
+    approval_digest: string;
     props: Record<string, unknown>;
     requires_reapproval: boolean;
     escalation_reasons: string[];
@@ -70,16 +114,11 @@ export async function fetchCatalogue(): Promise<{
     capabilities: CapabilityDescriptor[];
     attestation: BoundaryAttestation;
 }> {
-    const res = await fetch(`${DAEMON_URL}/catalogue`);
-    if (!res.ok) throw new Error(`GET /catalogue failed: ${res.status}`);
-    return res.json();
+    return getJson("/catalogue");
 }
 
 export async function fetchApps(): Promise<AppSummary[]> {
-    const res = await fetch(`${DAEMON_URL}/apps`);
-    if (!res.ok) throw new Error(`GET /apps failed: ${res.status}`);
-    const data = (await res.json()) as { apps: AppSummary[] };
-    return data.apps;
+    return (await getJson<{ apps: AppSummary[] }>("/apps")).apps;
 }
 
 export async function fetchAppStatus(appId: string): Promise<AppStatusDetail> {
@@ -117,9 +156,11 @@ export async function submitAppSource(
     return res.json();
 }
 
-export async function approveApp(appId: string): Promise<unknown> {
+export async function approveApp(appId: string, digest: string): Promise<unknown> {
     const res = await fetch(`${DAEMON_URL}/apps/${encodeURIComponent(appId)}/approve`, {
         method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ digest }),
     });
     if (!res.ok) throw new Error(await res.text());
     return res.json();
@@ -138,38 +179,6 @@ export async function stopApp(appId: string): Promise<unknown> {
         method: "POST",
     });
     if (!res.ok) throw new Error(await res.text());
-    return res.json();
-}
-
-export async function fetchExposure(sessionId: string): Promise<ExposureState> {
-    const res = await fetch(`${DAEMON_URL}/exposure/${encodeURIComponent(sessionId)}`);
-    if (!res.ok) throw new Error(`GET /exposure failed: ${res.status}`);
-    return res.json();
-}
-
-export async function declassifyExposureSource(
-    sessionId: string,
-    sourceId: string,
-): Promise<ExposureState> {
-    const res = await fetch(`${DAEMON_URL}/exposure/${encodeURIComponent(sessionId)}/declassify`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ source_id: sourceId }),
-    });
-    if (!res.ok) {
-        const err = (await res.json().catch(() => ({ error: res.statusText }))) as {
-            error?: string;
-        };
-        throw new Error(err.error ?? `HTTP ${res.status}`);
-    }
-    return res.json();
-}
-
-export async function resetExposureSession(sessionId: string): Promise<ExposureState> {
-    const res = await fetch(`${DAEMON_URL}/exposure/${encodeURIComponent(sessionId)}/reset`, {
-        method: "POST",
-    });
-    if (!res.ok) throw new Error(`POST /exposure/reset failed: ${res.status}`);
     return res.json();
 }
 
@@ -192,13 +201,14 @@ export async function invokeAppOnce(params: {
     component: "view" | "watcher";
     capability_id: string;
     input: unknown;
-    confirmed?: ConfirmationMode;
+    confirmation_id?: string;
 }): Promise<{
     httpStatus: number;
     body: {
         status: "ok" | "awaiting_approval" | "rate_limited" | "error";
         signal?: Signal<unknown>;
         required_confirmation?: ConfirmationMode;
+        request_id?: string;
         code?: string;
         message?: string;
     };
@@ -222,13 +232,13 @@ export async function invokeAppStream(
         component: "view" | "watcher";
         capability_id: string;
         input: unknown;
-        confirmed?: ConfirmationMode;
+        confirmation_id?: string;
     },
     handlers: {
         onData: (signal: Signal<unknown>) => void;
         onComplete: () => void;
         onError: (code: string, message: string) => void;
-        onAwaitingApproval: (required: ConfirmationMode) => void;
+        onAwaitingApproval: (required: ConfirmationMode, requestId: string) => void;
     },
     signal: AbortSignal,
 ): Promise<void> {
@@ -243,11 +253,12 @@ export async function invokeAppStream(
         const body = (await res.json().catch(() => ({}))) as {
             status?: string;
             required_confirmation?: ConfirmationMode;
+            request_id?: string;
             code?: string;
             message?: string;
         };
-        if (body.status === "awaiting_approval" && body.required_confirmation) {
-            handlers.onAwaitingApproval(body.required_confirmation);
+        if (body.status === "awaiting_approval" && body.required_confirmation && body.request_id) {
+            handlers.onAwaitingApproval(body.required_confirmation, body.request_id);
             return;
         }
         handlers.onError(body.code ?? `HTTP_${res.status}`, body.message ?? res.statusText);

@@ -4,26 +4,27 @@ import type {
     CapabilityDescriptor,
     ConfirmationMode,
     DecisionRecord,
-    ExposureState,
 } from "@wyco/core";
 import {
     DAEMON_URL,
+    NotPairedError,
     approveApp,
-    declassifyExposureSource,
+    decideRequest,
     fetchAppStatus,
     fetchApps,
     fetchAudit,
     fetchCatalogue,
-    fetchExposure,
+    fetchRequests,
     fetchViewBundle,
     fetchViewJson,
+    pairShell,
     planApp,
-    resetExposureSession,
     startApp,
     stopApp,
     submitAppSource,
     type AppStatusDetail,
     type AppSummary,
+    type PendingRequests,
     type ViewJsonEntry,
     type WatcherNotification,
 } from "./api.js";
@@ -31,6 +32,7 @@ import {
     ConfirmationModal,
     type PendingConfirmation,
 } from "./components/ConfirmationModal.js";
+import { RequestsPanel } from "./components/RequestsPanel.js";
 import { SandboxedViewHost } from "./components/SandboxedViewHost.js";
 import {
     NAS_DEMO_MANIFEST,
@@ -38,9 +40,58 @@ import {
     NAS_DEMO_WATCHER_SOURCE,
 } from "./nasDemoSeed.js";
 
-const DEFAULT_SESSION_ID = "sess_mcp_default";
+type PairState = "checking" | "paired" | "unpaired";
+
+/** Redeems a one-time code from the URL fragment, which browsers never send to a server. */
+async function redeemPairingLink(): Promise<void> {
+    const code = new URLSearchParams(window.location.hash.slice(1)).get("pair");
+    if (!code) return;
+    window.history.replaceState(null, "", window.location.pathname);
+    await pairShell(code);
+}
+let pairing: Promise<void> | null = null;
 
 export default function App() {
+    const [pairState, setPairState] = useState<PairState>("checking");
+
+    useEffect(() => {
+        const check = async () => {
+            // Shared so React StrictMode's double effect does not spend the code twice
+            pairing ??= redeemPairingLink();
+            await pairing.catch(() => {});
+            try {
+                await fetchRequests();
+                setPairState("paired");
+            } catch (err) {
+                setPairState(err instanceof NotPairedError ? "unpaired" : "paired");
+            }
+        };
+        const onHashChange = () => {
+            pairing = null;
+            void check();
+        };
+        void check();
+        window.addEventListener("hashchange", onHashChange);
+        return () => window.removeEventListener("hashchange", onHashChange);
+    }, []);
+
+    if (pairState === "checking") return null;
+    if (pairState === "unpaired") {
+        return (
+            <div className="shell-root">
+                <h1>wyco — Trusted Shell</h1>
+                <p>This browser is not signed in to the wyco daemon.</p>
+                <p>
+                    Run <code>pnpm shell:pair</code> in the wyco folder and open the link it prints.
+                    Each link works once, for 5 minutes.
+                </p>
+            </div>
+        );
+    }
+    return <Shell onUnpaired={() => setPairState("unpaired")} />;
+}
+
+function Shell({ onUnpaired }: { onUnpaired: () => void }) {
     const [capabilities, setCapabilities] = useState<CapabilityDescriptor[]>([]);
     const [attestation, setAttestation] = useState<BoundaryAttestation | null>(null);
     const [apps, setApps] = useState<AppSummary[]>([]);
@@ -51,7 +102,7 @@ export default function App() {
         bundle: string;
         props: Record<string, unknown>;
     } | null>(null);
-    const [exposure, setExposure] = useState<ExposureState | null>(null);
+    const [pending, setPending] = useState<PendingRequests | null>(null);
     const [viewJson, setViewJson] = useState<ViewJsonEntry[]>([]);
     const [notifications, setNotifications] = useState<WatcherNotification[]>([]);
     const [audit, setAudit] = useState<DecisionRecord[]>([]);
@@ -65,17 +116,17 @@ export default function App() {
 
     const refreshAll = useCallback(async () => {
         try {
-            const [cat, appList, exp, vj, records] = await Promise.all([
+            const [cat, appList, reqs, vj, records] = await Promise.all([
                 fetchCatalogue(),
                 fetchApps(),
-                fetchExposure(DEFAULT_SESSION_ID),
+                fetchRequests(),
                 fetchViewJson(),
                 fetchAudit(),
             ]);
             setCapabilities(cat.capabilities);
             setAttestation(cat.attestation);
             setApps(appList);
-            setExposure(exp);
+            setPending(reqs);
             setViewJson(vj);
             setAudit(records.slice(-20).reverse());
             setBannerError(null);
@@ -87,11 +138,15 @@ export default function App() {
                 setSelectedStatus(detail);
             }
         } catch (err) {
+            if (err instanceof NotPairedError) {
+                onUnpaired();
+                return;
+            }
             setBannerError(
                 `Cannot reach wyco daemon at ${DAEMON_URL}: ${err instanceof Error ? err.message : String(err)}`,
             );
         }
-    }, [selectedAppId]);
+    }, [selectedAppId, onUnpaired]);
 
     useEffect(() => {
         void refreshAll();
@@ -103,6 +158,11 @@ export default function App() {
         es.addEventListener("view_json", (ev) => {
             const entry = JSON.parse((ev as MessageEvent<string>).data) as ViewJsonEntry;
             setViewJson((prev) => [entry, ...prev].slice(0, 30));
+        });
+        es.addEventListener("requests", () => {
+            void fetchRequests()
+                .then(setPending)
+                .catch(() => {});
         });
         es.addEventListener("open_app", (ev) => {
             const payload = JSON.parse((ev as MessageEvent<string>).data) as {
@@ -138,6 +198,7 @@ export default function App() {
             capabilityId: string,
             input: unknown,
             required: ConfirmationMode,
+            requestId: string,
         ): Promise<boolean> =>
             new Promise((resolve) => {
                 setPendingConfirm({
@@ -145,9 +206,20 @@ export default function App() {
                     capabilityId,
                     input,
                     required,
-                    resolve: (approved) => {
+                    resolve: (approved, typed) => {
                         setPendingConfirm(null);
-                        resolve(approved);
+                        void decideRequest(
+                            requestId,
+                            "confirmation",
+                            approved ? "approve" : "decline",
+                            typed,
+                        ).then(
+                            () => resolve(approved),
+                            (err: unknown) => {
+                                setBannerError(err instanceof Error ? err.message : String(err));
+                                resolve(false);
+                            },
+                        );
                     },
                 });
             }),
@@ -168,8 +240,12 @@ export default function App() {
         }
     };
 
-    const handleApprove = async (appId: string) => {
-        await approveApp(appId);
+    const handleApprove = async (app: AppSummary) => {
+        try {
+            await approveApp(app.id, app.approval_digest);
+        } catch (err) {
+            setBannerError(err instanceof Error ? err.message : String(err));
+        }
         await refreshAll();
     };
 
@@ -190,22 +266,6 @@ export default function App() {
         const bundle = await fetchViewBundle(appId);
         const appObj = apps.find((a) => a.id === appId);
         setMountedView({ appId, bundle, props: appObj?.props ?? {} });
-    };
-
-    const handleDeclassify = async (sourceId: string) => {
-        try {
-            const next = await declassifyExposureSource(DEFAULT_SESSION_ID, sourceId);
-            setExposure(next);
-            await refreshAll();
-        } catch (err) {
-            setBannerError(err instanceof Error ? err.message : String(err));
-        }
-    };
-
-    const handleResetSession = async () => {
-        const next = await resetExposureSession(DEFAULT_SESSION_ID);
-        setExposure(next);
-        await refreshAll();
     };
 
     return (
@@ -292,11 +352,21 @@ export default function App() {
                                     </div>
                                 )}
 
+                                {(!app.frozen || app.requires_reapproval) &&
+                                    Object.keys(app.props).length > 0 && (
+                                        <details>
+                                            <summary>Starting props set by the agent</summary>
+                                            <pre className="code-box">
+                                                {JSON.stringify(app.props, null, 2)}
+                                            </pre>
+                                        </details>
+                                    )}
+
                                 <div className="app-actions">
                                     {(!app.frozen || app.requires_reapproval) && (
                                         <button
                                             className="btn btn-primary"
-                                            onClick={() => void handleApprove(app.id)}
+                                            onClick={() => void handleApprove(app)}
                                         >
                                             Approve &amp; Freeze Manifest
                                         </button>
@@ -352,69 +422,9 @@ export default function App() {
                     )}
                 </section>
 
-                {/* Right column: 2-bit DIFC, /view/json, Notifications, Gated Errors, Audit */}
+                {/* Right column: agent requests, /view/json, Notifications, Gated Errors, Audit */}
                 <section className="panel">
-                    <h2>2-Bit DIFC Session Exposure</h2>
-                    {exposure && (
-                        <div className="exposure-box">
-                            <div className="exposure-flags">
-                                <span
-                                    className={`badge ${exposure.has_private_data ? "badge-warn" : "badge-ok"}`}
-                                >
-                                    has_private_data: {String(exposure.has_private_data)}
-                                </span>
-                                <span
-                                    className={`badge ${exposure.has_untrusted_input ? "badge-danger" : "badge-ok"}`}
-                                >
-                                    has_untrusted_input: {String(exposure.has_untrusted_input)}
-                                </span>
-                                <button
-                                    className="btn btn-secondary btn-sm"
-                                    onClick={() => void handleResetSession()}
-                                >
-                                    Reset Session
-                                </button>
-                            </div>
-                            {exposure.sources.length === 0 ? (
-                                <p className="muted">Clean session — no agent-channel reads yet.</p>
-                            ) : (
-                                <ul className="source-list">
-                                    {exposure.sources.map((s) => (
-                                        <li key={s.source_id}>
-                                            <div>
-                                                <strong>{s.capability_id}</strong> ({s.disclosure_tier_id}){" "}
-                                                <span className={`tag tag-${s.label}`}>{s.label}</span>
-                                                <div className="muted">{s.preview}</div>
-                                            </div>
-                                            {s.label === "sensitive" ? (
-                                                s.declassified ? (
-                                                    <span className="badge badge-neutral">
-                                                        Declassified
-                                                    </span>
-                                                ) : (
-                                                    <button
-                                                        className="btn btn-secondary btn-sm"
-                                                        onClick={() =>
-                                                            void handleDeclassify(s.source_id)
-                                                        }
-                                                    >
-                                                        Declassify
-                                                    </button>
-                                                )
-                                            ) : (
-                                                <span
-                                                    className="badge badge-danger"
-                                                    title="Humans cannot reliably audit text for hidden prompt injections"
-                                                >
-                                                    Locked (untrusted)
-                                                </span>
-                                            )}
-                                        </li>
-                                    ))}
-                                </ul>
-                            )}
-                        </div>
-                    )}
+                    <RequestsPanel pending={pending} onDecided={refreshAll} onError={setBannerError} />
 
                     <h2>Trusted Path: /view/json (0 bytes to LLM)</h2>
                     {viewJson.length === 0 ? (

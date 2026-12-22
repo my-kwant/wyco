@@ -1,27 +1,31 @@
+import crypto from "node:crypto";
 import {
     ApplicationManifestSchema,
     type ApplicationLifecycle,
     type ApplicationManifest,
+    type ApprovalDecision,
+    type ApprovalStage,
+    type ApprovalStatus,
     type CallerChannel,
     type CapabilityDescriptor,
     type ConfirmationMode,
     type DecisionRecord,
-    type ExposureState,
     type NotificationLevel,
     type Signal,
     type SignalSource,
     type TaintLabel,
 } from "@wyco/core";
+import { ApprovalBroker, ApprovalError } from "./approvals.js";
 import { AuditLog } from "./audit.js";
 import {
     generateComponentEnvironment,
     mergeConstraintSchemas,
     type GeneratedComponentEnvironment,
 } from "./codegen.js";
-import { ExposureTracker } from "./difc.js";
+import { agentCallPolicy, requiredConfirmationForApp } from "./difc.js";
 import { projectValue } from "./projector.js";
 import { SlidingWindowRateLimiter } from "./ratelimit.js";
-import { CapabilityRegistry } from "./registry.js";
+import { CapabilityRegistry, type RegisteredCapability } from "./registry.js";
 import type { DiskAppStore } from "./storage.js";
 import { SchemaValidator } from "./validator.js";
 
@@ -60,6 +64,8 @@ export interface GateInvokeResult {
     signal?: Signal<unknown>;
     signals?: Signal<unknown>[];
     required_confirmation?: ConfirmationMode;
+    /** Identifies the pending user decision. Never proof that it was approved. */
+    request_id?: string;
     retry_after_ms?: number;
     channel?: CallerChannel;
     code?: string;
@@ -147,9 +153,36 @@ export function diffManifestEscalation(
     return reasons;
 }
 
+export type PropsUpdateResult =
+    | { status: "ok"; props: Record<string, unknown> }
+    | { status: "awaiting_approval"; required_confirmation: ConfirmationMode; request_id: string }
+    | { status: "error"; code: string; message: string };
+
+export interface PropsAppliedEvent {
+    app_id: string;
+    props: Record<string, unknown>;
+    open: boolean;
+}
+
+export interface ShellErrorEntry {
+    capability_id: string;
+    message: string;
+    at: number;
+}
+
+/** Larger results must use a narrower tier; nobody can meaningfully preview them. */
+const MAX_RELEASE_BYTES = 256 * 1024;
+
+/** Raised instead of upstream errors, whose text may contain private values. */
+const GENERIC_CALL_FAILURE = {
+    status: "error",
+    code: "CALL_FAILED",
+    message: "The capability call failed. Details are available to the user in the Trusted Shell.",
+} as const;
+
 export interface WycoGateOptions {
     registry?: CapabilityRegistry;
-    exposure?: ExposureTracker;
+    approvals?: ApprovalBroker;
     validator?: SchemaValidator;
     rateLimiter?: SlidingWindowRateLimiter;
     audit?: AuditLog;
@@ -160,11 +193,11 @@ export interface WycoGateOptions {
 /**
  * Policy Enforcement Point (PEP) for wyco.
  * Governs planning, manifest freezing, input/output validation, FieldMask projection,
- * 2-bit DIFC escalation (agent + app), rate limiting, disk persistence, and audit logging.
+ * the direct agent call policy, application DIFC, rate limiting, disk persistence, and audit logging.
  */
 export class WycoGate {
     readonly registry: CapabilityRegistry;
-    readonly exposure: ExposureTracker;
+    readonly approvals: ApprovalBroker;
     readonly validator: SchemaValidator;
     readonly rateLimiter: SlidingWindowRateLimiter;
     readonly audit: AuditLog;
@@ -173,12 +206,14 @@ export class WycoGate {
     private readonly apps = new Map<string, AppRecord>();
     private readonly viewJsonEntries: ViewJsonEntry[] = [];
     private readonly viewJsonListeners = new Set<(entry: ViewJsonEntry) => void>();
+    private readonly propsListeners = new Set<(ev: PropsAppliedEvent) => void>();
+    private readonly shellErrors: ShellErrorEntry[] = [];
     private readonly notifyRateLimitPerMinute: number;
     private seqCounter = 0;
 
     constructor(opts: WycoGateOptions = {}) {
         this.registry = opts.registry ?? new CapabilityRegistry();
-        this.exposure = opts.exposure ?? new ExposureTracker();
+        this.approvals = opts.approvals ?? new ApprovalBroker();
         this.validator = opts.validator ?? new SchemaValidator();
         this.rateLimiter = opts.rateLimiter ?? new SlidingWindowRateLimiter();
         this.audit = opts.audit ?? new AuditLog();
@@ -214,6 +249,11 @@ export class WycoGate {
                 // Keep app recallable even if a referenced MCP server is currently offline
             }
 
+            // Re-derive pending escalations so a restart cannot hide one from the user
+            const escalationReasons = item.frozenManifest
+                ? diffManifestEscalation(item.frozenManifest, item.plannedManifest, descriptors)
+                : [];
+
             const record: AppRecord = {
                 id: item.id,
                 lifecycle: item.lifecycle,
@@ -222,8 +262,8 @@ export class WycoGate {
                 environments,
                 sources: item.sources,
                 props: item.props,
-                requiresReapproval: item.frozenManifest === null,
-                escalationReasons: [],
+                requiresReapproval: item.frozenManifest === null || escalationReasons.length > 0,
+                escalationReasons,
                 updatedAt: item.updated_at,
             };
             this.apps.set(record.id, record);
@@ -248,6 +288,37 @@ export class WycoGate {
         });
     }
 
+    /**
+     * An app is privileged if either its running or its proposed manifest is, so proposing a
+     * capability-free manifest cannot unlock props on the approved app that is still running.
+     */
+    private isRecordPrivileged(record: AppRecord): boolean {
+        return (
+            this.isAppPrivileged(record.plannedManifest) ||
+            (record.frozenManifest !== null && this.isAppPrivileged(record.frozenManifest))
+        );
+    }
+
+    /** Digest of exactly what the shell displays for approval. */
+    approvalDigest(record: AppRecord): string {
+        return crypto
+            .createHash("sha256")
+            .update(JSON.stringify([record.plannedManifest, record.props]))
+            .digest("hex");
+    }
+
+    onPropsApplied(listener: (ev: PropsAppliedEvent) => void): () => void {
+        this.propsListeners.add(listener);
+        return () => {
+            this.propsListeners.delete(listener);
+        };
+    }
+
+    /** Upstream failures from agent calls. Trusted Shell only. */
+    listShellErrors(): ShellErrorEntry[] {
+        return this.shellErrors.map((e) => ({ ...e }));
+    }
+
     /** Saves compiled source files onto the app record and disk store. */
     recordAppSource(appId: string, sources: { watcher?: string; view?: string }): AppRecord {
         const record = this.apps.get(appId);
@@ -263,76 +334,84 @@ export class WycoGate {
 
     /**
      * Validates and updates agent-authored `props` for a view component.
-     * - Frictionless for zero-capability / non-privileged views.
-     * - Gated like a `mutating` action under 2-bit DIFC when the app holds privileged capabilities
-     *   (preventing untrusted prompt injections from steering privileged capability inputs via props).
+     * - Frictionless for apps with no privileged capability.
+     * - Otherwise an agent's update waits for the user, who sees the new values first.
      */
     updateAppProps(params: {
         appId: string;
         props: Record<string, unknown>;
-        sessionId?: string;
-        confirmed?: ConfirmationMode;
-    }):
-        | { status: "ok"; props: Record<string, unknown> }
-        | { status: "awaiting_approval"; required_confirmation: ConfirmationMode }
-        | { status: "error"; code: string; message: string } {
-        const record = this.apps.get(params.appId);
-        if (!record) {
-            return {
-                status: "error",
-                code: "APP_NOT_FOUND",
-                message: `Application "${params.appId}" not found`,
-            };
+        actor: "agent" | "shell";
+        actorId?: string;
+        /** Open the app in the shell once the update is applied. */
+        open?: boolean;
+    }): PropsUpdateResult {
+        const check = this.checkProps(params.appId, params.props);
+        if (!check.ok) return check.error;
+
+        if (params.actor === "agent" && this.isRecordPrivileged(check.record)) {
+            const request_id = this.approvals.create({
+                kind: "props",
+                status: "awaiting_confirmation",
+                required: "per_invocation",
+                target: params.appId,
+                actorId: params.actorId ?? "agent",
+                purpose: check.record.plannedManifest.purpose,
+                input: { props: params.props, open: params.open ?? false },
+            });
+            return { status: "awaiting_approval", required_confirmation: "per_invocation", request_id };
         }
 
-        const viewComp = record.plannedManifest.components.view;
-        if (!viewComp) {
-            return {
-                status: "error",
-                code: "NO_VIEW",
-                message: `Application "${params.appId}" has no view component`,
-            };
-        }
+        return this.applyProps(
+            check.record,
+            params.props,
+            params.open ?? false,
+            params.actorId ?? params.actor,
+        );
+    }
 
-        if (viewComp.props_schema) {
-            const check = this.validator.validate(viewComp.props_schema, params.props);
-            if (!check.ok) {
-                return {
-                    status: "error",
-                    code: "INVALID_PROPS",
-                    message: check.errors.join("; "),
-                };
-            }
-        }
+    private checkProps(
+        appId: string,
+        props: Record<string, unknown>,
+    ):
+        | { ok: true; record: AppRecord }
+        | { ok: false; error: { status: "error"; code: string; message: string } } {
+        const fail = (code: string, message: string) => ({
+            ok: false as const,
+            error: { status: "error" as const, code, message },
+        });
+        const record = this.apps.get(appId);
+        if (!record) return fail("APP_NOT_FOUND", `Application "${appId}" not found`);
 
-        const privileged = this.isAppPrivileged(record.plannedManifest);
-        if (privileged && params.sessionId) {
-            const req = this.exposure.requiredConfirmationForAgent(
-                params.sessionId,
-                { labels: [], effect: "mutating" },
-                "agent",
-            );
-            if (!this.satisfiesConfirmation(req, params.confirmed)) {
-                return {
-                    status: "awaiting_approval",
-                    required_confirmation: req,
-                };
-            }
-        }
+        const view = record.plannedManifest.components.view;
+        if (!view) return fail("NO_VIEW", `Application "${appId}" has no view component`);
 
-        record.props = structuredClone(params.props);
+        if (view.props_schema) {
+            const res = this.validator.validate(view.props_schema, props);
+            if (!res.ok) return fail("INVALID_PROPS", res.errors.join("; "));
+        }
+        return { ok: true, record };
+    }
+
+    private applyProps(
+        record: AppRecord,
+        props: Record<string, unknown>,
+        open: boolean,
+        actorId: string,
+    ): PropsUpdateResult {
+        record.props = structuredClone(props);
         record.updatedAt = Date.now();
         this.persistApp(record);
-
         this.audit.record({
-            actor: params.sessionId ? "agent" : "app",
-            actor_id: params.sessionId ?? params.appId,
+            actor: "agent",
+            actor_id: actorId,
             purpose: record.plannedManifest.purpose,
-            action: `update_props:${params.appId}`,
+            action: `update_props:${record.id}`,
             outcome: "granted",
-            details: { privileged },
+            details: { privileged: this.isRecordPrivileged(record) },
         });
-
+        for (const cb of this.propsListeners) {
+            cb({ app_id: record.id, props: structuredClone(props), open });
+        }
         return { status: "ok", props: structuredClone(record.props) };
     }
 
@@ -347,7 +426,7 @@ export class WycoGate {
             id: record.id,
             lifecycle: record.lifecycle,
             frozen: record.frozenManifest !== null,
-            privileged: this.isAppPrivileged(record.plannedManifest),
+            privileged: this.isRecordPrivileged(record),
             manifest: structuredClone(record.plannedManifest),
             sources: structuredClone(record.sources),
             props: structuredClone(record.props),
@@ -470,10 +549,17 @@ export class WycoGate {
         };
     }
 
-    approveApp(appId: string): { app: AppRecord; decision: DecisionRecord } {
+    /**
+     * Freezes the planned manifest. Pass the digest the user was shown so a plan swapped in
+     * between display and click is rejected.
+     */
+    approveApp(appId: string, expectedDigest?: string): { app: AppRecord; decision: DecisionRecord } {
         const record = this.apps.get(appId);
         if (!record) {
             throw new Error(`Application "${appId}" not found`);
+        }
+        if (expectedDigest !== undefined && expectedDigest !== this.approvalDigest(record)) {
+            throw new ApprovalError("CONFLICT", "The application changed since it was displayed");
         }
 
         record.frozenManifest = structuredClone(record.plannedManifest);
@@ -531,7 +617,7 @@ export class WycoGate {
                 purpose: app.frozenManifest.purpose,
                 action: "watcher_emit",
                 outcome: "denied",
-                details: { errors: validation.errors },
+                details: { reason: "invalid_output", error_count: validation.errors.length },
             });
             return {
                 ok: false,
@@ -577,7 +663,6 @@ export class WycoGate {
     checkNotify(
         appId: string,
         level: NotificationLevel,
-        message: string,
         nowMs = Date.now(),
     ): { allowed: boolean; retryAfterMs: number } {
         const rl = this.rateLimiter.checkAndConsume(
@@ -601,7 +686,7 @@ export class WycoGate {
                 purpose: "local_notification",
                 action: "notify",
                 outcome: "granted",
-                details: { level, preview: message.slice(0, 120) },
+                details: { level },
             });
         }
         return { allowed: rl.allowed, retryAfterMs: rl.retryAfterMs };
@@ -612,7 +697,8 @@ export class WycoGate {
         component: "view" | "watcher";
         capabilityId: string;
         input: unknown;
-        confirmed?: ConfirmationMode;
+        /** Id of a confirmation the user already approved for this exact call. */
+        confirmationId?: string;
         nowMs?: number;
     }): Promise<GateInvokeResult> {
         const app = this.apps.get(params.appId);
@@ -680,18 +766,14 @@ export class WycoGate {
         }
 
         // Enforce app-level DIFC & manifest confirmation rules before consuming rate-limit quota
-        const requiredConfirm = this.exposure.requiredConfirmationForApp(
+        const requiredConfirm = requiredConfirmationForApp(
             manifest,
             reg.descriptor,
             grant,
             this.registry.descriptorsMap(),
         );
-        if (!this.satisfiesConfirmation(requiredConfirm, params.confirmed)) {
-            return {
-                status: "awaiting_approval",
-                required_confirmation: requiredConfirm,
-            };
-        }
+        const pending = this.requireAppConfirmation(params, manifest, reg, grant.tier, requiredConfirm);
+        if (pending) return pending;
 
         // Enforce rate limit
         if (grant.max_calls_per_minute !== undefined) {
@@ -768,12 +850,17 @@ export class WycoGate {
         component: "view" | "watcher";
         capabilityId: string;
         input: unknown;
-        confirmed?: ConfirmationMode;
+        /** Id of a confirmation the user already approved for this exact call. */
+        confirmationId?: string;
         signal?: AbortSignal;
         nowMs?: number;
     }): Promise<
         | { status: "ok"; stream: AsyncIterable<Signal<unknown>> }
-        | { status: "awaiting_approval"; required_confirmation: ConfirmationMode }
+        | {
+              status: "awaiting_approval";
+              required_confirmation: ConfirmationMode;
+              request_id?: string;
+          }
         | { status: "rate_limited"; retry_after_ms: number; code: string; message: string }
         | { status: "error"; code: string; message: string }
     > {
@@ -832,18 +919,14 @@ export class WycoGate {
             };
         }
 
-        const requiredConfirm = this.exposure.requiredConfirmationForApp(
+        const requiredConfirm = requiredConfirmationForApp(
             manifest,
             reg.descriptor,
             grant,
             this.registry.descriptorsMap(),
         );
-        if (!this.satisfiesConfirmation(requiredConfirm, params.confirmed)) {
-            return {
-                status: "awaiting_approval",
-                required_confirmation: requiredConfirm,
-            };
-        }
+        const pending = this.requireAppConfirmation(params, manifest, reg, grant.tier, requiredConfirm);
+        if (pending) return pending;
 
         if (grant.max_calls_per_minute !== undefined) {
             const rl = this.rateLimiter.checkAndConsume(
@@ -919,14 +1002,69 @@ export class WycoGate {
         return { status: "ok", stream };
     }
 
+    /**
+     * Returns a pending result unless the user already confirmed this exact call. Workers have
+     * no way to wait for a person, so only view calls create a decision for the shell.
+     */
+    private requireAppConfirmation(
+        params: {
+            appId: string;
+            component: "view" | "watcher";
+            capabilityId: string;
+            input: unknown;
+            confirmationId?: string;
+        },
+        manifest: ApplicationManifest,
+        reg: RegisteredCapability,
+        tierId: string,
+        required: ConfirmationMode,
+    ): {
+        status: "awaiting_approval";
+        required_confirmation: ConfirmationMode;
+        request_id?: string;
+    } | null {
+        if (required === "none") return null;
+        const binding = JSON.stringify([
+            params.appId,
+            params.component,
+            params.capabilityId,
+            tierId,
+            required,
+            params.input ?? null,
+        ]);
+        if (this.approvals.consumeAppConfirmation(params.confirmationId, binding)) return null;
+
+        const result = { status: "awaiting_approval" as const, required_confirmation: required };
+        if (params.component !== "view") return result;
+        return {
+            ...result,
+            request_id: this.approvals.create({
+                kind: "app_call",
+                status: "awaiting_confirmation",
+                required,
+                target: params.capabilityId,
+                tierId,
+                labels: reg.descriptor.labels,
+                actorId: params.appId,
+                purpose: manifest.purpose,
+                input: params.input,
+                binding,
+            }),
+        };
+    }
+
+    /**
+     * Direct agent call. The decision depends only on the capability, tier, channel and the
+     * user's settings (design §4). Calls needing a decision return a `request_id` to collect.
+     */
     async invokeAsAgent(params: {
-        sessionId: string;
         capabilityId: string;
         tier?: string;
         channel: CallerChannel;
         input: unknown;
         purpose: string;
-        confirmed?: ConfirmationMode;
+        /** Self-reported label for the audit log. Never affects the decision. */
+        actorId?: string;
     }): Promise<GateInvokeResult> {
         const reg = this.registry.get(params.capabilityId);
         if (!reg) {
@@ -938,13 +1076,26 @@ export class WycoGate {
         }
 
         const tierId = params.tier ?? reg.descriptor.tier_order[0] ?? "full";
-        const tierSpec = reg.descriptor.tiers[tierId];
-        if (!tierSpec) {
+        if (!Object.hasOwn(reg.descriptor.tiers, tierId)) {
             return {
                 status: "error",
                 code: "INVALID_TIER",
                 message: `Capability "${params.capabilityId}" has no tier "${tierId}"`,
             };
+        }
+
+        const actorId = params.actorId ?? "agent";
+        const policy = agentCallPolicy(reg.descriptor, tierId, params.channel, reg.agentAccess);
+        if (!policy.allowed) {
+            this.audit.record({
+                actor: "agent",
+                actor_id: actorId,
+                purpose: params.purpose,
+                action: `invoke:${params.capabilityId}`,
+                outcome: "denied",
+                details: { tier: tierId, channel: params.channel, reason: policy.code },
+            });
+            return { status: "error", code: policy.code, message: policy.message };
         }
 
         const inputCheck = this.validator.validateInput(
@@ -960,60 +1111,108 @@ export class WycoGate {
             };
         }
 
-        const requiredConfirm = this.exposure.requiredConfirmationForAgent(
-            params.sessionId,
-            reg.descriptor,
-            params.channel,
-        );
-        if (!this.satisfiesConfirmation(requiredConfirm, params.confirmed)) {
+        const request = {
+            kind: "agent_call" as const,
+            target: params.capabilityId,
+            tierId,
+            channel: params.channel,
+            labels: reg.descriptor.labels,
+            actorId,
+            purpose: params.purpose,
+            input: params.input,
+        };
+        const call = { ...params, tierId, actorId };
+
+        if (policy.confirm !== "none") {
             return {
                 status: "awaiting_approval",
-                required_confirmation: requiredConfirm,
+                required_confirmation: policy.confirm,
+                request_id: this.approvals.create({
+                    ...request,
+                    status: "awaiting_confirmation",
+                    required: policy.confirm,
+                }),
+                channel: params.channel,
             };
         }
 
-        if (!reg.invoker) {
+        if (policy.release) this.approvals.assertCapacity();
+        const result = await this.runAgentCall(reg, call, policy.release);
+        if (!result.ok) return { ...GENERIC_CALL_FAILURE };
+
+        if (policy.release) {
             return {
-                status: "error",
-                code: "NO_INVOKER",
-                message: `Capability "${params.capabilityId}" has no runtime invoker attached`,
+                status: "awaiting_approval",
+                required_confirmation: "per_invocation",
+                request_id: this.approvals.create({
+                    ...request,
+                    status: "awaiting_release",
+                    required: "none",
+                    payload: result.signal,
+                }),
+                channel: params.channel,
             };
         }
+        return {
+            status: "ok",
+            channel: params.channel,
+            // `view_only` results go to the shell; the caller never receives them
+            ...(params.channel === "agent" ? { signal: result.signal } : {}),
+        };
+    }
 
-        const raw = await reg.invoker(params.input);
-        const projected = projectValue(raw, tierSpec);
-        const taintLabels = reg.descriptor.labels.filter(
-            (l): l is TaintLabel => l === "sensitive" || l === "untrusted",
-        );
-
-        const signal: Signal<unknown> = {
-            value: projected,
-            sources: [
-                {
-                    capability_id: reg.descriptor.id,
-                    disclosure_tier_id: tierId,
-                    labels: taintLabels,
-                },
-            ],
-            timestamp: Date.now(),
-            seq: this.seqCounter++,
+    /** Runs an agent call that policy or the user has cleared to run. */
+    private async runAgentCall(
+        reg: RegisteredCapability,
+        call: {
+            capabilityId: string;
+            tierId: string;
+            channel: CallerChannel;
+            input: unknown;
+            purpose: string;
+            actorId: string;
+        },
+        held: boolean,
+    ): Promise<{ ok: true; signal: Signal<unknown> } | { ok: false; error: string }> {
+        const fail = (error: string) => {
+            this.shellErrors.push({ capability_id: call.capabilityId, message: error, at: Date.now() });
+            if (this.shellErrors.length > 50) this.shellErrors.shift();
+            return { ok: false as const, error };
         };
 
-        // Only `channel: "agent"` taints the agent session; `view_only` goes to Trusted Shell `/view/json`
-        if (params.channel === "agent" && taintLabels.length > 0) {
-            const previewStr = JSON.stringify(projected).slice(0, 200);
-            this.exposure.recordAgentRead(params.sessionId, {
-                capability_id: reg.descriptor.id,
-                labels: reg.descriptor.labels,
-                disclosure_tier_id: tierId,
-                preview: previewStr,
-            });
-        } else if (params.channel === "view_only") {
+        let signal: Signal<unknown>;
+        try {
+            if (!reg.invoker) throw new Error("Capability has no runtime invoker attached");
+            const raw = await firstEmission(reg.invoker, call.input);
+            signal = {
+                value: projectValue(raw, reg.descriptor.tiers[call.tierId]),
+                sources: [
+                    {
+                        capability_id: reg.descriptor.id,
+                        disclosure_tier_id: call.tierId,
+                        labels: reg.descriptor.labels.filter(
+                            (l): l is TaintLabel => l === "sensitive" || l === "untrusted",
+                        ),
+                    },
+                ],
+                timestamp: Date.now(),
+                seq: this.seqCounter++,
+            };
+        } catch (err) {
+            return fail(err instanceof Error ? err.message : String(err));
+        }
+        if (held && Buffer.byteLength(JSON.stringify(signal)) > MAX_RELEASE_BYTES) {
+            return fail(
+                `Result is larger than ${MAX_RELEASE_BYTES / 1024} KB and cannot be previewed; use a narrower tier`,
+            );
+        }
+
+        if (call.channel === "view_only") {
             const entry: ViewJsonEntry = {
                 id: `vj_${Date.now()}_${this.seqCounter}`,
-                session_id: params.sessionId,
+                session_id: call.actorId,
                 capability_id: reg.descriptor.id,
-                purpose: params.purpose,
+                purpose: call.purpose,
                 signal,
                 at: Date.now(),
             };
@@ -1026,38 +1225,94 @@ export class WycoGate {
 
         this.audit.record({
             actor: "agent",
-            actor_id: params.sessionId,
-            purpose: params.purpose,
-            action: `invoke:${params.capabilityId}`,
+            actor_id: call.actorId,
+            purpose: call.purpose,
+            action: `invoke:${call.capabilityId}`,
             outcome: "granted",
-            details: { tier: tierId, channel: params.channel },
+            details: { tier: call.tierId, channel: call.channel, ...(held ? { held: true } : {}) },
         });
-
-        return { status: "ok", signal, channel: params.channel };
+        return { ok: true, signal };
     }
 
-    declassifySource(sessionId: string, sourceId: string): ExposureState {
-        const { state, source } = this.exposure.declassifySource(sessionId, sourceId);
+    /**
+     * Applies a decision made in the Trusted Shell. The daemon runs the stored input itself,
+     * so nothing the caller sends later can change what was approved.
+     */
+    async decideRequest(
+        id: string,
+        stage: ApprovalStage,
+        decision: ApprovalDecision,
+        typed?: string,
+    ): Promise<{ status: ApprovalStatus }> {
+        const req = this.approvals.decide(id, stage, decision, typed);
         this.audit.record({
-            actor: "agent",
-            actor_id: sessionId,
-            purpose: "user_declassification",
-            action: `declassify:${source.capability_id}`,
-            outcome: "declassified",
-            details: { source_id: source.source_id, tier: source.disclosure_tier_id },
+            actor: req.kind === "app_call" ? "app" : "agent",
+            actor_id: req.actorId,
+            purpose: req.purpose,
+            action: `${stage === "release" ? "release" : "confirm"}:${req.target}`,
+            outcome: decision === "approve" ? "granted" : "denied",
+            details: { kind: req.kind, ...(req.tierId ? { tier: req.tierId } : {}) },
         });
-        return state;
-    }
+        if (decision === "decline" || stage === "release" || req.kind === "app_call") {
+            return { status: req.status };
+        }
 
-    private satisfiesConfirmation(
-        required: ConfirmationMode,
-        provided?: ConfirmationMode,
-    ): boolean {
-        const rank: Record<ConfirmationMode, number> = {
-            none: 0,
-            per_invocation: 1,
-            typed_confirm: 2,
-        };
-        return rank[provided ?? "none"] >= rank[required];
+        if (req.kind === "props") {
+            const { props, open } = req.input as { props: Record<string, unknown>; open: boolean };
+            // The app may have been replanned while the request waited
+            const check = this.checkProps(req.target, props);
+            if (!check.ok) {
+                this.approvals.fail(id, check.error.message);
+                return { status: "failed" };
+            }
+            this.applyProps(check.record, props, open, req.actorId);
+            this.approvals.complete(id, "released");
+            return { status: "released" };
+        }
+
+        const reg = this.registry.get(req.target);
+        const tierId = req.tierId ?? "full";
+        const channel = req.channel ?? "agent";
+        const policy = reg && agentCallPolicy(reg.descriptor, tierId, channel, reg.agentAccess);
+        if (!reg || !policy?.allowed) {
+            this.approvals.fail(id, "Capability is no longer available to agents");
+            return { status: "failed" };
+        }
+
+        const result = await this.runAgentCall(
+            reg,
+            {
+                capabilityId: req.target,
+                tierId,
+                channel,
+                input: req.input,
+                purpose: req.purpose,
+                actorId: req.actorId,
+            },
+            policy.release,
+        );
+        if (!result.ok) {
+            this.approvals.fail(id, result.error);
+            return { status: "failed" };
+        }
+        const status = policy.release ? "awaiting_release" : "released";
+        this.approvals.complete(id, status, channel === "agent" ? result.signal : undefined);
+        return { status };
+    }
+}
+
+/** A direct agent call returns one fixed value, so a stream is reduced to its first emission. */
+async function firstEmission(
+    invoker: NonNullable<RegisteredCapability["invoker"]>,
+    input: unknown,
+): Promise<unknown> {
+    const abort = new AbortController();
+    const raw = await invoker(input, abort.signal);
+    if (raw === null || typeof raw !== "object" || !(Symbol.asyncIterator in raw)) return raw;
+    try {
+        for await (const value of raw as AsyncIterable<unknown>) return value;
+        throw new Error("Stream ended without a value");
+    } finally {
+        abort.abort();
     }
 }

@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import {
     chatCompletion,
     extractCodeBlock,
@@ -6,6 +9,16 @@ import {
 } from "./client.js";
 
 const DAEMON_URL = (process.env.WYCO_DAEMON_URL ?? "http://127.0.0.1:3000").replace(/\/$/, "");
+/** Same agent credential the MCP server uses; it cannot approve or read runtime data. */
+const AGENT_TOKEN =
+    process.env.WYCO_AGENT_TOKEN ??
+    fs
+        .readFileSync(
+            path.join(process.env.WYCO_STATE_DIR ?? path.join(os.homedir(), ".wyco"), "agent-token"),
+            "utf8",
+        )
+        .trim();
+const AUTH = { Authorization: `Bearer ${AGENT_TOKEN}` };
 const LLM_BASE_URL = (process.env.WYCO_EVAL_BASE_URL ?? "http://127.0.0.1:8080/v1").replace(
     /\/$/,
     "",
@@ -20,7 +33,7 @@ async function main() {
     console.log(`[wyco-qwen-demo] Daemon: ${DAEMON_URL}`);
 
     // 1. Discover capability schemas ONLY (0 bytes of user data!)
-    const catRes = await fetch(`${DAEMON_URL}/catalogue`);
+    const catRes = await fetch(`${DAEMON_URL}/catalogue`, { headers: AUTH });
     if (!catRes.ok) {
         throw new Error(`Cannot reach daemon /catalogue at ${DAEMON_URL}: ${catRes.status}`);
     }
@@ -87,7 +100,7 @@ async function main() {
         const jsonText = extractCodeBlock(res.content, ["json"]);
         const postRes = await fetch(`${DAEMON_URL}/apps/plan`, {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: { "Content-Type": "application/json", ...AUTH },
             body: jsonText,
         });
         const body = await postRes.json();
@@ -159,7 +172,7 @@ async function main() {
         const watcherCode = extractCodeBlock(res.content, ["ts", "typescript"]);
         const srcRes = await fetch(`${DAEMON_URL}/apps/${encodeURIComponent(appId)}/source`, {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: { "Content-Type": "application/json", ...AUTH },
             body: JSON.stringify({ watcher: watcherCode }),
         });
         const body = await srcRes.json();
@@ -225,7 +238,7 @@ async function main() {
         const viewCode = extractCodeBlock(res.content, ["tsx", "ts", "typescript"]);
         const srcRes = await fetch(`${DAEMON_URL}/apps/${encodeURIComponent(appId)}/source`, {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: { "Content-Type": "application/json", ...AUTH },
             body: JSON.stringify({ view: viewCode }),
         });
         const body = await srcRes.json();
@@ -249,7 +262,7 @@ async function main() {
     }
 
     console.log(`\n🎉 Qwen successfully planned, authored, and compiled "${appId}" with 0 bytes of user data!`);
-    console.log(`👉 Open the Trusted Shell at ${DAEMON_URL}/ to review, approve, start the Deno watcher, and mount Qwen's sandboxed NAS dashboard!`);
+    console.log(`👉 Open the Trusted Shell at ${DAEMON_URL}/ (not signed in? run: pnpm shell:pair) to review, approve, start the Deno watcher, and mount Qwen's sandboxed NAS dashboard!`);
 }
 
 main().catch((err) => {

@@ -4,6 +4,7 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+    DaemonAuth,
     McpServerManager,
     WorkerSupervisor,
     WycoGate,
@@ -21,13 +22,23 @@ describe("M5 North Star End-to-End: Full NAS Demo HTTP + View Bundle + Deno Watc
 
         const mcp = new McpServerManager();
         const supervisor = new WorkerSupervisor(gate);
-        const app = createDaemonApp(gate, supervisor);
+        const auth = new DaemonAuth();
+        const daemon = createDaemonApp(gate, supervisor, { auth });
+        const as = (token: string) => ({
+            request: (route: string, init: RequestInit = {}) =>
+                daemon.request(route, {
+                    ...init,
+                    headers: { ...init.headers, Authorization: `Bearer ${token}` },
+                }),
+        });
+        const agent = as(auth.agentToken);
+        const app = as(auth.shellToken);
 
         try {
             await mcp.connectAll(gate.registry, path.dirname(configPath));
 
             // 1. Agent discovers schemas only
-            const catRes = await app.request("/catalogue");
+            const catRes = await agent.request("/catalogue");
             assert.equal(catRes.status, 200);
             const cat = (await catRes.json()) as {
                 capabilities: Array<{ id: string }>;
@@ -36,7 +47,7 @@ describe("M5 North Star End-to-End: Full NAS Demo HTTP + View Bundle + Deno Watc
             assert.equal(cat.attestation.governed_capabilities, 5);
 
             // 2. Agent submits wyco.json plan
-            const planRes = await app.request("/apps/plan", {
+            const planRes = await agent.request("/apps/plan", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
@@ -89,7 +100,7 @@ describe("M5 North Star End-to-End: Full NAS Demo HTTP + View Bundle + Deno Watc
             assert.equal(planRes.status, 200);
 
             // 3. Agent submits BOTH watcher.ts and view.tsx; daemon typechecks & bundles both
-            const srcRes = await app.request("/apps/app_nas_control_v1/source", {
+            const srcRes = await agent.request("/apps/app_nas_control_v1/source", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
@@ -154,6 +165,10 @@ export default function NasDashboard() {
             // 5. User approves manifest in Trusted Shell -> view-bundle now served (self-contained JS)
             const approveRes = await app.request("/apps/app_nas_control_v1/approve", {
                 method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    digest: gate.approvalDigest(gate.getApp("app_nas_control_v1")!),
+                }),
             });
             assert.equal(approveRes.status, 200);
 
@@ -190,12 +205,11 @@ export default function NasDashboard() {
             }
             assert.equal(ready, true, "Watcher should emit temp & capacity alerts");
 
-            // 7. view_only direct call populates /view/json without tainting agent session
-            const vjInvoke = await app.request("/invoke/agent", {
+            // 7. view_only direct call populates /view/json and returns nothing to the agent
+            const vjInvoke = await agent.request("/invoke/agent", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
-                    session_id: "sess_demo_e2e",
                     capability_id: "nas.files.read",
                     tier: "full",
                     channel: "view_only",
@@ -204,17 +218,13 @@ export default function NasDashboard() {
                 }),
             });
             assert.equal(vjInvoke.status, 200);
+            assert.doesNotMatch(await vjInvoke.text(), /snapshot_042/);
 
             const vjList = (await (await app.request("/view/json")).json()) as {
                 entries: Array<{ capability_id: string; signal: { value: { content: string } } }>;
             };
             assert.equal(vjList.entries.length, 1);
             assert.match(vjList.entries[0].signal.value.content, /snapshot_042/);
-
-            const exp = (await (await app.request("/exposure/sess_demo_e2e")).json()) as {
-                has_private_data: boolean;
-            };
-            assert.equal(exp.has_private_data, false);
 
             // 8. Kill-switch stops watcher cleanly
             const stopRes = await app.request("/apps/app_nas_control_v1/stop", {

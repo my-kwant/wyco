@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
     CapabilityRegistry,
-    ErrCannotEndorseUntrusted,
-    ExposureTracker,
+    DaemonAuth,
     SlidingWindowRateLimiter,
     WycoGate,
+    agentCallPolicy,
     createDaemonApp,
     generateComponentEnvironment,
     parseWycoYaml,
@@ -272,63 +272,83 @@ describe("Environment codegen (.d.ts with JSDoc constraints & tier narrowing)", 
     });
 });
 
-describe("2-bit DIFC ExposureTracker & declassification", () => {
-    it("enforces full agent escalation matrix and rejects untrusted declassification", () => {
-        const tracker = new ExposureTracker();
-        const sess = tracker.getOrCreateSession("sess_test");
-        assert.equal(sess.has_private_data, false);
-        assert.equal(sess.has_untrusted_input, false);
+describe("Direct agent call policy (design §4)", () => {
+    const read = (...labels: Array<"sensitive" | "untrusted" | "external">) => ({
+        labels,
+        effect: "none" as const,
+    });
+    const effect = (e: "mutating" | "destructive") => ({ labels: [], effect: e });
 
-        const sensitiveRead = { labels: ["sensitive"] as const, effect: "none" as const };
-        const mutating = { labels: [] as const, effect: "mutating" as const };
-        const destructive = { labels: [] as const, effect: "destructive" as const };
-        const external = { labels: ["external"] as const, effect: "mutating" as const };
-
-        // Clean state: only destructive requires per_invocation
-        assert.equal(tracker.requiredConfirmationForAgent("sess_test", sensitiveRead, "agent"), "none");
-        assert.equal(tracker.requiredConfirmationForAgent("sess_test", external, "agent"), "none");
-        assert.equal(tracker.requiredConfirmationForAgent("sess_test", destructive, "agent"), "per_invocation");
-
-        // Sensitive read -> external requires per_invocation
-        const afterSens = tracker.recordAgentRead("sess_test", {
-            capability_id: "nas.shares.list",
-            labels: ["sensitive"],
-            disclosure_tier_id: "metadata_only",
-            preview: "2 shares",
+    it("applies the default table, taking the strictest matching row", () => {
+        const allow = { allowed: true, confirm: "none", release: false };
+        assert.deepEqual(agentCallPolicy(read(), "full", "agent"), allow);
+        assert.deepEqual(agentCallPolicy(read("untrusted"), "full", "agent"), allow);
+        assert.deepEqual(agentCallPolicy(read("sensitive"), "full", "view_only"), allow);
+        assert.deepEqual(agentCallPolicy(read("sensitive"), "full", "agent"), {
+            ...allow,
+            release: true,
         });
-        assert.equal(afterSens.has_private_data, true);
-        assert.equal(tracker.requiredConfirmationForAgent("sess_test", external, "agent"), "per_invocation");
-
-        // Untrusted read -> mutating, external, AND sensitive agent-channel reads require confirmation;
-        // sensitive + untrusted + external/destructive -> typed_confirm!
-        const afterUntrusted = tracker.recordAgentRead("sess_test", {
-            capability_id: "github.list_issues",
-            labels: ["untrusted", "external"],
-            disclosure_tier_id: "full",
-            preview: "issue #1",
+        assert.deepEqual(agentCallPolicy(read("sensitive", "external"), "full", "agent"), {
+            allowed: true,
+            confirm: "per_invocation",
+            release: true,
         });
-        assert.equal(afterUntrusted.has_untrusted_input, true);
-        assert.equal(tracker.requiredConfirmationForAgent("sess_test", mutating, "agent"), "per_invocation");
-        assert.equal(tracker.requiredConfirmationForAgent("sess_test", sensitiveRead, "agent"), "per_invocation");
-        assert.equal(tracker.requiredConfirmationForAgent("sess_test", sensitiveRead, "view_only"), "none");
-        assert.equal(tracker.requiredConfirmationForAgent("sess_test", external, "agent"), "typed_confirm");
-        assert.equal(tracker.requiredConfirmationForAgent("sess_test", destructive, "agent"), "typed_confirm");
+        assert.equal(confirmOf(agentCallPolicy(read("external"), "full", "view_only")), "per_invocation");
+        assert.equal(confirmOf(agentCallPolicy(effect("mutating"), "full", "agent")), "per_invocation");
+        assert.equal(confirmOf(agentCallPolicy(effect("destructive"), "full", "agent")), "typed_confirm");
+        assert.equal(agentCallPolicy(effect("mutating"), "full", "view_only").allowed, false);
+    });
 
-        // Declassifying sensitive succeeds and drops has_private_data
-        const sensSrc = afterUntrusted.sources.find((s) => s.label === "sensitive")!;
-        const untrustedSrc = afterUntrusted.sources.find((s) => s.label === "untrusted")!;
-
-        const afterDeclass = tracker.declassifySource("sess_test", sensSrc.source_id);
-        assert.equal(afterDeclass.state.has_private_data, false);
-        assert.equal(afterDeclass.state.has_untrusted_input, true);
-
-        // Clearing untrusted MUST throw ErrCannotEndorseUntrusted
-        assert.throws(
-            () => tracker.declassifySource("sess_test", untrustedSrc.source_id),
-            ErrCannotEndorseUntrusted,
+    it("honours user settings per tier but never relaxes destructive calls", () => {
+        const access = { allow_tiers: ["count"] };
+        assert.deepEqual(agentCallPolicy(read("sensitive", "external"), "count", "agent", access), {
+            allowed: true,
+            confirm: "none",
+            release: false,
+        });
+        assert.deepEqual(agentCallPolicy(read("sensitive"), "full", "agent", access), {
+            allowed: true,
+            confirm: "none",
+            release: true,
+        });
+        assert.equal(agentCallPolicy(read(), "full", "agent", "deny").allowed, false);
+        assert.equal(
+            confirmOf(agentCallPolicy(effect("destructive"), "count", "agent", access)),
+            "typed_confirm",
         );
     });
+
+    it("rejects wyco.yaml that allows a destructive capability or names an unknown tier", () => {
+        const register = (tool: string, tier: string, effectName: "none" | "destructive") => {
+            const reg = new CapabilityRegistry();
+            reg.loadConfig(
+                parseWycoYaml(
+                    `servers: { s: { command: ["x"], overrides: { ${tool}: { agent_access: { allow_tiers: ["${tier}"] } } } } }`,
+                ),
+            );
+            reg.register({
+                id: `s.${tool}`,
+                server_id: "s",
+                description: "",
+                shape: "request",
+                labels: [],
+                effect: effectName,
+                input_schema: {},
+                output_schema: {},
+                tiers: { full: { reduce: "full" } },
+                tier_order: ["full"],
+                attested: true,
+            });
+        };
+        assert.throws(() => register("wipe", "full", "destructive"), /destructive/);
+        assert.throws(() => register("read", "typo", "none"), /unknown tier/);
+        assert.doesNotThrow(() => register("read", "full", "none"));
+    });
 });
+
+function confirmOf(policy: ReturnType<typeof agentCallPolicy>): string | undefined {
+    return policy.allowed ? policy.confirm : undefined;
+}
 
 describe("WycoGate runtime enforcement, rate limits, output_schema, and wyco.yaml", () => {
     it("enforces input_constraints, rate limits, app-level DIFC, and watcher output_schema", async () => {
@@ -505,60 +525,36 @@ servers:
         assert.ok("metadata_only" in cap.tiers);
     });
 
-    it("exposes control-plane HTTP routes via Hono and keeps view_only calls untainted", async () => {
+    it("exposes the catalogue and routes view_only results to the shell only", async () => {
         const gate = buildNasGate();
-        const app = createDaemonApp(gate);
+        const auth = new DaemonAuth();
+        const app = createDaemonApp(gate, undefined, { auth });
+        const headers = {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${auth.agentToken}`,
+        };
 
-        const catRes = await app.request("/catalogue");
+        const catRes = await app.request("/catalogue", { headers });
         assert.equal(catRes.status, 200);
         const catBody = (await catRes.json()) as { capabilities: unknown[] };
         assert.equal(catBody.capabilities.length, 5);
 
-        // view_only read does NOT taint agent session
-        const viewOnlyRes = await app.request("/invoke/agent", {
+        const res = await app.request("/invoke/agent", {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers,
             body: JSON.stringify({
-                session_id: "sess_http",
                 capability_id: "nas.shares.list",
                 tier: "metadata_only",
                 channel: "view_only",
-                input: {},
                 purpose: "show shares in /view/json",
             }),
         });
-        assert.equal(viewOnlyRes.status, 200);
-        const expAfterViewOnly = (await (
-            await app.request("/exposure/sess_http")
-        ).json()) as { has_private_data: boolean };
-        assert.equal(expAfterViewOnly.has_private_data, false);
-
-        // agent read DOES taint session & projects output
-        const agentRes = await app.request("/invoke/agent", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-                session_id: "sess_http",
-                capability_id: "nas.shares.list",
-                tier: "metadata_only",
-                channel: "agent",
-                input: {},
-                purpose: "check capacity",
-            }),
-        });
-        assert.equal(agentRes.status, 200);
-        const agentBody = (await agentRes.json()) as {
-            signal: { value: Array<Record<string, unknown>> };
-        };
-        assert.deepEqual(agentBody.signal.value, [
+        assert.equal(res.status, 200);
+        assert.doesNotMatch(await res.text(), /backups/);
+        assert.deepEqual(gate.listViewJson()[0].signal.value, [
             { name: "media", usedPct: 45 },
             { name: "backups", usedPct: 94 },
         ]);
-
-        const expAfterAgent = (await (
-            await app.request("/exposure/sess_http")
-        ).json()) as { has_private_data: boolean };
-        assert.equal(expAfterAgent.has_private_data, true);
     });
 
     it("enforces sliding window rate limits cleanly", () => {

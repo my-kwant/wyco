@@ -6,7 +6,8 @@ export interface PendingConfirmation {
     capabilityId: string;
     input: unknown;
     required: ConfirmationMode;
-    resolve: (approved: boolean) => void;
+    /** `typed` is checked by the daemon, not only here. */
+    resolve: (approved: boolean, typed?: string) => void;
 }
 
 export function ConfirmationModal({
@@ -23,7 +24,7 @@ export function ConfirmationModal({
 
     const finish = (approved: boolean) => {
         setTypedText("");
-        pending.resolve(approved);
+        pending.resolve(approved, needsTyped ? typedText : undefined);
     };
 
     return (

@@ -4,11 +4,11 @@
     "private": true,
     "type": "module",
     "scripts": {
-        "build": "tsc",
+        "build": "tsc -p tsconfig.build.json",
         "typecheck": "tsc --noEmit",
-        "test": "tsc && node --test test/*.test.ts",
-        "eval": "tsc && node dist/cli.js",
-        "demo:qwen": "tsc && node dist/nas-agent-demo.js"
+        "test": "tsc -p tsconfig.build.json && node --test test/*.test.ts",
+        "eval": "tsc -p tsconfig.build.json && node dist/cli.js",
+        "demo:qwen": "tsc -p tsconfig.build.json && node dist/nas-agent-demo.js"
     },
     "dependencies": {
         "@wyco/core": "workspace:*",

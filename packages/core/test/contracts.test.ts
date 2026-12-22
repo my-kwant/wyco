@@ -3,11 +3,11 @@ import { describe, it } from "node:test";
 import { z } from "zod";
 import {
     ApplicationManifestSchema,
+    ApprovalRequestSchema,
     CapabilityDescriptorSchema,
     ClientFrameSchema,
     DaemonFrameSchema,
     DecisionRecordSchema,
-    ExposureStateSchema,
     capabilityExportName,
     createSignalSchema,
     decodeClientFrame,
@@ -210,24 +210,25 @@ describe("Signal<T> & provenance helpers", () => {
     });
 });
 
-describe("ExposureState, DecisionRecord, and Wire Frames", () => {
-    it("validates ExposureState and DecisionRecord", () => {
-        const exposure = ExposureStateSchema.parse({
-            session_id: "sess_1",
-            has_private_data: true,
-            has_untrusted_input: false,
-            sources: [
-                {
-                    source_id: "src_1",
-                    capability_id: "nas.shares.list",
-                    label: "sensitive",
-                    disclosure_tier_id: "metadata_only",
-                    preview: "2 shares",
-                    declassified: false,
-                },
-            ],
+describe("ApprovalRequest, DecisionRecord, and Wire Frames", () => {
+    it("validates ApprovalRequest and DecisionRecord", () => {
+        const request = ApprovalRequestSchema.parse({
+            id: "req_1",
+            kind: "agent_call",
+            status: "awaiting_release",
+            required: "none",
+            target: "nas.shares.list",
+            disclosure_tier_id: "metadata_only",
+            channel: "agent",
+            labels: ["sensitive"],
+            actor_id: "agent",
+            purpose: "check capacity",
+            input: {},
+            payload: [{ name: "media" }],
+            created_at: 1,
+            expires_at: 2,
         });
-        assert.equal(exposure.has_private_data, true);
+        assert.equal(request.status, "awaiting_release");
 
         const record = DecisionRecordSchema.parse({
             id: "dec_1",

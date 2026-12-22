@@ -18,7 +18,10 @@ export interface RecordDecisionInput {
     at?: number;
 }
 
-/** Append-only audit authority recording every gate decision, approval, and declassification. */
+/**
+ * Append-only audit authority recording every gate decision, approval, and release.
+ * `details` must never carry capability values, props, notification text or error text.
+ */
 export class AuditLog {
     private readonly records: DecisionRecord[] = [];
     private readonly filePath?: string;

@@ -1,6 +1,6 @@
 # wyco — v1 Design Specification
 
-> **Status:** Locked v1 design spec (single source of truth). Items marked **[OPEN]** are explicitly deferred beyond v1.
+> **Status:** Locked v1 baseline with the agent release policy in §4 (M6.5) and a planned M7 extension in §7. Items marked **[OPEN]** are explicitly deferred beyond v1.
 > **Date:** 2026-12-21
 
 ---
@@ -25,7 +25,7 @@ A user writes a custom MCP server for their home NAS (`shares.list`, `files.read
 ## Non-Negotiable Architectural Invariants
 
 1. **Honest Boundary, Not Total Gate:** wyco only governs calls routed through it. Ambient harness access (e.g., an agent's direct shell/filesystem access) is *reported* via boundary attestation, never falsely claimed to be blocked.
-2. **DIFC Confidentiality vs. Integrity:** `sensitive` (confidentiality), `untrusted` (integrity), and `external` (egress sink) are strictly orthogonal. Users may **declassify** `sensitive` taint after previewing it, but may **never** clear `untrusted` taint (humans cannot reliably audit text for hidden prompt injections).
+2. **DIFC Confidentiality vs. Integrity:** `sensitive` (confidentiality), `untrusted` (integrity), and `external` (egress sink) are strictly orthogonal. Labels are never cleared. A user may **release** one exact `sensitive` payload to an agent after previewing it (§4), which does not change the label on its source. Nobody can mark `untrusted` data as trusted (humans cannot reliably audit text for hidden prompt injections).
 3. **Vanilla TS/React/RxJS + Static Manifest (No Custom IR or DSL):** Agents write standard TypeScript, standard React, and standard RxJS paired with `wyco.json`. Custom DSLs, custom RxJS operators, and custom React hooks degrade quality on 27–35B local models and are intentionally avoided.
 4. **Environment is DX, Daemon is the Gate:** Generated `@wyco/*` virtual modules catch LLM hallucinations and tier violations at compile time and provide link-time containment, while the daemon enforces the frozen `wyco.json`, output schemas, DIFC rules, and rate limits at runtime.
 5. **Browser Isolation Over In-Iframe Crypto:** Never sign messages inside an iframe. Use `sandbox="allow-scripts"` (no `allow-same-origin`, `allow-popups`, or `allow-top-navigation`), strict `default-src 'none'` CSP, and a dedicated `MessageChannel` owned by the Trusted Shell for unforgeable `app_id` attribution.
@@ -49,9 +49,9 @@ flowchart TD
 ### Daemon Functions (`apps/daemon`, TypeScript on Node + Hono)
 
 1. **Aggregator:** Spawns and manages `@wyco/sdk` servers and brownfield third-party MCP servers over uniform stdio transport via `wyco.yaml` using `@modelcontextprotocol/sdk`. *(Optional Unix-socket `~/.wyco/daemon.sock` auto-join deferred to v2.)*
-2. **Gate (PEP):** Enforces fail-closed `FieldMask`/reducer projections, 2-bit DIFC rules (for both agent sessions and running applications), frozen manifest scopes, component `output_schema` validation, and per-app rate limits.
+2. **Gate (PEP):** Enforces fail-closed `FieldMask`/reducer projections, the direct agent call policy and release requests (§4), application DIFC rules, frozen manifest scopes, component `output_schema` validation, and per-app rate limits.
 3. **Environment Codegen, Compiler & Supervisor:** Generates per-component `@wyco/*` `.d.ts` + runtime shims (with types narrowed to granted disclosure tiers), typechecks via the TypeScript compiler API (`tsc`) / `deno check`, bundles `view.tsx` and `watcher.ts` via `esbuild`, and supervises `--deny-all` Deno workers over `stdin`/`stdout` NDJSON IPC.
-4. **Attestor & Audit Authority:** Declares governed vs. ambient extent and logs every grant, approval, denial, and declassification to `DecisionRecord`.
+4. **Attestor & Audit Authority:** Declares governed vs. ambient extent and logs every grant, approval, denial, and release to `DecisionRecord`.
 
 ### Runtime Choice Rationale
 
@@ -84,7 +84,7 @@ Capabilities are MCP tools enriched with three orthogonal axes:
 
 | Caller | Governing Policy | Channel Semantics |
 | --- | --- | --- |
-| **Agent (direct MCP call)** | Daemon session gate + `ExposureState` | `channel: "agent"` (returns projected data to LLM; updates 2-bit exposure) **or** `channel: "view_only"` (streams directly to Trusted Shell's built-in `/view/json` inspector; 0 bytes to LLM; no agent taint). |
+| **Agent (direct MCP call)** | Direct agent call policy (§4) | `channel: "agent"` (returns projected data to LLM; `sensitive` results only through an approved release request) **or** `channel: "view_only"` (sends the result directly to Trusted Shell's built-in `/view/json` inspector; `effect: "none"` only; 0 bytes to LLM). |
 | **Application (`view.tsx` / `watcher.ts`)** | Frozen `wyco.json` manifest | Always local (0 bytes to LLM). No `channel` field in `wyco.json`. Watchers emit structured `Signal<O>` streams (validated against `output_schema`) and local notifications via `notify()`. |
 
 ### Authoring DX (`@wyco/sdk`)
@@ -241,32 +241,62 @@ export default merge(tempAlerts$, shareAlerts$).pipe(
   3. **Author & Verify:** Agent writes `watcher.ts` and `view.tsx`. Daemon typechecks (inputs + output harness) and bundles `view.tsx` and `watcher.ts` (`esbuild`). Compiler errors return to agent cleanly.
   4. **Consent (`planned → approved`):** Trusted Shell renders the manifest diff/summary for approval and freezes it.
   5. **Run (`approved → running`):** Daemon spawns `--deny-all` worker and serves bundled iframe.
-* **Modification Escalation:** Any edit adding a capability, widening a disclosure tier, expanding a component's `allowed_capabilities`, raising rate limits, changing `output_schema`, or touching `mutating`/`destructive` calls requires re-approval.
+* **Modification Escalation (v1 baseline, superseded for M7 by §7):** Any edit adding a capability, widening a disclosure tier, expanding a component's `allowed_capabilities`, raising rate limits, changing `output_schema`, or touching `mutating`/`destructive` calls requires re-approval.
 * **Error-Log Gating:** Runtime errors and `console` output from `view.tsx` / `watcher.ts` surface only in the Trusted Shell—never auto-forwarded raw to the LLM (preventing sensitive data leakage via stack traces).
 
 ---
 
-## 4. 2-Bit DIFC Exposure Model & Security Controls
+## 4. Agent Release Policy, Application DIFC & Security Controls
 
-wyco tracks two boolean flags per **agent session** (persisted under a daemon-issued `session_id` until explicitly reset in the Trusted Shell—MCP reconnects do **not** clear taint):
+> **Status:** Implemented in M6.5 (§7). It replaces the v1 session-exposure model.
 
-* `has_private_data` — set when the agent reads a `sensitive` capability on `channel: "agent"`.
-* `has_untrusted_input` — set when the agent reads an `untrusted` capability on `channel: "agent"`.
+wyco governs direct agent calls and running applications differently, because it controls different things in each case:
 
-### Agent Session Escalation Matrix
+* **Direct agent calls.** wyco sees only the calls routed through it. It cannot see the model's context or the harness's other tools, so it does not track what an agent has been exposed to. It decides each time data would leave the daemon.
+* **Applications.** Every input and output of a sandboxed component passes through the daemon, so information-flow rules can be enforced over the whole application.
 
-| Agent State | Gated Action | Required Confirmation |
+### Direct Agent Call Policy
+
+The decision depends only on the capability's labels and effect, the requested channel, and the user's configured access. It never depends on session history. When several rows apply, the strictest wins.
+
+| Direct agent call | Default | What the user sees |
 | --- | --- | --- |
-| Any | `destructive` | `per_invocation` |
-| `has_private_data` | `external` (egress) | `per_invocation` |
-| `has_untrusted_input` | `mutating`, `external`, or `sensitive` read (`channel: "agent"`) | `per_invocation` |
-| `has_private_data` + `has_untrusted_input` | `external` or `destructive` | `typed_confirm` |
+| Read with no `sensitive` or `external` label | Allow | Audit entry only |
+| `sensitive` read, `channel: "view_only"` | Allow | Result in `/view/json`; 0 bytes to the agent |
+| `sensitive` read, `channel: "agent"` | Release request | Exact projected payload, before the agent receives it |
+| `external` | `per_invocation` | Exact input, before it is sent |
+| `mutating` | `per_invocation` | Exact input, before it runs |
+| `destructive` | `typed_confirm` | Exact input, before it runs |
+
+* **Running and releasing are separate decisions.** A call that is both `external` and `sensitive` needs its input approved before it runs and its result released afterwards. Approving the first does not imply the second.
+* **`view_only` is limited to `effect: "none"`.** It changes where a result goes, not what a call does. An `external` read on this channel still needs its input approved.
+* **`untrusted` results are marked, not gated.** The label travels with the result so the harness can treat it as data. wyco does not claim to contain what a model does after reading it.
+* **User overrides.** In a tool's `wyco.yaml` override, the user may set `agent_access: deny`, or `agent_access: { allow_tiers: [...] }` to skip both decisions for those tiers. Allowing a `sensitive` tier releases later results without a preview, and the shell lists every such setting. The daemon refuses to start if a `destructive` capability is allowed. Agents cannot propose or change these settings through wyco.
+
+### Release Requests
+
+A release request replaces reading first and declassifying later. The user decides while the data is still inside the daemon.
+
+1. **Request.** The agent names a capability, tier, input and purpose. The daemon validates the input and obtains any approval needed to run the call.
+2. **Hold.** The daemon runs the call, projects the result to the requested tier and holds that payload. The agent receives only a request ID and a pending status.
+3. **Decide.** The Trusted Shell shows the exact payload with its capability, tier, labels and stated purpose. The user releases or declines it.
+4. **Collect.** The agent collects a released payload once, using the request ID. The daemon then discards it.
+
+* The released bytes are the previewed bytes. The daemon never re-runs the call between preview and collection.
+* A request covers one fixed payload. A `stream` capability must be reduced to a single emission. Continuous access belongs in an application.
+* Request IDs are unguessable and single-use. Held payloads stay in memory, expire after 10 minutes, and are lost on daemon restart. Results over 256 KB cannot be previewed and fail; use a narrower tier.
+* A declined or expired request reports only that status. Upstream error text may contain private values, so it goes to the Trusted Shell and the agent receives a generic failure.
+* Audit records name the capability, tier, purpose and outcome. They never contain the payload.
+* Approval authority belongs to the authenticated Trusted Shell. A `confirmed` value supplied by the caller carries no authority.
+
+Release is final. Once an agent has a payload, wyco cannot recall it or govern where the harness sends it.
 
 ### Application-Level DIFC & Sandbox Controls
 
-* **Application DIFC:** If an approved app's `wyco.json` combines any `sensitive` capability with any `external` capability, the daemon forces `confirm: "per_invocation"` on the `external` capability and highlights the combination in the approval modal.
-* **Declassification:** Users can preview and clear `sensitive` sources in the Trusted Shell. Clearing `untrusted` sources is rejected at the daemon (`ErrCannotEndorseUntrusted`).
-* **Purpose Binding:** Used for session scoping (grouping/expiring grants) and human auditability—not treated as a cryptographic boundary against prompt-injected LLMs.
+* **Application DIFC:** If an approved app's `wyco.json` combines any `sensitive` capability with any `external` capability, the daemon forces `confirm: "per_invocation"` on the `external` capability and highlights the combination in the approval modal. If the app also holds any `untrusted` capability, its `external` and `destructive` calls require `typed_confirm`.
+* **No Declassification:** Users cannot clear an application's `sensitive` or `untrusted` labels.
+* **Props Updates:** An agent may freely update `props` on a view whose app holds no privileged capability. Updating `props` on an app that holds a `sensitive`, `external`, `mutating` or `destructive` capability always requires `per_invocation` approval showing the new values, so an injected agent cannot silently steer privileged inputs.
+* **Purpose:** A human-readable reason shown at approval and recorded in the audit log. It is the agent's claim, not a security boundary.
 * **Iframe Isolation:** `sandbox="allow-scripts"` (no `allow-same-origin`, `allow-popups`, `allow-top-navigation`) + CSP `default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline'; img-src data: blob:; form-action 'none';` + dedicated `MessageChannel`.
 * **Deno Containment:** `--deny-all` with `stdin`/`stdout` NDJSON IPC and locally pre-bundled `esbuild` output (zero filesystem, env, or network permissions).
 
@@ -283,8 +313,8 @@ wyco tracks two boolean flags per **agent session** (persisted under a daemon-is
 * **`SignalSource`:** `capability_id`, `disclosure_tier_id`, `labels` (`("sensitive" | "untrusted")[]`).
 * **`Signal<T>`:** `value`, `sources: SignalSource[]`, `timestamp`, `seq`.
 * **`StreamStatus`:** `idle | pending | awaiting_approval | live | stale | rate_limited | completed | errored`.
-* **`ExposureState`:** `session_id`, `has_private_data`, `has_untrusted_input`, `sources[]` (`source_id`, `capability_id`, `label`, `disclosure_tier_id`, `preview`, `declassified`).
-* **`DecisionRecord`:** `id`, `at`, `actor` (`agent | app`), `actor_id`, `purpose`, `action`, `outcome` (`granted | denied | modified | declassified`), `details`.
+* **`ApprovalRequest`** (Trusted Shell only): `id`, `kind` (`agent_call | app_call | props`), `status` (`awaiting_confirmation | running | awaiting_release | released | collected | declined | failed | expired`), `required`, `target`, `disclosure_tier_id?`, `channel?`, `labels`, `actor_id`, `purpose`, `input`, `payload?`, `shell_error?`, `created_at`, `expires_at`. It carries private values, so it is held in memory and never returned to an agent or audited. Agents see only `pending`, `released`, `collected`, `declined`, `failed` or `expired`.
+* **`DecisionRecord`:** `id`, `at`, `actor` (`agent | app`), `actor_id`, `purpose`, `action`, `outcome` (`granted | denied | modified`), `details`. A release is recorded as a `granted` or `denied` decision with a `release:<capability_id>` action.
 
 ### Unified Wire Frame Protocol
 
@@ -351,13 +381,15 @@ Shared across Deno `stdin`/`stdout` NDJSON IPC, Trusted Shell ↔ Iframe `Messag
 
 | Path | Stack | Role |
 | --- | --- | --- |
-| `packages/core` | TS + Zod | Single source of truth for schemas (`wyco.json`, `Signal`, `CapabilityDescriptor`, `ExposureState`, `DecisionRecord`, wire frames) |
+| `packages/core` | TS + Zod | Single source of truth for schemas (`wyco.json`, `Signal`, `CapabilityDescriptor`, `ApprovalRequest`, `DecisionRecord`, wire frames) |
 | `packages/sdk` | TS + Zod | `@wyco/sdk` (`createServer`, `capability`, Zod → JSON Schema, stdio MCP + wyco metadata) |
-| `apps/daemon` | **TS (Node + Hono)** | Registry (`wyco.yaml` stdio), fail-closed `FieldMask`/reducer projector, 2-bit DIFC gate, Environment codegen, TS typecheck + `esbuild`, Deno worker supervisor, audit log |
-| `apps/web-ui` | React / TS | **Trusted Shell** (boundary banner, approvals, taint/declassification, `/view/json` inspector, error console, kill-switches) + strict-CSP sandboxed iframe host (`MessageChannel`) |
+| `apps/daemon` | **TS (Node + Hono)** | Registry (`wyco.yaml` stdio), fail-closed `FieldMask`/reducer projector, agent release policy + application DIFC gate, Environment codegen, TS typecheck + `esbuild`, Deno worker supervisor, audit log |
+| `apps/web-ui` | React / TS | **Trusted Shell** (boundary banner, approvals, release previews, provenance badges, `/view/json` inspector, error console, kill-switches) + strict-CSP sandboxed iframe host (`MessageChannel`) |
 | `apps/mcp-server` | TS | MCP front-end for external agent harnesses |
 
 ### Build Milestones
+
+M1 and M2 record what was built, including the agent-session exposure model that §4 replaces.
 
 | Milestone | Scope | Verification Gate |
 | --- | --- | --- |
@@ -370,10 +402,161 @@ Shared across Deno `stdin`/`stdout` NDJSON IPC, Trusted Shell ↔ Iframe `Messag
 
 ### Harness-First Ergonomics, Agent-Seeded Data & Cross-Agent Recall (M6)
 
-* **Agent-Seeded Data Views (`props_schema` + `props`):** `components.view` may declare an optional JSON Schema `props_schema` so agents can separate data from code (e.g., comparison tables, calculators, trip planners) and render pure zero-capability views (`capabilities: []`) inside the same strict-CSP iframe. Updating `props` on zero-capability views is frictionless; updating `props` on apps holding `sensitive`, `mutating`, or `destructive` capabilities is gated under 2-bit DIFC like a `mutating` action so prompt injections cannot silently steer privileged inputs.
+* **Agent-Seeded Data Views (`props_schema` + `props`):** `components.view` may declare an optional JSON Schema `props_schema` so agents can separate data from code (e.g., comparison tables, calculators, trip planners) and render pure zero-capability views (`capabilities: []`) inside the same strict-CSP iframe. Updating `props` on zero-capability views is frictionless; updating `props` on apps holding `sensitive`, `external`, `mutating`, or `destructive` capabilities requires approval showing the new values (§4) so prompt injections cannot silently steer privileged inputs.
 * **Persistent App Store & Cross-Agent Recall (`~/.wyco/apps/<id>/`):** Approved manifests, source files (`watcher.ts`, `view.tsx`), agent-authored `props.json`, and `audit.jsonl` persist on disk across daemon restarts. `@wyco/mcp-server` exposes `wyco.list_apps`, `wyco.get_app` (static manifest/code/generated `.d.ts`/agent `props` only—never private runtime emissions or gated logs), and `wyco.open_app` so any agent harness can recall, focus, or iterate on existing apps.
-* **Auto-Exposed Read-Only Non-Sensitive Tools:** `@wyco/mcp-server` automatically surfaces governed capabilities with `effect === "none"` and `!labels.includes("sensitive")` directly in MCP `tools/list` (still routed through the daemon gate so `untrusted` taint and audit logs are recorded), while keeping `sensitive`, `mutating`, and `destructive` capabilities behind `wyco.catalogue` → `wyco.plan_app` / explicit `wyco.invoke`.
+* **Auto-Exposed Read-Only Non-Sensitive Tools:** `@wyco/mcp-server` automatically surfaces governed capabilities with `effect === "none"` and neither a `sensitive` nor an `external` label directly in MCP `tools/list` (still routed through the daemon gate so results carry their labels and calls are audited), while keeping `sensitive`, `external`, `mutating`, and `destructive` capabilities behind `wyco.catalogue` → `wyco.plan_app` / explicit `wyco.invoke`.
 * **Daemon Auto-Start:** When an external harness spawns `@wyco/mcp-server`, it probes the daemon's `/health` endpoint and auto-starts the local daemon if not already running.
+
+### Consent Boundary & Agent Release Policy (M6.5)
+
+**Status — implemented.** M6.5 makes approval something only the user can give, and replaces agent-session exposure tracking with the policy in §4. M7 stores private values behind this boundary, so it must hold first.
+
+#### Must-do — separate the shell from everything else
+
+* **Network exposure.** Bind the daemon to loopback only. Replace wildcard CORS with an allowlist containing the shell's own origin, plus the Vite origin in development. Reject requests with an unexpected `Host` or `Origin`.
+* **Two roles.** Authenticate every route except `/health`, the static shell page and the pairing exchange. Routes not listed for the agent role need the shell role. The shell role can approve apps, confirm calls, decide releases, start and stop programs, and read runtime data such as `/view/json`, status, streams, events and the audit log. The agent role can read the catalogue, plan and recall apps, submit source and props, open approved apps, invoke capabilities under §4, and collect released payloads. `/invoke/app` belongs to the shell role, which hosts the iframe. Workers keep using their supervised IPC channel.
+* **Credentials.** A browser becomes the shell by opening a one-time pairing link, valid for 5 minutes, and receives an `HttpOnly`, `SameSite=Strict` cookie for 30 days. `pnpm shell:pair` prints a new link. Agents use a separate token in `~/.wyco/agent-token`, which the MCP server reads.
+* **Approve what was shown.** An approval carries a digest of the displayed manifest and props. The daemon rejects it if either changed.
+* **Daemon-issued confirmations.** Remove caller-supplied `confirmed` values. A gated call creates a pending confirmation bound to the caller, capability and exact input. The shell resolves it, and it works once.
+* **View egress.** Serve the shell with a `frame-src` policy so a generated view cannot send data out by navigating its own frame.
+
+#### Must-do — replace session exposure with §4
+
+* Implement the direct agent call policy, `wyco.yaml` access settings and release requests, including the shell's release preview. Access settings are edited in `wyco.yaml`; the shell displays them.
+* Remove `ExposureTracker` session state, the `/exposure` routes, `wyco.exposure_status`, declassification and the shell's exposure panel. Keep the application DIFC rules.
+* Stop listing `external` capabilities as direct MCP tools.
+* Require approval for every agent props update to a privileged app, whether or not the caller identifies itself.
+* Keep values out of audit records, including notification text.
+
+#### M6.5 verification gates
+
+| Scenario | Required result |
+| --- | --- |
+| Forged approval | Approving an app, confirming a call or deciding a release fails without the shell role, from a foreign origin, and with agent credentials. The daemon is unreachable from a non-loopback address. |
+| Self-asserted confirmation | A `confirmed` value in a request has no effect. A resolved confirmation cannot be reused or applied to different input. |
+| First sensitive read | A new agent asking for a `sensitive` capability receives only a request ID. After release it collects exactly the previewed payload, once. Declined and expired requests return no payload or upstream error text. |
+| No history dependence | The same call gets the same decision under a new session ID, after a daemon restart and after earlier reads. |
+| Props steering | Updating props on a privileged app always waits for approval. A zero-capability view still updates without a prompt. |
+| Audit contents | Distinctive values placed in a release payload, a notification and a props update never appear in `audit.jsonl`. |
+| View egress | In a real browser, a view that navigates its own frame to a non-loopback URL sends no request. |
+
+#### Limits and exclusions
+
+* An agent with shell access as the same OS user may still read daemon files or credentials. M6.5 does not change invariant 1, and the boundary attestation must say so plainly.
+* Approval still covers the manifest only. Source submitted after approval can run without a new decision until M7 binds approval to the complete revision.
+* Watchers cannot wait for a person, so a watcher call that needs confirmation still fails with `APPROVAL_REQUIRED`.
+
+### Versioned Manifests, Traceability & Private Persistent State (M7)
+
+**Status — planned.** M7 extends the v1 lifecycle and M6 recall contract. An agent can build and later revise a useful application without seeing the information its user accumulates. The manifest defines the application's authority, including what it may retain. The user approves each implementation of that contract. Private values belong to the installation and survive changes of revision, daemon restart, and change of authoring agent.
+
+#### Must-do — version and approve the whole application
+
+Keep the existing discover → plan → author → verify → approve workflow. Extend `diffManifestEscalation()`, `DecisionRecord`, and the frozen manifest rather than creating a second permission system. In M7, **every changed manifest or implementation requires Trusted Shell approval**, including source-only fixes and reductions in authority. Escalation determines what the shell highlights. Existing per-invocation confirmations still apply after installation.
+
+| Identity | Meaning |
+| --- | --- |
+| Manifest `id` and `version` | Agent-facing name and release label. Neither grants access to an installation. |
+| Installation ID | Stable daemon-issued identity for one user's installed application, active revision and private storage. A fresh install with the same manifest ID starts empty. |
+| Revision ID | Immutable daemon-issued identity for a verified candidate, bound to its installation, parent revision, complete normalized manifest, sources and executable artifacts by digest. |
+| Document revision | Daemon-managed counter for concurrent writes to one state document, independent of application versions. |
+
+1. **Propose.** Target an installation and its current revision explicitly for updates. Keep draft manifests, generated environments, sources and bundles separate from the active revision. An approved program may continue running during review. Runtime grants, props checks and component dispatch use only the active revision.
+2. **Verify and compare.** Compile and validate the complete candidate. Show the parent and proposed versions, purpose, changed components and source diff, capability grants, tiers, constraints, confirmations, rates, streams, output and props schemas, state schemas and access changes. Highlight new readers of existing data, new writers and new egress paths. Distinguish daemon-computed changes from the agent's description. Show first-install authority in full.
+3. **Decide.** Bind the user's decision to the exact candidate and parent. Editing a candidate invalidates its pending approval. Reject stale approvals if another update has activated. Declining an update leaves active code, grants and values untouched. Ordinary props updates and document writes follow runtime policy without creating software revisions.
+4. **Activate.** Quiesce old writers, recheck the parent, artifact digests and current state compatibility, then atomically switch the active revision and record activation. Revoke old component sessions and subscriptions. On failure, preserve the previous revision and values and resume prior service where possible. Recovery after interruption must select one complete revision. Restoring an installation does not implicitly start a stopped program.
+5. **Trace.** Preserve immutable approved manifests, sources and artifact identities. Link approval or denial, activation outcome, component starts, capability decisions and committed state changes to installation, revision, component where applicable, timestamp and decision ID. Record document name and revision for writes. Keep values and raw diagnostics out of audit records. The shell must be able to answer which change granted access and which implementation last wrote a document.
+
+Keep approval status separate from execution status. For legacy M6 records without proof that stored source matches an approval, retain the files and props and require review before running them with M7 authority.
+
+#### Must-do — typed private state for views and programs
+
+Add optional top-level `state` and per-component `allowed_state` to `ApplicationManifestSchema`. A program uses the existing `components.watcher` contract. Each named document has a JSON Schema. Access defaults to none. Reject undeclared references, unknown modes and names that cannot be mapped unambiguously to generated exports. The manifest contains schemas only. Agent-authored `props` remain recallable and separate from private values.
+
+A view can edit a monthly budget while a background program observes it and records the latest check. This works without an MCP server.
+
+```json
+{
+  "id": "budget",
+  "name": "Monthly budget",
+  "version": "1.0.0",
+  "purpose": "Track remaining funds locally",
+  "capabilities": [],
+  "state": {
+    "budget": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "limit": { "type": "number", "minimum": 0 },
+          "spent": { "type": "number", "minimum": 0 }
+        },
+        "required": ["limit", "spent"],
+        "additionalProperties": false
+      }
+    },
+    "lastChecked": { "schema": { "type": "integer", "minimum": 0 } }
+  },
+  "components": {
+    "view": {
+      "entry": "view.tsx",
+      "runtime": "browser_iframe",
+      "allowed_state": { "budget": "read_write", "lastChecked": "read" }
+    },
+    "watcher": {
+      "entry": "watcher.ts",
+      "runtime": "deno_worker",
+      "allowed_state": { "budget": "read", "lastChecked": "read_write" },
+      "output_schema": { "type": "number" }
+    }
+  }
+}
+```
+
+Generate a component-specific `@wyco/state` module using ordinary TypeScript and RxJS. For example, the program can derive its output with `budget.changes$.pipe(map(b => (b?.limit ?? 0) - (b?.spent ?? 0)))`. Only the view gets a writable budget. The following API illustrates the required semantics. Exact names remain open.
+
+```ts
+interface ReadableState<T> {
+  readonly changes$: Observable<T | undefined>;
+  get(): Promise<{ value: T | undefined; revision: number }>;
+}
+
+interface WritableState<T> extends ReadableState<T> {
+  set(value: T, expectedRevision: number): Promise<number>;
+}
+```
+
+* **Read and observe.** A subscription emits the current committed value, then subsequent commits in order without a gap. An absent value is `undefined` in TypeScript, distinct from JSON `null`. Use an explicit absence marker on the wire. Unsubscribe on unmount, stop or revocation.
+* **Commit.** The daemon checks the active component grant, schema, size limits and expected revision on every write. Commit the value, incremented revision, provenance and trace metadata together before publishing. Reject stale writes with a conflict so the caller can reread. Never silently overwrite a concurrent edit. A write grant permits replacement of the whole document. Explain this scope at approval.
+* **Evolve.** Preserve compatible values across updates. Reject activation if retained values fail a proposed schema, including when a removed document is declared again. Removing a declaration revokes access and retains the data. Permanent deletion of retained storage requires a separate explicit user decision in the shell. M7 can ship without automatic migrations.
+
+#### Must-do — enforce the privacy boundary across revisions
+
+* **Bind callers at the daemon.** Build on the shell and agent roles from M6.5. Bind iframe and worker requests to host-issued installation, revision and component sessions. Caller-supplied IDs or confirmation flags alone carry no authority. Restrict browser origins and apply the same checks to subscriptions, reads, writes and capability calls.
+* **Separate storage and recall.** Use a daemon-owned private store outside the recallable application record. Agents may retrieve declarations, generated types, implementation and agent-authored props. Exclude private values, value-derived previews, runtime emissions and raw validation errors from MCP, list/open responses, agent events and diagnostics. Keep state activity out of agent-visible app timestamps. The v1 ambient-access limitation still applies.
+* **Preserve information flow.** Treat state access as privileged even with zero capabilities. Treat an app with private state as privileged for props updates (§4). Treat every private document as sensitive. Persist conservative source labels from possible component inputs, including upstream streams and other documents, with writes. Preserve prior untrusted provenance across edits, restarts and upgrades. Include state sources in daemon-minted signals and application DIFC checks. If provenance is incomplete, assume sensitive and untrusted. Removing the original capability must never make retained information safe to send externally.
+
+#### M7 verification gates
+
+| Scenario | Required result |
+| --- | --- |
+| Cross-agent journal | Create a zero-capability journal, enter a distinctive private value, restart, then have another agent add a calendar view. After approval the shell displays the original entry. No agent-visible response, diagnostic or audit payload contains it. |
+| Revision isolation | A pending source-only update cannot change running behavior. Decline, stale approval, failed compilation and interrupted activation leave a coherent installation. Trace a successful write back to its approved source. |
+| Access and concurrency | Exercise view-only, program-only and shared documents. Deny forged callers, old sessions, cross-installation reads and read-only writes at runtime. Two writers using the same revision produce one commit and one conflict. |
+| Retention and DIFC | Remove a data source, restart and add an external sink. Retained sensitive and untrusted data still triggers typed confirmation. An incompatible schema cannot destroy the original values. |
+
+#### Nice-to-have — follow after the required gates
+
+* Shell history with side-by-side source comparison, private storage inspection, export and user-controlled backups.
+* Isolated, capability-free migrations authored against old and new schemas. Preview the change locally, bind migration code to approval, validate results transactionally and report only sanitized failures to the agent.
+* Restore a prior implementation through a new approval after checking state compatibility. Keep historical code recall separate from private snapshots.
+* Extend the NAS demo with editable thresholds, persisted alert acknowledgements and notification deduplication across restarts.
+
+#### Undecided — keep out of the initial contract
+
+* Storage engine, physical layout, encryption at rest and key recovery, quota defaults, and retention periods for orphaned documents and historical artifacts.
+* Release-label ordering, exact generated state API, fine-grained collection updates and multi-document transactions.
+* Renaming `watcher` to `program`, multiple named programs, scheduling and automatic restart policy. M7 retains the existing component names and cardinality.
+* Whether applications should ever share state directly or expose selected outputs through governed capabilities. M7 isolates installations.
 
 ---
 

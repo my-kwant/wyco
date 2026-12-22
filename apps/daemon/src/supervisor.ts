@@ -308,7 +308,6 @@ export class WorkerSupervisor {
                 const decision = this.gate.checkNotify(
                     worker.appId,
                     frame.level,
-                    frame.message,
                 );
                 if (!decision.allowed) {
                     return;

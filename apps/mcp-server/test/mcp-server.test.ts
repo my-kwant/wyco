@@ -5,8 +5,10 @@ import { WycoMcpFrontend } from "../dist/index.js";
 describe("WycoMcpFrontend stdio MCP contract (M5 + M6)", () => {
     it("lists core recall/planning tools, auto-exposes ONLY non-sensitive read-only capabilities, and enforces zero-byte view_only", async () => {
         const invokeBodies: Array<Record<string, unknown>> = [];
+        const authHeaders: Array<string | null> = [];
         const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
             const url = String(input);
+            authHeaders.push(new Headers(init?.headers).get("authorization"));
             const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined;
 
             if (url.endsWith("/catalogue")) {
@@ -112,6 +114,7 @@ describe("WycoMcpFrontend stdio MCP contract (M5 + M6)", () => {
         const frontend = new WycoMcpFrontend({
             daemonUrl: "http://127.0.0.1:3000",
             sessionId: "sess_test_mcp",
+            agentToken: "test-token",
             fetchImpl: mockFetch,
         });
 
@@ -132,28 +135,41 @@ describe("WycoMcpFrontend stdio MCP contract (M5 + M6)", () => {
         assert.ok(toolNames.includes("wyco.plan_app"));
         assert.ok(toolNames.includes("wyco.submit_source"));
 
-        // Non-sensitive read-only tools auto-exposed directly
-        assert.ok(toolNames.includes("cap.github.list_issues"));
+        assert.ok(toolNames.includes("wyco.collect"));
+
+        // Only local, non-sensitive, read-only tools are exposed directly
         assert.ok(toolNames.includes("cap.util.clock"));
 
         // Sensitive and destructive tools MUST NOT be auto-exposed directly!
+        assert.ok(!toolNames.includes("cap.github.list_issues"));
         assert.ok(!toolNames.includes("cap.nas.shares.list"));
         assert.ok(!toolNames.includes("cap.nas.service.restart"));
 
-        // Calling an auto-exposed tool routes through daemon /invoke/agent with session_id (tracks untrusted taint!)
+        // Calling an auto-exposed tool routes through daemon /invoke/agent with the agent credential
         const directCall = await frontend.handleRequest({
             jsonrpc: "2.0",
             id: 2,
             method: "tools/call",
             params: {
-                name: "cap.github.list_issues",
-                arguments: { repo: "wyco/wyco" },
+                name: "cap.util.clock",
+                arguments: {},
             },
         });
         assert.ok(directCall);
-        assert.equal(invokeBodies[0].capability_id, "github.list_issues");
+        assert.equal(invokeBodies[0].capability_id, "util.clock");
         assert.equal(invokeBodies[0].session_id, "sess_test_mcp");
         assert.equal(invokeBodies[0].channel, "agent");
+        assert.ok(authHeaders.every((h) => h === "Bearer test-token"));
+
+        // Naming an unlisted tool directly is refused before reaching the daemon
+        const unlisted = await frontend.handleRequest({
+            jsonrpc: "2.0",
+            id: 20,
+            method: "tools/call",
+            params: { name: "cap.nas.shares.list", arguments: {} },
+        });
+        assert.ok(unlisted && "error" in unlisted);
+        assert.equal(invokeBodies.length, 1);
 
         // view_only strips payload (0 bytes returned to agent)
         const viewOnlyReply = await frontend.handleRequest({

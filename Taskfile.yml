@@ -18,13 +18,15 @@ tasks:
       - pnpm -r build
 
   typecheck:
-    desc: Type-check all packages and apps
+    desc: Type-check all packages and apps (including tests)
     cmds:
+      - pnpm -r build
       - pnpm -r --if-present typecheck
 
   test:
     desc: Run tests across the workspace
     cmds:
+      - pnpm -r build
       - pnpm -r --if-present test
 
   eval:

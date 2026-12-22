@@ -11,6 +11,16 @@ import {
 import YAML from "yaml";
 import { z } from "zod";
 
+/**
+ * User-set access for direct agent calls. `allow_tiers` skips the input confirmation and the
+ * release preview for those tiers. `destructive` capabilities cannot be allowed.
+ */
+export const AgentAccessSchema = z.union([
+    z.literal("deny"),
+    z.object({ allow_tiers: z.array(z.string().min(1)).min(1) }).strict(),
+]);
+export type AgentAccess = z.infer<typeof AgentAccessSchema>;
+
 export const ToolOverrideSchema = z
     .object({
         effect: CapabilityEffectSchema.optional(),
@@ -18,6 +28,7 @@ export const ToolOverrideSchema = z
         tiers: z.record(z.string().min(1), DisclosureTierSpecSchema).optional(),
         tier_order: z.array(z.string().min(1)).optional(),
         input_constraints: JsonSchemaSchema.optional(),
+        agent_access: AgentAccessSchema.optional(),
     })
     .strict();
 export type ToolOverride = z.infer<typeof ToolOverrideSchema>;
@@ -53,6 +64,7 @@ export type CapabilityInvoker = (
 export interface RegisteredCapability {
     descriptor: CapabilityDescriptor;
     inputConstraints?: JsonSchema;
+    agentAccess?: AgentAccess;
     invoker?: CapabilityInvoker;
 }
 
@@ -117,9 +129,25 @@ export class CapabilityRegistry {
             tier_order: tierOrder,
         });
 
+        const access = override?.agent_access;
+        if (access && access !== "deny") {
+            if (validated.effect === "destructive") {
+                throw new Error(
+                    `wyco.yaml: "${validated.id}" is destructive and cannot set agent_access.allow_tiers`,
+                );
+            }
+            const unknown = access.allow_tiers.filter((t) => !(t in validated.tiers));
+            if (unknown.length > 0) {
+                throw new Error(
+                    `wyco.yaml: "${validated.id}" agent_access names unknown tier(s): ${unknown.join(", ")}`,
+                );
+            }
+        }
+
         this.entries.set(validated.id, {
             descriptor: validated,
             inputConstraints: override?.input_constraints,
+            agentAccess: access,
             invoker,
         });
 
@@ -142,11 +170,20 @@ export class CapabilityRegistry {
         return [...this.entries.values()].map((e) => structuredClone(e.descriptor));
     }
 
+    /** User-configured agent access, for display in the Trusted Shell. */
+    agentAccess(): Record<string, AgentAccess> {
+        return Object.fromEntries(
+            [...this.entries.entries()].flatMap(([id, e]) =>
+                e.agentAccess ? [[id, e.agentAccess] as const] : [],
+            ),
+        );
+    }
+
     attestation(): BoundaryAttestation {
         const count = this.entries.size;
         return {
             governed_capabilities: count,
-            ambient_warning: `wyco governs ${count} registered capability(ies). Ambient harness channels (direct filesystem, shell, or browser access outside wyco) are not blocked or observed.`,
+            ambient_warning: `wyco governs ${count} registered capability(ies). Ambient harness channels (direct filesystem, shell, or browser access outside wyco) are not blocked or observed. An agent with shell access as your OS user may be able to read wyco's own files and credentials.`,
             attested_at: Date.now(),
         };
     }

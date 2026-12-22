@@ -3,21 +3,33 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
-import { CallerChannelSchema, ConfirmationModeSchema } from "@wyco/core";
+import { ApprovalDecisionSchema, ApprovalStageSchema, CallerChannelSchema } from "@wyco/core";
 import { Hono } from "hono";
-import { cors } from "hono/cors";
+import { bodyLimit } from "hono/body-limit";
+import { getCookie, setCookie } from "hono/cookie";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
+import { ApprovalError } from "./approvals.js";
 import { AuditLog } from "./audit.js";
+import {
+    DaemonAuth,
+    SHELL_COOKIE,
+    SHELL_SESSION_TTL_MS,
+    isAgentRoute,
+    isPublicRoute,
+    isTrustedOrigin,
+    type CallerRole,
+} from "./auth.js";
 import { bundleViewComponent, compileAndBundleWatcher } from "./compiler.js";
-import { ErrCannotEndorseUntrusted } from "./difc.js";
-import { WycoGate } from "./gate.js";
+import { WycoGate, type PropsAppliedEvent } from "./gate.js";
 import { McpServerManager } from "./mcp-client.js";
 import { parseWycoYaml } from "./registry.js";
 import { DiskAppStore } from "./storage.js";
 import { WorkerSupervisor } from "./supervisor.js";
 
+export * from "./approvals.js";
 export * from "./audit.js";
+export * from "./auth.js";
 export * from "./codegen.js";
 export * from "./compiler.js";
 export * from "./difc.js";
@@ -31,13 +43,13 @@ export * from "./supervisor.js";
 export * from "./validator.js";
 
 const AgentInvokeBodySchema = z.object({
-    session_id: z.string().min(1),
+    /** Self-reported label for the audit log only. */
+    session_id: z.string().min(1).max(200).optional(),
     capability_id: z.string().min(1),
     tier: z.string().min(1).optional(),
     channel: CallerChannelSchema.default("agent"),
     input: z.unknown().default({}),
     purpose: z.string().default(""),
-    confirmed: ConfirmationModeSchema.optional(),
 });
 
 const AppInvokeBodySchema = z.object({
@@ -45,8 +57,30 @@ const AppInvokeBodySchema = z.object({
     component: z.enum(["view", "watcher"]),
     capability_id: z.string().min(1),
     input: z.unknown().default({}),
-    confirmed: ConfirmationModeSchema.optional(),
+    confirmation_id: z.string().min(1).optional(),
 });
+
+const DecideBodySchema = z
+    .object({
+        stage: ApprovalStageSchema,
+        decision: ApprovalDecisionSchema,
+        typed: z.string().optional(),
+    })
+    .strict();
+
+/**
+ * Sent with the shell page. `frame-src` also governs where a generated view may navigate its own
+ * frame, which the view's own CSP does not. Keep script/style directives out of this policy: the
+ * `srcdoc` iframe inherits it.
+ */
+const SHELL_CSP = "frame-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
+
+export interface DaemonAppOptions {
+    /** Omitted in tests: random in-memory credentials, so routes are never open by default. */
+    auth?: DaemonAuth;
+    /** Extra browser origins, such as the Vite dev server. */
+    devOrigins?: readonly string[];
+}
 
 const MIME_TYPES: Record<string, string> = {
     ".html": "text/html; charset=utf-8",
@@ -75,11 +109,20 @@ function resolveWebUiDistDir(): string | null {
 export function createDaemonApp(
     gate = new WycoGate(),
     supervisor = new WorkerSupervisor(gate),
-): Hono {
-    const app = new Hono();
+    opts: DaemonAppOptions = {},
+): Hono<{ Variables: { role: CallerRole } }> {
+    const auth = opts.auth ?? new DaemonAuth();
+    const app = new Hono<{ Variables: { role: CallerRole } }>();
     const compiledBundles = new Map<string, { watcher?: string; view?: string }>();
     const openAppListeners = new Set<(payload: { app_id: string; props: Record<string, unknown> }) => void>();
     const appPropsListeners = new Set<(payload: { app_id: string; props: Record<string, unknown> }) => void>();
+
+    gate.onPropsApplied(({ app_id, props, open }: PropsAppliedEvent) => {
+        for (const cb of appPropsListeners) cb({ app_id, props });
+        if (open && gate.getApp(app_id)?.frozenManifest) {
+            for (const cb of openAppListeners) cb({ app_id, props });
+        }
+    });
     const webUiDistDir = resolveWebUiDistDir();
 
     const ensureBundleCompiled = async (
@@ -106,7 +149,79 @@ export function createDaemonApp(
         return res.code;
     };
 
-    app.use("*", cors());
+    // No CORS headers are ever sent: the shell is same-origin and nothing else may read responses.
+    app.use("*", async (c, next) => {
+        const host = c.req.header("host") ?? new URL(c.req.url).host;
+        if (!isTrustedOrigin(host, c.req.header("origin"), opts.devOrigins)) {
+            return c.json({ code: "UNTRUSTED_ORIGIN", error: "Unexpected Host or Origin" }, 403);
+        }
+        const { method, path: pathname } = c.req;
+        if (isPublicRoute(method, pathname)) return next();
+
+        const role = auth.identify(c.req.header("authorization"), getCookie(c, SHELL_COOKIE));
+        if (!role) return c.json({ code: "UNAUTHENTICATED", error: "Credentials required" }, 401);
+        if (role === "agent" && !isAgentRoute(method, pathname)) {
+            return c.json({ code: "SHELL_ONLY", error: "Only the Trusted Shell may do this" }, 403);
+        }
+        c.set("role", role);
+        return next();
+    });
+    app.use("*", bodyLimit({ maxSize: 4 * 1024 * 1024 }));
+
+    app.onError((err, c) => {
+        if (err instanceof ApprovalError) {
+            const status =
+                err.code === "NOT_FOUND" ? 404 : err.code === "TOO_MANY_PENDING" ? 429 : 409;
+            return c.json({ code: err.code, error: err.message }, status);
+        }
+        if (err instanceof SyntaxError) return c.json({ error: "Malformed JSON body" }, 400);
+        // Unexpected errors may quote private values; keep the detail in the daemon's own log
+        console.error("wyco daemon request error:", err);
+        return c.json({ error: "Internal error" }, 500);
+    });
+
+    /** Exchanges a one-time pairing code for the browser's shell session. */
+    app.post("/shell/pair", async (c) => {
+        const body = (await c.req.json()) as { code?: unknown } | null;
+        const token = typeof body?.code === "string" ? auth.redeemPairCode(body.code) : null;
+        if (!token) return c.json({ error: "Pairing link is invalid or expired" }, 401);
+        setCookie(c, SHELL_COOKIE, token, {
+            httpOnly: true,
+            sameSite: "Strict",
+            path: "/",
+            maxAge: SHELL_SESSION_TTL_MS / 1000,
+        });
+        return c.json({ ok: true });
+    });
+
+    app.post("/shell/pair-code", (c) => c.json({ code: auth.createPairCode() }));
+
+    /** Everything waiting for the user, including private inputs and held payloads. */
+    app.get("/requests", (c) =>
+        c.json({
+            requests: gate.approvals.list(),
+            errors: gate.listShellErrors(),
+            agent_access: gate.registry.agentAccess(),
+        }),
+    );
+
+    app.post("/requests/:id/decide", async (c) => {
+        const parsed = DecideBodySchema.safeParse(await c.req.json());
+        if (!parsed.success) return c.json({ error: parsed.error.message }, 400);
+        const { stage, decision, typed } = parsed.data;
+        return c.json(await gate.decideRequest(c.req.param("id"), stage, decision, typed));
+    });
+
+    /** Agents poll here. A released payload is returned once. */
+    app.post("/requests/:id/collect", (c) => {
+        const res = gate.approvals.collect(c.req.param("id"));
+        if (!res) return c.json({ code: "NOT_FOUND", error: "Request not found or expired" }, 404);
+        const pending = ["awaiting_confirmation", "running", "awaiting_release"].includes(res.status);
+        return c.json({
+            status: pending ? "pending" : res.status,
+            ...(res.payload !== undefined ? { signal: res.payload } : {}),
+        });
+    });
 
     app.get("/health", (c) => c.json({ ok: true, service: "wyco-daemon" }));
 
@@ -117,47 +232,6 @@ export function createDaemonApp(
         }),
     );
 
-    app.post("/sessions", async (c) => {
-        const body = (await c.req.json().catch(() => ({}))) as { session_id?: string };
-        const state = gate.exposure.getOrCreateSession(body.session_id);
-        return c.json(state);
-    });
-
-    app.get("/exposure/:session_id", (c) => {
-        const state = gate.exposure.getOrCreateSession(c.req.param("session_id"));
-        return c.json(state);
-    });
-
-    app.post("/exposure/:session_id/reset", (c) => {
-        const sessionId = c.req.param("session_id");
-        const state = gate.exposure.resetSession(sessionId);
-        gate.audit.record({
-            actor: "agent",
-            actor_id: sessionId,
-            purpose: "explicit_session_reset",
-            action: "reset_session",
-            outcome: "modified",
-        });
-        return c.json(state);
-    });
-
-    app.post("/exposure/:session_id/declassify", async (c) => {
-        const sessionId = c.req.param("session_id");
-        const body = (await c.req.json()) as { source_id?: string };
-        if (!body.source_id) {
-            return c.json({ error: "source_id is required" }, 400);
-        }
-        try {
-            const state = gate.declassifySource(sessionId, body.source_id);
-            return c.json(state);
-        } catch (err) {
-            if (err instanceof ErrCannotEndorseUntrusted) {
-                return c.json({ code: err.code, error: err.message }, 403);
-            }
-            return c.json({ error: err instanceof Error ? err.message : String(err) }, 404);
-        }
-    });
-
     app.get("/apps", (c) => {
         const items = gate.listApps().map((a) => {
             const bundles = compiledBundles.get(a.id);
@@ -167,6 +241,7 @@ export function createDaemonApp(
                 manifest: a.plannedManifest,
                 frozen: a.frozenManifest !== null,
                 privileged: gate.isAppPrivileged(a.plannedManifest),
+                approval_digest: gate.approvalDigest(a),
                 props: a.props,
                 requires_reapproval: a.requiresReapproval,
                 escalation_reasons: a.escalationReasons,
@@ -197,17 +272,15 @@ export function createDaemonApp(
         }
     });
 
-    app.post("/apps/:id/approve", (c) => {
-        try {
-            const { app: record, decision } = gate.approveApp(c.req.param("id"));
-            return c.json({
-                id: record.id,
-                lifecycle: record.lifecycle,
-                decision,
-            });
-        } catch (err) {
-            return c.json({ error: err instanceof Error ? err.message : String(err) }, 404);
+    app.post("/apps/:id/approve", async (c) => {
+        const appId = c.req.param("id");
+        if (!gate.getApp(appId)) return c.json({ error: `Application "${appId}" not found` }, 404);
+        const body = (await c.req.json().catch(() => null)) as { digest?: unknown } | null;
+        if (typeof body?.digest !== "string") {
+            return c.json({ error: "digest of the displayed application is required" }, 400);
         }
+        const { app: record, decision } = gate.approveApp(appId, body.digest);
+        return c.json({ id: record.id, lifecycle: record.lifecycle, decision });
     });
 
     app.post("/apps/:id/source", async (c) => {
@@ -264,10 +337,21 @@ export function createDaemonApp(
             const propsRes = gate.updateAppProps({
                 appId,
                 props: body.props,
-                sessionId: body.session_id,
+                actor: c.get("role"),
+                actorId: body.session_id,
             });
-            if (propsRes.status !== "ok") {
-                return c.json(propsRes, propsRes.status === "awaiting_approval" ? 403 : 400);
+            if (propsRes.status === "error") return c.json(propsRes, 400);
+            if (propsRes.status === "awaiting_approval") {
+                // The source was accepted; only the props are waiting for the user
+                return c.json(
+                    {
+                        ok: true,
+                        compiled: Object.keys(bundles),
+                        props_status: propsRes.status,
+                        request_id: propsRes.request_id,
+                    },
+                    202,
+                );
             }
         }
 
@@ -282,7 +366,6 @@ export function createDaemonApp(
         const body = (await c.req.json()) as {
             props?: Record<string, unknown>;
             session_id?: string;
-            confirmed?: z.infer<typeof ConfirmationModeSchema>;
         };
         if (!body.props || typeof body.props !== "object" || Array.isArray(body.props)) {
             return c.json({ error: "props object is required" }, 400);
@@ -290,16 +373,10 @@ export function createDaemonApp(
         const res = gate.updateAppProps({
             appId,
             props: body.props,
-            sessionId: body.session_id,
-            confirmed: body.confirmed,
+            actor: c.get("role"),
+            actorId: body.session_id,
         });
-        if (res.status !== "ok") {
-            return c.json(res, res.status === "awaiting_approval" ? 403 : 400);
-        }
-        for (const cb of appPropsListeners) {
-            cb({ app_id: appId, props: res.props });
-        }
-        return c.json(res);
+        return c.json(res, res.status === "ok" ? 200 : res.status === "error" ? 400 : 202);
     });
 
     app.post("/apps/:id/open", async (c) => {
@@ -311,20 +388,7 @@ export function createDaemonApp(
         const body = (await c.req.json().catch(() => ({}))) as {
             props?: Record<string, unknown>;
             session_id?: string;
-            confirmed?: z.infer<typeof ConfirmationModeSchema>;
         };
-
-        if (body.props && typeof body.props === "object" && !Array.isArray(body.props)) {
-            const propsRes = gate.updateAppProps({
-                appId,
-                props: body.props,
-                sessionId: body.session_id,
-                confirmed: body.confirmed,
-            });
-            if (propsRes.status !== "ok") {
-                return c.json(propsRes, propsRes.status === "awaiting_approval" ? 403 : 400);
-            }
-        }
 
         if (!record.frozenManifest) {
             return c.json(
@@ -339,8 +403,21 @@ export function createDaemonApp(
             );
         }
 
-        for (const cb of openAppListeners) {
-            cb({ app_id: appId, props: record.props });
+        if (body.props && typeof body.props === "object" && !Array.isArray(body.props)) {
+            const propsRes = gate.updateAppProps({
+                appId,
+                props: body.props,
+                actor: c.get("role"),
+                actorId: body.session_id,
+                open: true,
+            });
+            if (propsRes.status !== "ok") {
+                return c.json(propsRes, propsRes.status === "error" ? 400 : 202);
+            }
+        } else {
+            for (const cb of openAppListeners) {
+                cb({ app_id: appId, props: record.props });
+            }
         }
 
         return c.json({
@@ -442,7 +519,7 @@ export function createDaemonApp(
             component: b.component,
             capabilityId: b.capability_id,
             input: b.input,
-            confirmed: b.confirmed,
+            confirmationId: b.confirmation_id,
             signal: abort.signal,
         });
 
@@ -488,19 +565,18 @@ export function createDaemonApp(
         }
         const b = parsed.data;
         const result = await gate.invokeAsAgent({
-            sessionId: b.session_id,
+            actorId: b.session_id,
             capabilityId: b.capability_id,
             tier: b.tier,
             channel: b.channel,
             input: b.input,
             purpose: b.purpose,
-            confirmed: b.confirmed,
         });
         const statusCode =
             result.status === "ok"
                 ? 200
                 : result.status === "awaiting_approval"
-                  ? 403
+                  ? 202
                   : result.status === "rate_limited"
                     ? 429
                     : 400;
@@ -518,7 +594,7 @@ export function createDaemonApp(
             component: b.component,
             capabilityId: b.capability_id,
             input: b.input,
-            confirmed: b.confirmed,
+            confirmationId: b.confirmation_id,
         });
         const statusCode =
             result.status === "ok"
@@ -549,6 +625,10 @@ export function createDaemonApp(
             const onAppProps = (payload: { app_id: string; props: Record<string, unknown> }) => {
                 void sse.writeSSE({ event: "app_props", data: JSON.stringify(payload) });
             };
+            const unsubRequests = gate.approvals.onChange(() => {
+                // Only a nudge: the shell fetches details from /requests
+                void sse.writeSSE({ event: "requests", data: "{}" });
+            });
             openAppListeners.add(onOpenApp);
             appPropsListeners.add(onAppProps);
 
@@ -556,6 +636,7 @@ export function createDaemonApp(
                 sse.onAbort(() => {
                     unsubNotif();
                     unsubViewJson();
+                    unsubRequests();
                     openAppListeners.delete(onOpenApp);
                     appPropsListeners.delete(onAppProps);
                     resolve();
@@ -570,7 +651,10 @@ export function createDaemonApp(
     if (webUiDistDir) {
         app.get("/", (c) => {
             const html = fs.readFileSync(path.join(webUiDistDir, "index.html"), "utf8");
-            return c.html(html);
+            return c.html(html, 200, {
+                "Content-Security-Policy": SHELL_CSP,
+                "Referrer-Policy": "no-referrer",
+            });
         });
 
         app.get("/assets/*", (c) => {
@@ -642,12 +726,16 @@ if (isEntrypoint) {
         console.log(`wyco daemon restored ${restored.length} persisted app(s) from ${stateDir}`);
     }
 
-    const app = createDaemonApp(gate, supervisor);
+    const auth = new DaemonAuth({ stateDir });
+    const devOrigins = process.env.WYCO_DEV_ORIGIN ? [process.env.WYCO_DEV_ORIGIN] : [];
+    const app = createDaemonApp(gate, supervisor, { auth, devOrigins });
     const hasUi = resolveWebUiDistDir() !== null;
-    serve({ fetch: app.fetch, port }, (info) => {
+    serve({ fetch: app.fetch, port, hostname: "127.0.0.1" }, (info) => {
         console.log(`wyco daemon listening on http://127.0.0.1:${info.port}`);
         if (hasUi) {
-            console.log(`wyco Trusted Shell UI ready at http://127.0.0.1:${info.port}/`);
+            console.log(
+                `Open the Trusted Shell (link works once, for 5 minutes):\nhttp://127.0.0.1:${info.port}/#pair=${auth.createPairCode()}`,
+            );
         }
     });
 

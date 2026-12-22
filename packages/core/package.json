@@ -15,15 +15,16 @@
         "dist"
     ],
     "scripts": {
-        "build": "tsc",
+        "build": "tsc -p tsconfig.build.json",
         "typecheck": "tsc --noEmit",
-        "test": "tsc && node --test test/*.test.ts"
+        "test": "tsc -p tsconfig.build.json && node --test test/*.test.ts"
     },
     "dependencies": {
         "rxjs": "^7.8.0",
         "zod": "^3.24.0"
     },
     "devDependencies": {
+        "@types/node": "^24.0.0",
         "typescript": "^5.9.0"
     }
 }

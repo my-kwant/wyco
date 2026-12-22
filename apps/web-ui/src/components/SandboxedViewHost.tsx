@@ -10,6 +10,7 @@ import { DAEMON_URL, invokeAppOnce, invokeAppStream } from "../api.js";
 /**
  * Strict-CSP iframe bootstrap document.
  * - sandbox="allow-scripts" (opaque null origin; NO allow-same-origin/allow-popups/allow-top-navigation)
+ * - The shell page's own `frame-src 'none'` stops the view navigating its frame to a URL.
  * - CSP default-src 'none' blocks fetch, WebSocket, <img>, <link>, CSS url(), and <form> egress.
  * - Dedicated MessageChannel port transferred from Trusted Shell gives unforgeable app_id attribution.
  */
@@ -49,6 +50,7 @@ export interface SandboxedViewHostProps {
         capabilityId: string,
         input: unknown,
         required: ConfirmationMode,
+        requestId: string,
     ) => Promise<boolean>;
     onIframeNotify?: (level: string, message: string) => void;
 }
@@ -89,7 +91,7 @@ export function SandboxedViewHost({
             reqId: string,
             capabilityId: string,
             input: unknown,
-            confirmed?: ConfirmationMode,
+            confirmationId?: string,
         ) => {
             const cap = capabilitiesRef.current.get(capabilityId);
             if (cap?.shape === "stream") {
@@ -101,7 +103,7 @@ export function SandboxedViewHost({
                         component: "view",
                         capability_id: capabilityId,
                         input,
-                        confirmed,
+                        confirmation_id: confirmationId,
                     },
                     {
                         onData: (signal) => send({ type: "data", req_id: reqId, signal }),
@@ -113,7 +115,7 @@ export function SandboxedViewHost({
                             activeAborts.delete(reqId);
                             send({ type: "error", req_id: reqId, code, message });
                         },
-                        onAwaitingApproval: async (required) => {
+                        onAwaitingApproval: async (required, requestId) => {
                             activeAborts.delete(reqId);
                             send({ type: "status", req_id: reqId, status: "awaiting_approval" });
                             const ok = await onRequestConfirmationRef.current(
@@ -121,6 +123,7 @@ export function SandboxedViewHost({
                                 capabilityId,
                                 input,
                                 required,
+                                requestId,
                             );
                             if (!ok) {
                                 send({
@@ -131,7 +134,7 @@ export function SandboxedViewHost({
                                 });
                                 return;
                             }
-                            await handleInvoke(reqId, capabilityId, input, required);
+                            await handleInvoke(reqId, capabilityId, input, requestId);
                         },
                     },
                     abort.signal,
@@ -144,19 +147,24 @@ export function SandboxedViewHost({
                 component: "view",
                 capability_id: capabilityId,
                 input,
-                confirmed,
+                confirmation_id: confirmationId,
             });
 
             if (body.status === "ok" && body.signal) {
                 send({ type: "data", req_id: reqId, signal: body.signal });
                 send({ type: "complete", req_id: reqId });
-            } else if (body.status === "awaiting_approval" && body.required_confirmation) {
+            } else if (
+                body.status === "awaiting_approval" &&
+                body.required_confirmation &&
+                body.request_id
+            ) {
                 send({ type: "status", req_id: reqId, status: "awaiting_approval" });
                 const approved = await onRequestConfirmationRef.current(
                     appId,
                     capabilityId,
                     input,
                     body.required_confirmation,
+                    body.request_id,
                 );
                 if (!approved) {
                     send({
@@ -167,7 +175,7 @@ export function SandboxedViewHost({
                     });
                     return;
                 }
-                await handleInvoke(reqId, capabilityId, input, body.required_confirmation);
+                await handleInvoke(reqId, capabilityId, input, body.request_id);
             } else {
                 send({
                     type: "error",

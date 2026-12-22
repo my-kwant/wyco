@@ -5,10 +5,11 @@
     "type": "module",
     "scripts": {
         "build": "pnpm -r build",
-        "typecheck": "pnpm -r --if-present typecheck",
-        "test": "pnpm -r --if-present test",
+        "typecheck": "pnpm -r build && pnpm -r --if-present typecheck",
+        "test": "pnpm -r build && pnpm -r --if-present test",
         "eval": "pnpm --filter @wyco/evals eval",
         "demo": "pnpm build && WYCO_CONFIG=examples/mock-nas/wyco.yaml pnpm --filter @wyco/daemon start",
+        "shell:pair": "pnpm --filter @wyco/daemon pair",
         "demo:qwen": "pnpm --filter @wyco/evals demo:qwen",
         "dev": "pnpm -r --parallel --if-present dev",
         "clean": "pnpm -r exec rm -rf dist"

@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -14,10 +15,15 @@ interface JsonRpcRequest {
 
 export interface WycoMcpFrontendOptions {
     daemonUrl: string;
+    /** Self-reported label shown in the audit log. It has no effect on what is allowed. */
     sessionId?: string;
+    /** Defaults to `WYCO_AGENT_TOKEN`, then `<state dir>/agent-token`. */
+    agentToken?: string;
     fetchImpl?: typeof fetch;
     autoStartDaemon?: boolean;
 }
+
+const COLLECT_WAIT_MS = 20_000;
 
 const CORE_MCP_TOOLS = [
     {
@@ -104,7 +110,7 @@ const CORE_MCP_TOOLS = [
     {
         name: "wyco.invoke",
         description:
-            "Invoke a governed capability directly with explicit disclosure tier and purpose. Use channel='view_only' to stream sensitive data straight to the user's Trusted Shell /view/json inspector (0 bytes returned to agent; no agent taint).",
+            "Invoke a governed capability directly with explicit disclosure tier and purpose. Sensitive results, external calls and calls with side effects return status 'awaiting_approval' and a request_id: the user decides in the Trusted Shell, then you fetch the outcome with wyco.collect. Use channel='view_only' to send a read-only result straight to the user's /view/json inspector (0 bytes returned to agent). To work with private data repeatedly, build an application instead.",
         inputSchema: {
             type: "object",
             properties: {
@@ -118,14 +124,23 @@ const CORE_MCP_TOOLS = [
         },
     },
     {
-        name: "wyco.exposure_status",
-        description: "Inspect this agent session's 2-bit DIFC ExposureState.",
-        inputSchema: { type: "object", properties: {} },
+        name: "wyco.collect",
+        description:
+            "Fetch the outcome of an 'awaiting_approval' request by request_id. Waits up to 20 seconds for the user. Returns 'pending', 'released' (with the result, available once), 'declined', 'failed' or 'expired'. If still pending, tell the user a decision is waiting in the Trusted Shell instead of polling repeatedly.",
+        inputSchema: {
+            type: "object",
+            properties: { request_id: { type: "string" } },
+            required: ["request_id"],
+        },
     },
 ];
 
 export function isDirectlyExposableCapability(cap: CapabilityDescriptor): boolean {
-    return cap.effect === "none" && !cap.labels.includes("sensitive");
+    return (
+        cap.effect === "none" &&
+        !cap.labels.includes("sensitive") &&
+        !cap.labels.includes("external")
+    );
 }
 
 export function directToolNameForCapability(capabilityId: string): string {
@@ -144,15 +159,16 @@ function resolveLocalDaemonEntry(): string | null {
  * Stdio JSON-RPC 2.0 MCP front-end for external agent harnesses (Claude Code, Cursor,
  * Claude Desktop, Antigravity, etc.).
  * - Auto-starts the local wyco daemon if unreachable (when enabled).
- * - Exposes core planning/recall/consent tools plus auto-exposed non-sensitive read-only
- *   capabilities directly in `tools/list` (still routed through the daemon DIFC gate).
+ * - Exposes core planning/recall/consent tools plus auto-exposed read-only capabilities that are
+ *   neither sensitive nor external directly in `tools/list` (still routed through the daemon gate).
  * - Enforces zero-byte return on `channel: "view_only"`.
  */
 export class WycoMcpFrontend {
     private readonly daemonUrl: string;
     private readonly fetchFn: typeof fetch;
     private readonly autoStartDaemon: boolean;
-    private sessionId: string;
+    private readonly sessionId: string;
+    private readonly configuredToken?: string;
     private readonly directToolMap = new Map<string, string>();
     private daemonReadyChecked = false;
 
@@ -160,7 +176,30 @@ export class WycoMcpFrontend {
         this.daemonUrl = opts.daemonUrl.replace(/\/$/, "");
         this.fetchFn = opts.fetchImpl ?? fetch;
         this.autoStartDaemon = opts.autoStartDaemon ?? false;
+        this.configuredToken = opts.agentToken ?? process.env.WYCO_AGENT_TOKEN;
         this.sessionId = opts.sessionId ?? process.env.WYCO_SESSION_ID ?? "sess_mcp_default";
+    }
+
+    /** Read per call: the daemon creates the token file on its first start. */
+    private agentToken(): string | null {
+        if (this.configuredToken) return this.configuredToken;
+        const stateDir = process.env.WYCO_STATE_DIR ?? path.join(os.homedir(), ".wyco");
+        try {
+            return fs.readFileSync(path.join(stateDir, "agent-token"), "utf8").trim();
+        } catch {
+            return null;
+        }
+    }
+
+    private request(route: string, body?: unknown): Promise<Response> {
+        const token = this.agentToken();
+        return this.fetchFn(`${this.daemonUrl}${route}`, {
+            ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }),
+            headers: {
+                ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+                ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            },
+        });
     }
 
     async ensureDaemonRunning(): Promise<void> {
@@ -302,7 +341,7 @@ export class WycoMcpFrontend {
     private async buildDirectTools(): Promise<Array<Record<string, unknown>>> {
         this.directToolMap.clear();
         try {
-            const res = await this.fetchFn(`${this.daemonUrl}/catalogue`);
+            const res = await this.request("/catalogue");
             if (!res.ok) return [];
             const data = (await res.json()) as { capabilities?: CapabilityDescriptor[] };
             const caps = data.capabilities ?? [];
@@ -330,107 +369,73 @@ export class WycoMcpFrontend {
     }
 
     private async dispatchTool(name: string, args: Record<string, unknown>): Promise<unknown> {
-        // Direct auto-exposed non-sensitive read-only capability (routed through daemon DIFC gate!)
+        const shellUrl = { trusted_shell_url: `${this.daemonUrl}/` };
+        const json = async (res: Response) => (await res.json()) as Record<string, unknown>;
+        const appRoute = (suffix = "") =>
+            `/apps/${encodeURIComponent(String(args.app_id ?? ""))}${suffix}`;
+
         if (name.startsWith("cap.")) {
-            const capabilityId = this.directToolMap.get(name) ?? name.slice("cap.".length);
-            const res = await this.fetchFn(`${this.daemonUrl}/invoke/agent`, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
+            if (!this.directToolMap.has(name)) await this.buildDirectTools();
+            const capabilityId = this.directToolMap.get(name);
+            if (!capabilityId) throw new Error(`Unknown wyco MCP tool "${name}"`);
+            return json(
+                await this.request("/invoke/agent", {
                     session_id: this.sessionId,
                     capability_id: capabilityId,
                     channel: "agent",
                     input: args,
                     purpose: `direct_tool:${capabilityId}`,
                 }),
-            });
-            return res.json();
+            );
         }
 
         switch (name) {
-            case "wyco.catalogue": {
-                const res = await this.fetchFn(`${this.daemonUrl}/catalogue`);
-                return res.json();
-            }
+            case "wyco.catalogue":
+                return json(await this.request("/catalogue"));
 
-            case "wyco.list_apps": {
-                const res = await this.fetchFn(`${this.daemonUrl}/apps`);
-                const body = (await res.json()) as Record<string, unknown>;
-                return {
-                    ...body,
-                    trusted_shell_url: `${this.daemonUrl}/`,
-                };
-            }
+            case "wyco.list_apps":
+                return { ...(await json(await this.request("/apps"))), ...shellUrl };
 
-            case "wyco.get_app": {
-                const appId = encodeURIComponent(String(args.app_id ?? ""));
-                const res = await this.fetchFn(`${this.daemonUrl}/apps/${appId}`);
-                const body = (await res.json()) as Record<string, unknown>;
-                return {
-                    ...body,
-                    trusted_shell_url: `${this.daemonUrl}/`,
-                };
-            }
+            case "wyco.get_app":
+                return { ...(await json(await this.request(appRoute()))), ...shellUrl };
 
-            case "wyco.plan_app": {
-                const res = await this.fetchFn(`${this.daemonUrl}/apps/plan`, {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify(args.manifest),
-                });
-                const body = (await res.json()) as Record<string, unknown>;
+            case "wyco.plan_app":
                 return {
-                    ...body,
-                    trusted_shell_url: `${this.daemonUrl}/`,
+                    ...(await json(await this.request("/apps/plan", args.manifest ?? null))),
+                    ...shellUrl,
                 };
-            }
 
             case "wyco.submit_source": {
-                const appId = encodeURIComponent(String(args.app_id ?? ""));
-                const res = await this.fetchFn(`${this.daemonUrl}/apps/${appId}/source`, {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({
-                        watcher: args.watcher,
-                        view: args.view,
-                        props: args.props,
-                        session_id: this.sessionId,
-                    }),
+                const res = await this.request(appRoute("/source"), {
+                    watcher: args.watcher,
+                    view: args.view,
+                    props: args.props,
+                    session_id: this.sessionId,
                 });
-                const body = (await res.json()) as Record<string, unknown>;
-                if (res.ok) {
-                    return {
-                        ...body,
-                        trusted_shell_url: `${this.daemonUrl}/`,
-                        next_step: `Ask the user to review and approve "${String(args.app_id)}" in the Trusted Shell at ${this.daemonUrl}/`,
-                    };
-                }
-                return body;
-            }
-
-            case "wyco.open_app": {
-                const appId = encodeURIComponent(String(args.app_id ?? ""));
-                const res = await this.fetchFn(`${this.daemonUrl}/apps/${appId}/open`, {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({
-                        props: args.props,
-                        session_id: this.sessionId,
-                    }),
-                });
-                const body = (await res.json()) as Record<string, unknown>;
+                const body = await json(res);
+                if (!res.ok) return body;
                 return {
                     ...body,
-                    trusted_shell_url: `${this.daemonUrl}/`,
+                    ...shellUrl,
+                    next_step: `Ask the user to review and approve "${String(args.app_id)}" in the Trusted Shell at ${this.daemonUrl}/`,
                 };
             }
+
+            case "wyco.open_app":
+                return {
+                    ...(await json(
+                        await this.request(appRoute("/open"), {
+                            props: args.props,
+                            session_id: this.sessionId,
+                        }),
+                    )),
+                    ...shellUrl,
+                };
 
             case "wyco.invoke": {
                 const channel = args.channel === "view_only" ? "view_only" : "agent";
-                const res = await this.fetchFn(`${this.daemonUrl}/invoke/agent`, {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({
+                const body = await json(
+                    await this.request("/invoke/agent", {
                         session_id: this.sessionId,
                         capability_id: args.capability_id,
                         tier: args.tier,
@@ -438,28 +443,38 @@ export class WycoMcpFrontend {
                         input: args.input ?? {},
                         purpose: String(args.purpose ?? ""),
                     }),
-                });
-                const body = (await res.json()) as Record<string, unknown>;
+                );
 
-                // Enforce zero-byte LLM promise for `view_only` channel!
+                // The daemon already withholds `view_only` values; never forward one regardless
                 if (channel === "view_only" && body.status === "ok") {
                     return {
                         status: "ok",
                         channel: "view_only",
                         routed_to: "/view/json",
-                        trusted_shell_url: `${this.daemonUrl}/`,
+                        ...shellUrl,
                         bytes_to_agent: 0,
                         note: "Data streamed directly to the user's Trusted Shell (/view/json); 0 bytes returned to agent.",
+                    };
+                }
+                if (body.status === "awaiting_approval") {
+                    return {
+                        ...body,
+                        ...shellUrl,
+                        next_step:
+                            "Ask the user to decide in the Trusted Shell, then call wyco.collect with this request_id.",
                     };
                 }
                 return body;
             }
 
-            case "wyco.exposure_status": {
-                const res = await this.fetchFn(
-                    `${this.daemonUrl}/exposure/${encodeURIComponent(this.sessionId)}`,
-                );
-                return res.json();
+            case "wyco.collect": {
+                const route = `/requests/${encodeURIComponent(String(args.request_id ?? ""))}/collect`;
+                const deadline = Date.now() + COLLECT_WAIT_MS;
+                while (true) {
+                    const body = await json(await this.request(route, {}));
+                    if (body.status !== "pending" || Date.now() >= deadline) return body;
+                    await new Promise((r) => setTimeout(r, 1000));
+                }
             }
 
             default:

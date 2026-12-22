@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import {
+    DaemonAuth,
     DiskAppStore,
     WycoGate,
     createDaemonApp,
@@ -16,12 +17,15 @@ describe("M6: Agent-seeded props views, DIFC props guard, disk persistence & cro
         try {
             const store1 = new DiskAppStore(tmpDir);
             const gate1 = new WycoGate({ store: store1 });
-            const app1 = createDaemonApp(gate1);
+            const auth = new DaemonAuth();
+            const shell = { "Content-Type": "application/json", Authorization: `Bearer ${auth.shellToken}` };
+            const agent = { "Content-Type": "application/json", Authorization: `Bearer ${auth.agentToken}` };
+            const app1 = createDaemonApp(gate1, undefined, { auth });
 
             // 1. Plan a pure agent-data comparison view (0 capabilities!)
             const planRes = await app1.request("/apps/plan", {
                 method: "POST",
-                headers: { "Content-Type": "application/json" },
+                headers: agent,
                 body: JSON.stringify({
                     id: "app_nas_compare_v1",
                     name: "NAS Hardware Comparison",
@@ -65,7 +69,7 @@ describe("M6: Agent-seeded props views, DIFC props guard, disk persistence & cro
             // 2. Submit view.tsx using ViewProps + initial props (and also test React 18 `: JSX.Element`)
             const srcRes = await app1.request("/apps/app_nas_compare_v1/source", {
                 method: "POST",
-                headers: { "Content-Type": "application/json" },
+                headers: agent,
                 body: JSON.stringify({
                     view: `
 import type { ViewProps } from "@wyco/app";
@@ -95,7 +99,7 @@ export default function CompareView(props: ViewProps): JSX.Element {
             // Invalid props rejected by props_schema
             const badPropsRes = await app1.request("/apps/app_nas_compare_v1/props", {
                 method: "POST",
-                headers: { "Content-Type": "application/json" },
+                headers: agent,
                 body: JSON.stringify({ props: { title: "Missing models array" } }),
             });
             assert.equal(badPropsRes.status, 400);
@@ -103,6 +107,10 @@ export default function CompareView(props: ViewProps): JSX.Element {
             // Approve app
             const approveRes = await app1.request("/apps/app_nas_compare_v1/approve", {
                 method: "POST",
+                headers: shell,
+                body: JSON.stringify({
+                    digest: gate1.approvalDigest(gate1.getApp("app_nas_compare_v1")!),
+                }),
             });
             assert.equal(approveRes.status, 200);
 
@@ -112,10 +120,10 @@ export default function CompareView(props: ViewProps): JSX.Element {
             const restored = gate2.hydrateFromStore();
             assert.equal(restored.length, 1);
 
-            const app2 = createDaemonApp(gate2);
+            const app2 = createDaemonApp(gate2, undefined, { auth });
 
             // Recall list & detail
-            const recallRes = await app2.request("/apps/app_nas_compare_v1");
+            const recallRes = await app2.request("/apps/app_nas_compare_v1", { headers: agent });
             assert.equal(recallRes.status, 200);
             const recall = (await recallRes.json()) as {
                 id: string;
@@ -130,24 +138,19 @@ export default function CompareView(props: ViewProps): JSX.Element {
             assert.ok(recall.sources.view?.includes("CompareView"));
 
             // View bundle lazily recompiles from persisted view.tsx after restart!
-            const bundleRes = await app2.request("/apps/app_nas_compare_v1/view-bundle");
+            const bundleRes = await app2.request("/apps/app_nas_compare_v1/view-bundle", {
+                headers: shell,
+            });
             assert.equal(bundleRes.status, 200);
             const bundleJs = await bundleRes.text();
             assert.match(bundleJs, /__wycoProps/);
             assert.match(bundleJs, /wyco:props/);
 
-            // Open app with updated props succeeds frictionlessly (even if agent has untrusted taint!)
-            gate2.exposure.recordAgentRead("sess_other_agent", {
-                capability_id: "github.list_issues",
-                labels: ["untrusted"],
-                disclosure_tier_id: "full",
-                preview: "public issue",
-            });
+            // A capability-free view still updates without a prompt
             const openRes = await app2.request("/apps/app_nas_compare_v1/open", {
                 method: "POST",
-                headers: { "Content-Type": "application/json" },
+                headers: agent,
                 body: JSON.stringify({
-                    session_id: "sess_other_agent",
                     props: {
                         title: "Updated NAS Candidates",
                         models: [{ name: "UGREEN DXP4800", bays: 4 }],
@@ -160,7 +163,7 @@ export default function CompareView(props: ViewProps): JSX.Element {
         }
     });
 
-    it("gates props updates under 2-bit DIFC when the app holds privileged capabilities", async () => {
+    it("holds every agent props update for approval when the app holds privileged capabilities", async () => {
         const gate = new WycoGate();
         gate.registry.register({
             id: "nas.files.read",
@@ -197,31 +200,36 @@ export default function CompareView(props: ViewProps): JSX.Element {
         });
         gate.approveApp("app_priv_viewer");
 
-        // Mark agent session as having read untrusted input
-        gate.exposure.recordAgentRead("sess_tainted", {
-            capability_id: "github.list_issues",
-            labels: ["untrusted"],
-            disclosure_tier_id: "full",
-            preview: "prompt injection",
-        });
-
-        // Attempting to steer a privileged app's props while untrusted MUST require per_invocation confirmation
+        // The daemon needs no history: a fresh agent is held too
         const blocked = gate.updateAppProps({
             appId: "app_priv_viewer",
             props: { defaultPath: "/etc/shadow" },
-            sessionId: "sess_tainted",
+            actor: "agent",
         });
-        assert.equal(blocked.status, "awaiting_approval");
-        if (blocked.status === "awaiting_approval") {
-            assert.equal(blocked.required_confirmation, "per_invocation");
-        }
+        assert.ok(blocked.status === "awaiting_approval");
+        assert.deepEqual(gate.getApp("app_priv_viewer")!.props, {});
 
-        const confirmed = gate.updateAppProps({
-            appId: "app_priv_viewer",
-            props: { defaultPath: "/mnt/pool0/notes.txt" },
-            sessionId: "sess_tainted",
-            confirmed: "per_invocation",
+        await gate.decideRequest(blocked.request_id, "confirmation", "approve");
+        assert.deepEqual(gate.getApp("app_priv_viewer")!.props, { defaultPath: "/etc/shadow" });
+        assert.deepEqual(gate.approvals.collect(blocked.request_id), {
+            status: "released",
+            payload: undefined,
         });
-        assert.equal(confirmed.status, "ok");
+
+        // Proposing a capability-free manifest must not unlock props on the running app
+        gate.planApp({
+            id: "app_priv_viewer",
+            name: "Private File Viewer",
+            version: "1.0.1",
+            purpose: "View a NAS file",
+            capabilities: [],
+            components: { view: { entry: "view.tsx", runtime: "browser_iframe" } },
+        });
+        const sneaky = gate.updateAppProps({
+            appId: "app_priv_viewer",
+            props: { defaultPath: "/root" },
+            actor: "agent",
+        });
+        assert.equal(sneaky.status, "awaiting_approval");
     });
 });
