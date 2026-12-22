@@ -24,11 +24,14 @@ export interface AppSummary {
     lifecycle: ApplicationLifecycle;
     manifest: ApplicationManifest;
     frozen: boolean;
+    privileged: boolean;
+    props: Record<string, unknown>;
     requires_reapproval: boolean;
     escalation_reasons: string[];
     has_watcher_bundle: boolean;
     has_view_bundle: boolean;
     watcher_running: boolean;
+    updated_at: number;
 }
 
 export interface WatcherNotification {

@@ -40,6 +40,8 @@ export const ViewComponentSchema = z
         runtime: z.literal("browser_iframe"),
         allowed_capabilities: z.array(z.string().min(1)).default([]),
         allowed_streams: z.array(z.string().min(1)).optional(),
+        /** Optional JSON Schema for agent-supplied props passed to `export default function View(props)`. */
+        props_schema: JsonSchemaSchema.optional(),
     })
     .strict();
 export type ViewComponent = z.infer<typeof ViewComponentSchema>;

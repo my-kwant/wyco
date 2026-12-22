@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
@@ -7,11 +8,13 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
+import { AuditLog } from "./audit.js";
 import { bundleViewComponent, compileAndBundleWatcher } from "./compiler.js";
 import { ErrCannotEndorseUntrusted } from "./difc.js";
 import { WycoGate } from "./gate.js";
 import { McpServerManager } from "./mcp-client.js";
 import { parseWycoYaml } from "./registry.js";
+import { DiskAppStore } from "./storage.js";
 import { WorkerSupervisor } from "./supervisor.js";
 
 export * from "./audit.js";
@@ -23,6 +26,7 @@ export * from "./mcp-client.js";
 export * from "./projector.js";
 export * from "./ratelimit.js";
 export * from "./registry.js";
+export * from "./storage.js";
 export * from "./supervisor.js";
 export * from "./validator.js";
 
@@ -74,7 +78,33 @@ export function createDaemonApp(
 ): Hono {
     const app = new Hono();
     const compiledBundles = new Map<string, { watcher?: string; view?: string }>();
+    const openAppListeners = new Set<(payload: { app_id: string; props: Record<string, unknown> }) => void>();
+    const appPropsListeners = new Set<(payload: { app_id: string; props: Record<string, unknown> }) => void>();
     const webUiDistDir = resolveWebUiDistDir();
+
+    const ensureBundleCompiled = async (
+        appId: string,
+        kind: "watcher" | "view",
+    ): Promise<string | null> => {
+        const existing = compiledBundles.get(appId)?.[kind];
+        if (existing) return existing;
+
+        const record = gate.getApp(appId);
+        const src = record?.sources[kind];
+        if (!record || !src) return null;
+
+        const descriptors = gate.registry.descriptorsMap();
+        const res =
+            kind === "watcher"
+                ? await compileAndBundleWatcher(record.plannedManifest, descriptors, src)
+                : await bundleViewComponent(record.plannedManifest, descriptors, src, false);
+        if (!res.ok || !res.code) return null;
+
+        const bundles = compiledBundles.get(appId) ?? {};
+        bundles[kind] = res.code;
+        compiledBundles.set(appId, bundles);
+        return res.code;
+    };
 
     app.use("*", cors());
 
@@ -136,14 +166,25 @@ export function createDaemonApp(
                 lifecycle: a.lifecycle,
                 manifest: a.plannedManifest,
                 frozen: a.frozenManifest !== null,
+                privileged: gate.isAppPrivileged(a.plannedManifest),
+                props: a.props,
                 requires_reapproval: a.requiresReapproval,
                 escalation_reasons: a.escalationReasons,
-                has_watcher_bundle: Boolean(bundles?.watcher),
-                has_view_bundle: Boolean(bundles?.view),
+                has_watcher_bundle: Boolean(bundles?.watcher || a.sources.watcher),
+                has_view_bundle: Boolean(bundles?.view || a.sources.view),
                 watcher_running: supervisor.isRunning(a.id),
+                updated_at: a.updatedAt,
             };
         });
         return c.json({ apps: items });
+    });
+
+    app.get("/apps/:id", (c) => {
+        const recall = gate.getAppForRecall(c.req.param("id"));
+        if (!recall) {
+            return c.json({ error: `Application "${c.req.param("id")}" not found` }, 404);
+        }
+        return c.json(recall);
     });
 
     app.post("/apps/plan", async (c) => {
@@ -175,7 +216,12 @@ export function createDaemonApp(
         if (!record) {
             return c.json({ error: `Application "${appId}" not found` }, 404);
         }
-        const body = (await c.req.json()) as { watcher?: string; view?: string };
+        const body = (await c.req.json()) as {
+            watcher?: string;
+            view?: string;
+            props?: Record<string, unknown>;
+            session_id?: string;
+        };
         const descriptors = gate.registry.descriptorsMap();
         const bundles = compiledBundles.get(appId) ?? {};
         const diagnostics: Record<string, string[]> = {};
@@ -212,33 +258,120 @@ export function createDaemonApp(
         }
 
         compiledBundles.set(appId, bundles);
+        gate.recordAppSource(appId, { watcher: body.watcher, view: body.view });
+
+        if (body.props && typeof body.props === "object" && !Array.isArray(body.props)) {
+            const propsRes = gate.updateAppProps({
+                appId,
+                props: body.props,
+                sessionId: body.session_id,
+            });
+            if (propsRes.status !== "ok") {
+                return c.json(propsRes, propsRes.status === "awaiting_approval" ? 403 : 400);
+            }
+        }
+
         return c.json({
             ok: true,
             compiled: Object.keys(bundles),
         });
     });
 
-    app.get("/apps/:id/view-bundle", (c) => {
+    app.post("/apps/:id/props", async (c) => {
+        const appId = c.req.param("id");
+        const body = (await c.req.json()) as {
+            props?: Record<string, unknown>;
+            session_id?: string;
+            confirmed?: z.infer<typeof ConfirmationModeSchema>;
+        };
+        if (!body.props || typeof body.props !== "object" || Array.isArray(body.props)) {
+            return c.json({ error: "props object is required" }, 400);
+        }
+        const res = gate.updateAppProps({
+            appId,
+            props: body.props,
+            sessionId: body.session_id,
+            confirmed: body.confirmed,
+        });
+        if (res.status !== "ok") {
+            return c.json(res, res.status === "awaiting_approval" ? 403 : 400);
+        }
+        for (const cb of appPropsListeners) {
+            cb({ app_id: appId, props: res.props });
+        }
+        return c.json(res);
+    });
+
+    app.post("/apps/:id/open", async (c) => {
+        const appId = c.req.param("id");
+        const record = gate.getApp(appId);
+        if (!record) {
+            return c.json({ error: `Application "${appId}" not found` }, 404);
+        }
+        const body = (await c.req.json().catch(() => ({}))) as {
+            props?: Record<string, unknown>;
+            session_id?: string;
+            confirmed?: z.infer<typeof ConfirmationModeSchema>;
+        };
+
+        if (body.props && typeof body.props === "object" && !Array.isArray(body.props)) {
+            const propsRes = gate.updateAppProps({
+                appId,
+                props: body.props,
+                sessionId: body.session_id,
+                confirmed: body.confirmed,
+            });
+            if (propsRes.status !== "ok") {
+                return c.json(propsRes, propsRes.status === "awaiting_approval" ? 403 : 400);
+            }
+        }
+
+        if (!record.frozenManifest) {
+            return c.json(
+                {
+                    ok: false,
+                    status: "awaiting_approval",
+                    app_id: appId,
+                    lifecycle: record.lifecycle,
+                    message: "Application must be approved in the Trusted Shell before opening",
+                },
+                403,
+            );
+        }
+
+        for (const cb of openAppListeners) {
+            cb({ app_id: appId, props: record.props });
+        }
+
+        return c.json({
+            ok: true,
+            app_id: appId,
+            lifecycle: record.lifecycle,
+            props: record.props,
+        });
+    });
+
+    app.get("/apps/:id/view-bundle", async (c) => {
         const appId = c.req.param("id");
         const record = gate.getApp(appId);
         if (!record?.frozenManifest) {
             return c.json({ error: `Application "${appId}" is not approved` }, 403);
         }
-        const bundle = compiledBundles.get(appId)?.view;
+        const bundle = await ensureBundleCompiled(appId, "view");
         if (!bundle) {
             return c.json({ error: `No compiled view bundle for "${appId}"` }, 404);
         }
         return c.text(bundle, 200, { "Content-Type": "text/javascript; charset=utf-8" });
     });
 
-    app.post("/apps/:id/start", (c) => {
+    app.post("/apps/:id/start", async (c) => {
         const appId = c.req.param("id");
-        const bundles = compiledBundles.get(appId);
-        if (!bundles?.watcher) {
+        const bundle = await ensureBundleCompiled(appId, "watcher");
+        if (!bundle) {
             return c.json({ error: `No compiled watcher bundle found for "${appId}"` }, 400);
         }
         try {
-            supervisor.startWatcher(appId, bundles.watcher);
+            supervisor.startWatcher(appId, bundle);
             return c.json({ ok: true, id: appId, lifecycle: "running" });
         } catch (err) {
             return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
@@ -401,7 +534,7 @@ export function createDaemonApp(
     /** Trusted-path `/view/json` inspector endpoint (populated by `channel: "view_only"` calls). */
     app.get("/view/json", (c) => c.json({ entries: gate.listViewJson() }));
 
-    /** Trusted Shell live event bus (notifications + /view/json updates). */
+    /** Trusted Shell live event bus (notifications, /view/json updates, open_app, app_props). */
     app.get("/events/sse", (c) =>
         streamSSE(c, async (sse) => {
             const unsubNotif = supervisor.onNotification((n) => {
@@ -410,10 +543,21 @@ export function createDaemonApp(
             const unsubViewJson = gate.onViewJson((entry) => {
                 void sse.writeSSE({ event: "view_json", data: JSON.stringify(entry) });
             });
+            const onOpenApp = (payload: { app_id: string; props: Record<string, unknown> }) => {
+                void sse.writeSSE({ event: "open_app", data: JSON.stringify(payload) });
+            };
+            const onAppProps = (payload: { app_id: string; props: Record<string, unknown> }) => {
+                void sse.writeSSE({ event: "app_props", data: JSON.stringify(payload) });
+            };
+            openAppListeners.add(onOpenApp);
+            appPropsListeners.add(onAppProps);
+
             await new Promise<void>((resolve) => {
                 sse.onAbort(() => {
                     unsubNotif();
                     unsubViewJson();
+                    openAppListeners.delete(onOpenApp);
+                    appPropsListeners.delete(onAppProps);
                     resolve();
                 });
             });
@@ -466,11 +610,19 @@ function resolveConfigPath(rawPath: string): string | null {
 
 if (isEntrypoint) {
     const port = Number(process.env.WYCO_PORT ?? 3000);
-    const gate = new WycoGate();
+    const stateDir = process.env.WYCO_STATE_DIR ?? path.join(os.homedir(), ".wyco");
+    const store = new DiskAppStore(stateDir);
+    const audit = new AuditLog(path.join(stateDir, "audit.jsonl"));
+    const gate = new WycoGate({ store, audit });
     const supervisor = new WorkerSupervisor(gate);
     const mcpManager = new McpServerManager();
 
-    const rawConfigPath = process.env.WYCO_CONFIG;
+    const rawConfigPath =
+        process.env.WYCO_CONFIG ??
+        (fs.existsSync(path.join(stateDir, "wyco.yaml"))
+            ? path.join(stateDir, "wyco.yaml")
+            : undefined);
+
     if (rawConfigPath) {
         const resolved = resolveConfigPath(rawConfigPath);
         if (!resolved) {
@@ -483,6 +635,11 @@ if (isEntrypoint) {
         gate.registry.loadConfig(parseWycoYaml(yamlText));
         const discovered = await mcpManager.connectAll(gate.registry, path.dirname(resolved));
         console.log(`wyco daemon loaded ${discovered.length} capability(ies) from ${resolved}`);
+    }
+
+    const restored = gate.hydrateFromStore();
+    if (restored.length > 0) {
+        console.log(`wyco daemon restored ${restored.length} persisted app(s) from ${stateDir}`);
     }
 
     const app = createDaemonApp(gate, supervisor);

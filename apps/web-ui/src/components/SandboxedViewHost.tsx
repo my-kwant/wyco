@@ -27,6 +27,7 @@ const STRICT_CSP_SRCDOC = `<!doctype html>
       if (ev.data && ev.data.type === "wyco:init" && ev.ports && ev.ports[0]) {
         window.removeEventListener("message", init);
         globalThis.__wycoPort = ev.ports[0];
+        globalThis.__wycoProps = ev.data.props ?? {};
         const blob = new Blob([ev.data.bundle], { type: "text/javascript" });
         const script = document.createElement("script");
         script.type = "module";
@@ -41,6 +42,7 @@ const STRICT_CSP_SRCDOC = `<!doctype html>
 export interface SandboxedViewHostProps {
     appId: string;
     bundleCode: string;
+    viewProps?: Record<string, unknown>;
     capabilities: ReadonlyMap<string, CapabilityDescriptor>;
     onRequestConfirmation: (
         appId: string,
@@ -54,16 +56,19 @@ export interface SandboxedViewHostProps {
 export function SandboxedViewHost({
     appId,
     bundleCode,
+    viewProps,
     capabilities,
     onRequestConfirmation,
     onIframeNotify,
 }: SandboxedViewHostProps) {
     const iframeRef = useRef<HTMLIFrameElement | null>(null);
     const capabilitiesRef = useRef(capabilities);
+    const viewPropsRef = useRef(viewProps);
     const onRequestConfirmationRef = useRef(onRequestConfirmation);
     const onIframeNotifyRef = useRef(onIframeNotify);
 
     capabilitiesRef.current = capabilities;
+    viewPropsRef.current = viewProps;
     onRequestConfirmationRef.current = onRequestConfirmation;
     onIframeNotifyRef.current = onIframeNotify;
 
@@ -203,7 +208,7 @@ export function SandboxedViewHost({
 
         const onLoad = () => {
             iframe.contentWindow?.postMessage(
-                { type: "wyco:init", bundle: bundleCode },
+                { type: "wyco:init", bundle: bundleCode, props: viewPropsRef.current ?? {} },
                 "*",
                 [channel.port2],
             );
@@ -219,6 +224,12 @@ export function SandboxedViewHost({
             port.close();
         };
     }, [appId, bundleCode]);
+
+    // Live-update agent-authored props inside the running iframe without reloading
+    useEffect(() => {
+        if (viewProps === undefined) return;
+        iframeRef.current?.contentWindow?.postMessage({ type: "wyco:props", props: viewProps }, "*");
+    }, [viewProps]);
 
     return (
         <div className="iframe-shell">

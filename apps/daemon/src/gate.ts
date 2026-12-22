@@ -22,6 +22,7 @@ import { ExposureTracker } from "./difc.js";
 import { projectValue } from "./projector.js";
 import { SlidingWindowRateLimiter } from "./ratelimit.js";
 import { CapabilityRegistry } from "./registry.js";
+import type { DiskAppStore } from "./storage.js";
 import { SchemaValidator } from "./validator.js";
 
 export interface AppRecord {
@@ -30,8 +31,11 @@ export interface AppRecord {
     plannedManifest: ApplicationManifest;
     frozenManifest: ApplicationManifest | null;
     environments: Partial<Record<"view" | "watcher", GeneratedComponentEnvironment>>;
+    sources: { watcher?: string; view?: string };
+    props: Record<string, unknown>;
     requiresReapproval: boolean;
     escalationReasons: string[];
+    updatedAt: number;
 }
 
 export interface ViewJsonEntry {
@@ -149,13 +153,14 @@ export interface WycoGateOptions {
     validator?: SchemaValidator;
     rateLimiter?: SlidingWindowRateLimiter;
     audit?: AuditLog;
+    store?: DiskAppStore;
     notifyRateLimitPerMinute?: number;
 }
 
 /**
  * Policy Enforcement Point (PEP) for wyco.
  * Governs planning, manifest freezing, input/output validation, FieldMask projection,
- * 2-bit DIFC escalation (agent + app), rate limiting, and audit logging.
+ * 2-bit DIFC escalation (agent + app), rate limiting, disk persistence, and audit logging.
  */
 export class WycoGate {
     readonly registry: CapabilityRegistry;
@@ -163,6 +168,7 @@ export class WycoGate {
     readonly validator: SchemaValidator;
     readonly rateLimiter: SlidingWindowRateLimiter;
     readonly audit: AuditLog;
+    readonly store?: DiskAppStore;
 
     private readonly apps = new Map<string, AppRecord>();
     private readonly viewJsonEntries: ViewJsonEntry[] = [];
@@ -176,7 +182,208 @@ export class WycoGate {
         this.validator = opts.validator ?? new SchemaValidator();
         this.rateLimiter = opts.rateLimiter ?? new SlidingWindowRateLimiter();
         this.audit = opts.audit ?? new AuditLog();
+        this.store = opts.store;
         this.notifyRateLimitPerMinute = opts.notifyRateLimitPerMinute ?? 30;
+    }
+
+    /** Reloads previously persisted apps from DiskAppStore into memory. */
+    hydrateFromStore(): AppRecord[] {
+        if (!this.store) return [];
+        const persisted = this.store.loadAllApps();
+        const descriptors = this.effectiveDescriptors();
+        const restored: AppRecord[] = [];
+
+        for (const item of persisted) {
+            const environments: Partial<Record<"view" | "watcher", GeneratedComponentEnvironment>> = {};
+            try {
+                if (item.plannedManifest.components.view) {
+                    environments.view = generateComponentEnvironment(
+                        item.plannedManifest,
+                        "view",
+                        descriptors,
+                    );
+                }
+                if (item.plannedManifest.components.watcher) {
+                    environments.watcher = generateComponentEnvironment(
+                        item.plannedManifest,
+                        "watcher",
+                        descriptors,
+                    );
+                }
+            } catch {
+                // Keep app recallable even if a referenced MCP server is currently offline
+            }
+
+            const record: AppRecord = {
+                id: item.id,
+                lifecycle: item.lifecycle,
+                plannedManifest: item.plannedManifest,
+                frozenManifest: item.frozenManifest,
+                environments,
+                sources: item.sources,
+                props: item.props,
+                requiresReapproval: item.frozenManifest === null,
+                escalationReasons: [],
+                updatedAt: item.updated_at,
+            };
+            this.apps.set(record.id, record);
+            restored.push(record);
+        }
+
+        return restored;
+    }
+
+    /** Returns true if an app declares any sensitive, mutating, or destructive capability. */
+    isAppPrivileged(manifest: ApplicationManifest): boolean {
+        const descriptors = this.registry.descriptorsMap();
+        return manifest.capabilities.some((g) => {
+            const desc = descriptors.get(g.id);
+            if (!desc) return true; // fail-closed if capability metadata is missing
+            return (
+                desc.labels.includes("sensitive") ||
+                desc.labels.includes("external") ||
+                desc.effect === "mutating" ||
+                desc.effect === "destructive"
+            );
+        });
+    }
+
+    /** Saves compiled source files onto the app record and disk store. */
+    recordAppSource(appId: string, sources: { watcher?: string; view?: string }): AppRecord {
+        const record = this.apps.get(appId);
+        if (!record) {
+            throw new Error(`Application "${appId}" not found`);
+        }
+        if (sources.watcher !== undefined) record.sources.watcher = sources.watcher;
+        if (sources.view !== undefined) record.sources.view = sources.view;
+        record.updatedAt = Date.now();
+        this.persistApp(record);
+        return record;
+    }
+
+    /**
+     * Validates and updates agent-authored `props` for a view component.
+     * - Frictionless for zero-capability / non-privileged views.
+     * - Gated like a `mutating` action under 2-bit DIFC when the app holds privileged capabilities
+     *   (preventing untrusted prompt injections from steering privileged capability inputs via props).
+     */
+    updateAppProps(params: {
+        appId: string;
+        props: Record<string, unknown>;
+        sessionId?: string;
+        confirmed?: ConfirmationMode;
+    }):
+        | { status: "ok"; props: Record<string, unknown> }
+        | { status: "awaiting_approval"; required_confirmation: ConfirmationMode }
+        | { status: "error"; code: string; message: string } {
+        const record = this.apps.get(params.appId);
+        if (!record) {
+            return {
+                status: "error",
+                code: "APP_NOT_FOUND",
+                message: `Application "${params.appId}" not found`,
+            };
+        }
+
+        const viewComp = record.plannedManifest.components.view;
+        if (!viewComp) {
+            return {
+                status: "error",
+                code: "NO_VIEW",
+                message: `Application "${params.appId}" has no view component`,
+            };
+        }
+
+        if (viewComp.props_schema) {
+            const check = this.validator.validate(viewComp.props_schema, params.props);
+            if (!check.ok) {
+                return {
+                    status: "error",
+                    code: "INVALID_PROPS",
+                    message: check.errors.join("; "),
+                };
+            }
+        }
+
+        const privileged = this.isAppPrivileged(record.plannedManifest);
+        if (privileged && params.sessionId) {
+            const req = this.exposure.requiredConfirmationForAgent(
+                params.sessionId,
+                { labels: [], effect: "mutating" },
+                "agent",
+            );
+            if (!this.satisfiesConfirmation(req, params.confirmed)) {
+                return {
+                    status: "awaiting_approval",
+                    required_confirmation: req,
+                };
+            }
+        }
+
+        record.props = structuredClone(params.props);
+        record.updatedAt = Date.now();
+        this.persistApp(record);
+
+        this.audit.record({
+            actor: params.sessionId ? "agent" : "app",
+            actor_id: params.sessionId ?? params.appId,
+            purpose: record.plannedManifest.purpose,
+            action: `update_props:${params.appId}`,
+            outcome: "granted",
+            details: { privileged },
+        });
+
+        return { status: "ok", props: structuredClone(record.props) };
+    }
+
+    /**
+     * Cross-agent recall payload: returns static manifest, source files, generated `.d.ts`,
+     * and agent-authored `props` ONLY — never private runtime emissions or gated stderr logs.
+     */
+    getAppForRecall(appId: string) {
+        const record = this.apps.get(appId);
+        if (!record) return undefined;
+        return {
+            id: record.id,
+            lifecycle: record.lifecycle,
+            frozen: record.frozenManifest !== null,
+            privileged: this.isAppPrivileged(record.plannedManifest),
+            manifest: structuredClone(record.plannedManifest),
+            sources: structuredClone(record.sources),
+            props: structuredClone(record.props),
+            environments: structuredClone(record.environments),
+            updated_at: record.updatedAt,
+        };
+    }
+
+    private persistApp(record: AppRecord): void {
+        if (!this.store) return;
+        this.store.saveApp({
+            id: record.id,
+            lifecycle: record.lifecycle,
+            plannedManifest: record.plannedManifest,
+            frozenManifest: record.frozenManifest,
+            props: record.props,
+            sources: record.sources,
+            updated_at: record.updatedAt,
+        });
+    }
+
+    private effectiveDescriptors(): Map<string, CapabilityDescriptor> {
+        const descriptors = this.registry.descriptorsMap();
+        const effective = new Map<string, CapabilityDescriptor>();
+        for (const [id, desc] of descriptors.entries()) {
+            const reg = this.registry.get(id);
+            if (reg?.inputConstraints) {
+                effective.set(id, {
+                    ...desc,
+                    input_schema: mergeConstraintSchemas(desc.input_schema, reg.inputConstraints),
+                });
+            } else {
+                effective.set(id, desc);
+            }
+        }
+        return effective;
     }
 
     getApp(appId: string): AppRecord | undefined {
@@ -215,19 +422,7 @@ export class WycoGate {
             }
         }
 
-        // Merge any wyco.yaml server-level input_constraints into codegen descriptors view
-        const effectiveDescriptors = new Map<string, CapabilityDescriptor>();
-        for (const [id, desc] of descriptors.entries()) {
-            const reg = this.registry.get(id);
-            if (reg?.inputConstraints) {
-                effectiveDescriptors.set(id, {
-                    ...desc,
-                    input_schema: mergeConstraintSchemas(desc.input_schema, reg.inputConstraints),
-                });
-            } else {
-                effectiveDescriptors.set(id, desc);
-            }
-        }
+        const effectiveDescriptors = this.effectiveDescriptors();
 
         const environments: Partial<Record<"view" | "watcher", GeneratedComponentEnvironment>> = {};
         if (manifest.components.view) {
@@ -257,10 +452,14 @@ export class WycoGate {
             plannedManifest: manifest,
             frozenManifest: existing?.frozenManifest ?? null,
             environments,
+            sources: existing?.sources ?? {},
+            props: existing?.props ?? {},
             requiresReapproval,
             escalationReasons,
+            updatedAt: Date.now(),
         };
         this.apps.set(manifest.id, record);
+        this.persistApp(record);
 
         return {
             manifest,
@@ -281,6 +480,8 @@ export class WycoGate {
         record.lifecycle = "approved";
         record.requiresReapproval = false;
         record.escalationReasons = [];
+        record.updatedAt = Date.now();
+        this.persistApp(record);
 
         const decision = this.audit.record({
             actor: "app",

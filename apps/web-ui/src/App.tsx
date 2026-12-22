@@ -46,7 +46,11 @@ export default function App() {
     const [apps, setApps] = useState<AppSummary[]>([]);
     const [selectedAppId, setSelectedAppId] = useState<string | null>(null);
     const [selectedStatus, setSelectedStatus] = useState<AppStatusDetail | null>(null);
-    const [mountedView, setMountedView] = useState<{ appId: string; bundle: string } | null>(null);
+    const [mountedView, setMountedView] = useState<{
+        appId: string;
+        bundle: string;
+        props: Record<string, unknown>;
+    } | null>(null);
     const [exposure, setExposure] = useState<ExposureState | null>(null);
     const [viewJson, setViewJson] = useState<ViewJsonEntry[]>([]);
     const [notifications, setNotifications] = useState<WatcherNotification[]>([]);
@@ -99,6 +103,27 @@ export default function App() {
         es.addEventListener("view_json", (ev) => {
             const entry = JSON.parse((ev as MessageEvent<string>).data) as ViewJsonEntry;
             setViewJson((prev) => [entry, ...prev].slice(0, 30));
+        });
+        es.addEventListener("open_app", (ev) => {
+            const payload = JSON.parse((ev as MessageEvent<string>).data) as {
+                app_id: string;
+                props: Record<string, unknown>;
+            };
+            void fetchViewBundle(payload.app_id)
+                .then((bundle) => {
+                    setSelectedAppId(payload.app_id);
+                    setMountedView({ appId: payload.app_id, bundle, props: payload.props ?? {} });
+                })
+                .catch(() => {});
+        });
+        es.addEventListener("app_props", (ev) => {
+            const payload = JSON.parse((ev as MessageEvent<string>).data) as {
+                app_id: string;
+                props: Record<string, unknown>;
+            };
+            setMountedView((prev) =>
+                prev && prev.appId === payload.app_id ? { ...prev, props: payload.props } : prev,
+            );
         });
         const poll = setInterval(() => void refreshAll(), 4000);
         return () => {
@@ -163,7 +188,8 @@ export default function App() {
 
     const handleMountView = async (appId: string) => {
         const bundle = await fetchViewBundle(appId);
-        setMountedView({ appId, bundle });
+        const appObj = apps.find((a) => a.id === appId);
+        setMountedView({ appId, bundle, props: appObj?.props ?? {} });
     };
 
     const handleDeclassify = async (sourceId: string) => {
@@ -234,6 +260,11 @@ export default function App() {
                                 <p className="muted">{app.manifest.purpose}</p>
 
                                 <div className="cap-pills">
+                                    {app.manifest.capabilities.length === 0 && (
+                                        <span className="pill">
+                                            <em>Pure Data View (0 capabilities)</em>
+                                        </span>
+                                    )}
                                     {app.manifest.capabilities.map((g) => {
                                         const desc = capMap.get(g.id);
                                         return (
@@ -303,6 +334,7 @@ export default function App() {
                         <SandboxedViewHost
                             appId={mountedView.appId}
                             bundleCode={mountedView.bundle}
+                            viewProps={mountedView.props}
                             capabilities={capMap}
                             onRequestConfirmation={handleRequestConfirmation}
                             onIframeNotify={(level, message) =>

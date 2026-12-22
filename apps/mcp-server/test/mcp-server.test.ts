@@ -2,33 +2,105 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { WycoMcpFrontend } from "../dist/index.js";
 
-describe("WycoMcpFrontend stdio MCP contract", () => {
-    it("lists wyco tools and enforces zero-byte return on channel=view_only", async () => {
-        const calls: Array<{ url: string; body?: unknown }> = [];
+describe("WycoMcpFrontend stdio MCP contract (M5 + M6)", () => {
+    it("lists core recall/planning tools, auto-exposes ONLY non-sensitive read-only capabilities, and enforces zero-byte view_only", async () => {
+        const invokeBodies: Array<Record<string, unknown>> = [];
         const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
             const url = String(input);
-            const body = init?.body ? JSON.parse(String(init.body)) : undefined;
-            calls.push({ url, body });
+            const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined;
 
             if (url.endsWith("/catalogue")) {
                 return new Response(
                     JSON.stringify({
-                        capabilities: [{ id: "nas.shares.list", server_id: "nas" }],
-                        attestation: { governed_capabilities: 1, ambient_warning: "honest", attested_at: 1 },
+                        capabilities: [
+                            {
+                                id: "nas.shares.list",
+                                server_id: "nas",
+                                description: "Private NAS shares",
+                                shape: "request",
+                                labels: ["sensitive"],
+                                effect: "none",
+                                input_schema: { type: "object", properties: {} },
+                                output_schema: {},
+                                tiers: { full: { reduce: "full" } },
+                                tier_order: ["full"],
+                                attested: true,
+                            },
+                            {
+                                id: "nas.service.restart",
+                                server_id: "nas",
+                                description: "Restart service",
+                                shape: "fire",
+                                labels: [],
+                                effect: "destructive",
+                                input_schema: { type: "object", properties: {} },
+                                output_schema: {},
+                                tiers: { full: { reduce: "full" } },
+                                tier_order: ["full"],
+                                attested: true,
+                            },
+                            {
+                                id: "github.list_issues",
+                                server_id: "github",
+                                description: "Read public GitHub issues",
+                                shape: "request",
+                                labels: ["untrusted", "external"],
+                                effect: "none",
+                                input_schema: {
+                                    type: "object",
+                                    properties: { repo: { type: "string" } },
+                                    required: ["repo"],
+                                },
+                                output_schema: {},
+                                tiers: { full: { reduce: "full" } },
+                                tier_order: ["full"],
+                                attested: false,
+                            },
+                            {
+                                id: "util.clock",
+                                server_id: "util",
+                                description: "Get local time",
+                                shape: "request",
+                                labels: [],
+                                effect: "none",
+                                input_schema: { type: "object", properties: {} },
+                                output_schema: {},
+                                tiers: { full: { reduce: "full" } },
+                                tier_order: ["full"],
+                                attested: true,
+                            },
+                        ],
+                        attestation: { governed_capabilities: 4, ambient_warning: "honest", attested_at: 1 },
                     }),
                     { status: 200, headers: { "Content-Type": "application/json" } },
                 );
             }
             if (url.endsWith("/invoke/agent")) {
+                invokeBodies.push(body ?? {});
+                if (body?.channel === "view_only") {
+                    return new Response(
+                        JSON.stringify({
+                            status: "ok",
+                            channel: "view_only",
+                            signal: {
+                                value: [{ name: "secret-share", mountPath: "/mnt/private" }],
+                                sources: [{ capability_id: "nas.shares.list", disclosure_tier_id: "full", labels: ["sensitive"] }],
+                                timestamp: 1,
+                                seq: 0,
+                            },
+                        }),
+                        { status: 200, headers: { "Content-Type": "application/json" } },
+                    );
+                }
                 return new Response(
                     JSON.stringify({
                         status: "ok",
-                        channel: "view_only",
+                        channel: "agent",
                         signal: {
-                            value: [{ name: "secret-share", mountPath: "/mnt/private" }],
-                            sources: [{ capability_id: "nas.shares.list", disclosure_tier_id: "full", labels: ["sensitive"] }],
+                            value: [{ number: 1, title: "Hello" }],
+                            sources: [{ capability_id: String(body?.capability_id), disclosure_tier_id: "full", labels: ["untrusted"] }],
                             timestamp: 1,
-                            seq: 0,
+                            seq: 1,
                         },
                     }),
                     { status: 200, headers: { "Content-Type": "application/json" } },
@@ -48,21 +120,45 @@ describe("WycoMcpFrontend stdio MCP contract", () => {
             id: 1,
             method: "tools/list",
         });
-        const tools = (listReply?.result as { tools: Array<{ name: string }> }).tools;
-        assert.deepEqual(
-            tools.map((t) => t.name),
-            [
-                "wyco.catalogue",
-                "wyco.plan_app",
-                "wyco.submit_source",
-                "wyco.invoke",
-                "wyco.exposure_status",
-            ],
+        const toolNames = (listReply?.result as { tools: Array<{ name: string }> }).tools.map(
+            (t) => t.name,
         );
 
-        const viewOnlyReply = await frontend.handleRequest({
+        // Core tools present
+        assert.ok(toolNames.includes("wyco.catalogue"));
+        assert.ok(toolNames.includes("wyco.list_apps"));
+        assert.ok(toolNames.includes("wyco.get_app"));
+        assert.ok(toolNames.includes("wyco.open_app"));
+        assert.ok(toolNames.includes("wyco.plan_app"));
+        assert.ok(toolNames.includes("wyco.submit_source"));
+
+        // Non-sensitive read-only tools auto-exposed directly
+        assert.ok(toolNames.includes("cap.github.list_issues"));
+        assert.ok(toolNames.includes("cap.util.clock"));
+
+        // Sensitive and destructive tools MUST NOT be auto-exposed directly!
+        assert.ok(!toolNames.includes("cap.nas.shares.list"));
+        assert.ok(!toolNames.includes("cap.nas.service.restart"));
+
+        // Calling an auto-exposed tool routes through daemon /invoke/agent with session_id (tracks untrusted taint!)
+        const directCall = await frontend.handleRequest({
             jsonrpc: "2.0",
             id: 2,
+            method: "tools/call",
+            params: {
+                name: "cap.github.list_issues",
+                arguments: { repo: "wyco/wyco" },
+            },
+        });
+        assert.ok(directCall);
+        assert.equal(invokeBodies[0].capability_id, "github.list_issues");
+        assert.equal(invokeBodies[0].session_id, "sess_test_mcp");
+        assert.equal(invokeBodies[0].channel, "agent");
+
+        // view_only strips payload (0 bytes returned to agent)
+        const viewOnlyReply = await frontend.handleRequest({
+            jsonrpc: "2.0",
+            id: 3,
             method: "tools/call",
             params: {
                 name: "wyco.invoke",

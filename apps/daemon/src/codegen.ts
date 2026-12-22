@@ -301,21 +301,36 @@ export function generateComponentEnvironment(
         blocks.push(`declare module "@wyco/${serverId}" {\n${decls.join("\n\n")}\n}`);
     }
 
-    // Sibling watcher streams for views (`@wyco/app`)
-    if (
-        componentName === "view" &&
-        manifest.components.view?.allowed_streams &&
-        manifest.components.view.allowed_streams.length > 0 &&
-        manifest.components.watcher
-    ) {
-        const watcherOutTs = jsonSchemaToTsType(manifest.components.watcher.output_schema, "    ");
-        const streamDecls = manifest.components.view.allowed_streams.map(
-            (streamId) =>
-                `    /** Live hot stream emitted by the ${streamId} component. Subscribe directly; do not invoke. */\n    export const ${streamId}$: Observable<${watcherOutTs}>;`,
-        );
-        blocks.push(
-            `declare module "@wyco/app" {\n    import type { Observable } from "rxjs";\n\n${streamDecls.join("\n\n")}\n}`,
-        );
+    // Sibling watcher streams & optional ViewProps for views (`@wyco/app`)
+    if (componentName === "view" && manifest.components.view) {
+        const appDecls: string[] = [];
+        const hasStreams =
+            (manifest.components.view.allowed_streams?.length ?? 0) > 0 &&
+            manifest.components.watcher !== undefined;
+
+        if (hasStreams) {
+            appDecls.push(`    import type { Observable } from "rxjs";`);
+            const watcherOutTs = jsonSchemaToTsType(
+                manifest.components.watcher!.output_schema,
+                "    ",
+            );
+            for (const streamId of manifest.components.view.allowed_streams ?? []) {
+                appDecls.push(
+                    `    /** Live hot stream emitted by the ${streamId} component. Subscribe directly; do not invoke. */\n    export const ${streamId}$: Observable<${watcherOutTs}>;`,
+                );
+            }
+        }
+
+        if (manifest.components.view.props_schema) {
+            const propsTs = jsonSchemaToTsType(manifest.components.view.props_schema, "    ");
+            appDecls.push(
+                `    /** Validated agent-supplied props passed to your default-exported View component. */\n    export type ViewProps = ${propsTs};`,
+            );
+        }
+
+        if (appDecls.length > 0) {
+            blocks.push(`declare module "@wyco/app" {\n${appDecls.join("\n\n")}\n}`);
+        }
     }
 
     // Built-in `@wyco/core` utilities

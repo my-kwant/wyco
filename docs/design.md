@@ -279,7 +279,7 @@ wyco tracks two boolean flags per **agent session** (persisted under a daemon-is
 ### Core Domain Types
 
 * **`CapabilityDescriptor`:** `id`, `server_id`, `description`, `shape` (`request | stream | fire`), `labels` (`sensitive | untrusted | external`), `effect` (`none | mutating | destructive`), `input_schema`, `output_schema`, `tiers` (`{ reduce } | { fields }`), `tier_order`, `attested`.
-* **`ApplicationManifest` (`wyco.json`):** `id`, `name`, `version`, `purpose`, `capabilities[]` (`id`, `tier`, `confirm?`, `max_calls_per_minute?`, `input_constraints?`), `components` (`view?`, `watcher?` with `entry`, `runtime`, `allowed_capabilities`, `allowed_streams?`, `output_schema?`).
+* **`ApplicationManifest` (`wyco.json`):** `id`, `name`, `version`, `purpose`, `capabilities[]` (`id`, `tier`, `confirm?`, `max_calls_per_minute?`, `input_constraints?`), `components` (`view?` with `entry`, `runtime`, `allowed_capabilities`, `allowed_streams?`, `props_schema?`; `watcher?` with `entry`, `runtime`, `allowed_capabilities`, `output_schema`).
 * **`SignalSource`:** `capability_id`, `disclosure_tier_id`, `labels` (`("sensitive" | "untrusted")[]`).
 * **`Signal<T>`:** `value`, `sources: SignalSource[]`, `timestamp`, `seq`.
 * **`StreamStatus`:** `idle | pending | awaiting_approval | live | stale | rate_limited | completed | errored`.
@@ -367,6 +367,13 @@ Shared across Deno `stdin`/`stdout` NDJSON IPC, Trusted Shell ↔ Iframe `Messag
 | **M3: `@wyco/sdk` & Mock NAS Server** | Build `packages/sdk` and the mock NAS server (`shares.list`, `files.read`, `metrics.watch`, `service.restart`). | Daemon boots mock NAS via `wyco.yaml`, lists capabilities, projects `shares.list` to `metadata_only`, and streams `metrics.watch` as `Signal<T>`. |
 | **M4: Environment Codegen & Deno Supervisor** | Generate per-component `@wyco/*` `.d.ts` (tier-projected) + shims, typecheck (inputs + output harness), bundle with `esbuild`, spawn `--deny-all` Deno workers over `stdin`/`stdout` NDJSON IPC, validate `emit` payloads against `output_schema`, route `notify` + `watcher$`, and wire kill-switches. | NAS `watcher.ts` passes typecheck, rejects ungranted fields/capabilities, triggers alerts when temp > 75°C or share >= 90%, rejects invalid emissions, and terminates cleanly on kill. |
 | **M5: Trusted Shell, Iframe Host & MCP Front-End** | Build React Trusted Shell (`apps/web-ui`), strict-CSP iframe + `MessageChannel` bridge, `esbuild` bundling for `view.tsx`, `/view/json` inspector, and `apps/mcp-server`. | **End-to-end NAS Demo:** Agent reads only NAS schemas via MCP → submits `wyco.json` → receives `.d.ts` → writes `watcher.ts` + `view.tsx` → user approves → dashboard renders live metrics, files, and `watcher$` alerts with 0 bytes to LLM → `service.restart` triggers confirmation modal. |
+
+### Harness-First Ergonomics, Agent-Seeded Data & Cross-Agent Recall (M6)
+
+* **Agent-Seeded Data Views (`props_schema` + `props`):** `components.view` may declare an optional JSON Schema `props_schema` so agents can separate data from code (e.g., comparison tables, calculators, trip planners) and render pure zero-capability views (`capabilities: []`) inside the same strict-CSP iframe. Updating `props` on zero-capability views is frictionless; updating `props` on apps holding `sensitive`, `mutating`, or `destructive` capabilities is gated under 2-bit DIFC like a `mutating` action so prompt injections cannot silently steer privileged inputs.
+* **Persistent App Store & Cross-Agent Recall (`~/.wyco/apps/<id>/`):** Approved manifests, source files (`watcher.ts`, `view.tsx`), agent-authored `props.json`, and `audit.jsonl` persist on disk across daemon restarts. `@wyco/mcp-server` exposes `wyco.list_apps`, `wyco.get_app` (static manifest/code/generated `.d.ts`/agent `props` only—never private runtime emissions or gated logs), and `wyco.open_app` so any agent harness can recall, focus, or iterate on existing apps.
+* **Auto-Exposed Read-Only Non-Sensitive Tools:** `@wyco/mcp-server` automatically surfaces governed capabilities with `effect === "none"` and `!labels.includes("sensitive")` directly in MCP `tools/list` (still routed through the daemon gate so `untrusted` taint and audit logs are recorded), while keeping `sensitive`, `mutating`, and `destructive` capabilities behind `wyco.catalogue` → `wyco.plan_app` / explicit `wyco.invoke`.
+* **Daemon Auto-Start:** When an external harness spawns `@wyco/mcp-server`, it probes the daemon's `/health` endpoint and auto-starts the local daemon if not already running.
 
 ---
 

@@ -9,7 +9,7 @@ import {
 } from "@wyco/core";
 import * as esbuild from "esbuild";
 import ts from "typescript";
-import { generateComponentEnvironment } from "./codegen.js";
+import { generateComponentEnvironment, jsonSchemaToTsType } from "./codegen.js";
 
 const DAEMON_PKG_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const TMP_BASE = path.join(DAEMON_PKG_ROOT, ".wyco-tmp");
@@ -34,7 +34,10 @@ function allowedImportsForComponent(
     if (componentName === "view") {
         allowed.add("react");
         allowed.add("react/jsx-runtime");
-        if ((manifest.components.view?.allowed_streams?.length ?? 0) > 0) {
+        if (
+            (manifest.components.view?.allowed_streams?.length ?? 0) > 0 ||
+            manifest.components.view?.props_schema !== undefined
+        ) {
             allowed.add("@wyco/app");
         }
     }
@@ -389,13 +392,19 @@ function buildVirtualModules(
         modules.set(`@wyco/${serverId}`, buildServerShimSource(caps, bridgeId));
     }
 
-    if (componentName === "view" && manifest.components.view?.allowed_streams) {
-        const streamLines = [
-            `import { __wycoSubscribeStream } from "${bridgeId}";`,
-            ...manifest.components.view.allowed_streams.map(
-                (s) => `export const ${s}$ = __wycoSubscribeStream(${JSON.stringify(s)});`,
-            ),
-        ];
+    if (
+        componentName === "view" &&
+        ((manifest.components.view?.allowed_streams?.length ?? 0) > 0 ||
+            manifest.components.view?.props_schema !== undefined)
+    ) {
+        const streamLines = (manifest.components.view?.allowed_streams?.length ?? 0) > 0
+            ? [
+                  `import { __wycoSubscribeStream } from "${bridgeId}";`,
+                  ...manifest.components.view!.allowed_streams!.map(
+                      (s) => `export const ${s}$ = __wycoSubscribeStream(${JSON.stringify(s)});`,
+                  ),
+              ]
+            : [`export {};`];
         modules.set("@wyco/app", streamLines.join("\n"));
     }
 
@@ -538,18 +547,26 @@ export function typecheckView(
         const envPath = path.join(runDir, "wyco-env.d.ts");
         const harnessPath = path.join(runDir, "_harness.tsx");
 
+        const propsSchema = manifest.components.view.props_schema;
+        const harnessLines = propsSchema
+            ? [
+                  `import React from "react";`,
+                  `import View from "./view";`,
+                  `type ExpectedProps = ${jsonSchemaToTsType(propsSchema, "")};`,
+                  `declare const _props: ExpectedProps;`,
+                  `const _el: React.ReactElement = React.createElement(View, _props);`,
+                  `void _el;`,
+              ]
+            : [
+                  `import React from "react";`,
+                  `import View from "./view";`,
+                  `const _el: React.ReactElement = React.createElement(View);`,
+                  `void _el;`,
+              ];
+
         fs.writeFileSync(viewPath, sourceCode, "utf8");
         fs.writeFileSync(envPath, env.dts, "utf8");
-        fs.writeFileSync(
-            harnessPath,
-            [
-                `import React from "react";`,
-                `import View from "./view";`,
-                `const _el: React.ReactElement = React.createElement(View);`,
-                `void _el;`,
-            ].join("\n"),
-            "utf8",
-        );
+        fs.writeFileSync(harnessPath, harnessLines.join("\n"), "utf8");
 
         const program = ts.createProgram([viewPath, envPath, harnessPath], {
             target: ts.ScriptTarget.ES2023,
@@ -603,13 +620,29 @@ export async function bundleViewComponent(
     );
 
     const mountEntry = `
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import View from "./view.tsx";
 
+function WycoMountRoot() {
+    const [props, setProps] = useState(() => (globalThis.__wycoProps ?? {}));
+
+    useEffect(() => {
+        const onMessage = (ev) => {
+            if (ev.data && ev.data.type === "wyco:props") {
+                setProps(ev.data.props ?? {});
+            }
+        };
+        window.addEventListener("message", onMessage);
+        return () => window.removeEventListener("message", onMessage);
+    }, []);
+
+    return React.createElement(View, props);
+}
+
 const rootEl = document.getElementById("root");
 if (rootEl) {
-    createRoot(rootEl).render(React.createElement(View));
+    createRoot(rootEl).render(React.createElement(WycoMountRoot));
 }
 `.trim();
 
