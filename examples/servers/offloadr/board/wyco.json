@@ -1,0 +1,24 @@
+{
+    "id": "app_offloadr_board",
+    "name": "offloadr board",
+    "version": "1.0.0",
+    "purpose": "Follow the coding tasks your local model is working on",
+    "capabilities": [
+        { "id": "offloadr.projects.list", "tier": "full" },
+        { "id": "offloadr.projects.get", "tier": "full" },
+        { "id": "offloadr.projects.events", "tier": "full" },
+        { "id": "offloadr.capacity.get", "tier": "full" }
+    ],
+    "components": {
+        "view": {
+            "entry": "view.tsx",
+            "runtime": "browser_iframe",
+            "allowed_capabilities": [
+                "offloadr.projects.list",
+                "offloadr.projects.get",
+                "offloadr.projects.events",
+                "offloadr.capacity.get"
+            ]
+        }
+    }
+}

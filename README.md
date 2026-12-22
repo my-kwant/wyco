@@ -102,7 +102,7 @@ await mail.serve()
 
 Labels are yours to get right: `sensitive` for private output, `external` if the input leaves this computer, `untrusted` if others wrote the output, and `effect` for anything that changes something. An unlabelled capability is treated as harmless. For a narrower view that tiers can't express, register a second capability.
 
-Third-party MCP servers work too, and default to `untrusted` and `external`. See `examples/servers/` for weather, host and Brave Search.
+Third-party MCP servers work too, and default to `untrusted` and `external`. See `examples/servers/` for weather, host and Brave Search. `examples/servers/offloadr/board` is a view for [offloadr](examples/servers/offloadr/design.md), a separate MCP server that hands coding tasks to a local model.
 
 ### Keys
 
