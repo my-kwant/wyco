@@ -443,16 +443,26 @@ M1 and M2 record what was built, including the agent-session exposure model that
 #### Limits and exclusions
 
 * An agent with shell access as the same OS user may still read daemon files or credentials. M6.5 does not change invariant 1, and the boundary attestation must say so plainly.
-* Approval still covers the manifest only. Source submitted after approval can run without a new decision until M7 binds approval to the complete revision.
-* Watchers cannot wait for a person, so a watcher call that needs confirmation still fails with `APPROVAL_REQUIRED`.
+* Approval still covers the manifest only. Source submitted after approval can run without a new decision as long as it stays within the approved manifest. M7 keeps this rule and adds a record of every revision.
+* Watchers cannot wait for a person, so a watcher call that needs confirmation still fails with `APPROVAL_REQUIRED`. This is intended for now: a background program cannot combine private data with an external service.
+
+### Shell Workspace & Real Sources (M6.6)
+
+**Status — implemented.**
+
+* **Workspace.** Open views are tiles the user can reorder, resize or maximize. A view reports its content height, which the shell treats as untrusted and clamps. Layout is kept in the browser. Views share base styles for plain HTML elements in light and dark, so generated views look consistent.
+* **wyco asks, programs tell.** One colour is reserved for wyco's own questions and appears outside view frames, where a view cannot draw. A question raised by a view appears attached to that view; every other question appears in the inbox. Notifications are plain text under the program's name, grouped per program, and never styled as a question. Desktop notifications name the sender and omit the content.
+* **Disclosure.** Approval lists each grant in plain language by its most consequential effect, with the fields its tier withholds blacked out. An update shows changed access first. Previews render every field, reveal invisible characters, and offer the exact JSON.
+* **Sources.** Every source is an MCP server listed in `wyco.yaml`, with its own process. There is no second authoring format. A narrower view that a FieldMask cannot express, such as an unread count, is registered as its own capability with its own labels. A source that fails to start is reported in the shell and does not stop the daemon.
+* **Keys.** `wyco.yaml` lists the names of the keys a source needs under `secrets`, never their values. Values are kept in `<stateDir>/secrets.json`, readable only by the OS user and not encrypted, or taken from the daemon's environment. A source receives only the keys it lists and a short list of basic variables. The daemon replaces key values in source errors and logs. No route returns key values. Invariant 1 still applies: a process running as the same OS user can read the file.
 
 ### Versioned Manifests, Traceability & Private Persistent State (M7)
 
-**Status — planned.** M7 extends the v1 lifecycle and M6 recall contract. An agent can build and later revise a useful application without seeing the information its user accumulates. The manifest defines the application's authority, including what it may retain. The user approves each implementation of that contract. Private values belong to the installation and survive changes of revision, daemon restart, and change of authoring agent.
+**Status — planned.** M7 extends the v1 lifecycle and M6 recall contract. An agent can build and later revise a useful application without seeing the information its user accumulates. The manifest defines the application's authority, including what it may retain. The user approves that contract, and is asked again when it changes. Private values belong to the installation and survive changes of revision, daemon restart, and change of authoring agent.
 
 #### Must-do — version and approve the whole application
 
-Keep the existing discover → plan → author → verify → approve workflow. Extend `diffManifestEscalation()`, `DecisionRecord`, and the frozen manifest rather than creating a second permission system. In M7, **every changed manifest or implementation requires Trusted Shell approval**, including source-only fixes and reductions in authority. Escalation determines what the shell highlights. Existing per-invocation confirmations still apply after installation.
+Keep the existing discover → plan → author → verify → approve workflow. Extend `diffManifestEscalation()`, `DecisionRecord`, and the frozen manifest rather than creating a second permission system. **The manifest diff decides when to ask.** An update whose manifest adds or widens a dependency (a capability, tier, limit, stream, state document or component) requires Trusted Shell approval. A source-only update, or one that only reduces access, activates without asking. It is still a new revision, recorded in the trace and shown in the shell. The remaining risk is accepted: new code can use existing access differently. Existing per-invocation confirmations still apply after installation.
 
 | Identity | Meaning |
 | --- | --- |
@@ -463,9 +473,9 @@ Keep the existing discover → plan → author → verify → approve workflow. 
 
 1. **Propose.** Target an installation and its current revision explicitly for updates. Keep draft manifests, generated environments, sources and bundles separate from the active revision. An approved program may continue running during review. Runtime grants, props checks and component dispatch use only the active revision.
 2. **Verify and compare.** Compile and validate the complete candidate. Show the parent and proposed versions, purpose, changed components and source diff, capability grants, tiers, constraints, confirmations, rates, streams, output and props schemas, state schemas and access changes. Highlight new readers of existing data, new writers and new egress paths. Distinguish daemon-computed changes from the agent's description. Show first-install authority in full.
-3. **Decide.** Bind the user's decision to the exact candidate and parent. Editing a candidate invalidates its pending approval. Reject stale approvals if another update has activated. Declining an update leaves active code, grants and values untouched. Ordinary props updates and document writes follow runtime policy without creating software revisions.
+3. **Decide, when the diff requires it.** Bind the user's decision to the exact candidate and parent. Editing a candidate invalidates its pending approval. Reject stale approvals if another update has activated. Declining an update leaves active code, grants and values untouched. Ordinary props updates and document writes follow runtime policy without creating software revisions.
 4. **Activate.** Quiesce old writers, recheck the parent, artifact digests and current state compatibility, then atomically switch the active revision and record activation. Revoke old component sessions and subscriptions. On failure, preserve the previous revision and values and resume prior service where possible. Recovery after interruption must select one complete revision. Restoring an installation does not implicitly start a stopped program.
-5. **Trace.** Preserve immutable approved manifests, sources and artifact identities. Link approval or denial, activation outcome, component starts, capability decisions and committed state changes to installation, revision, component where applicable, timestamp and decision ID. Record document name and revision for writes. Keep values and raw diagnostics out of audit records. The shell must be able to answer which change granted access and which implementation last wrote a document.
+5. **Trace.** Preserve immutable manifests, sources and artifact identities. Link approval or denial, activation outcome, component starts, capability decisions and committed state changes to installation, revision, component where applicable, timestamp and decision ID. Record document name and revision for writes. Keep values and raw diagnostics out of audit records. The shell must be able to answer which change granted access and which implementation last wrote a document.
 
 Keep approval status separate from execution status. For legacy M6 records without proof that stored source matches an approval, retain the files and props and require review before running them with M7 authority.
 
@@ -539,8 +549,8 @@ interface WritableState<T> extends ReadableState<T> {
 
 | Scenario | Required result |
 | --- | --- |
-| Cross-agent journal | Create a zero-capability journal, enter a distinctive private value, restart, then have another agent add a calendar view. After approval the shell displays the original entry. No agent-visible response, diagnostic or audit payload contains it. |
-| Revision isolation | A pending source-only update cannot change running behavior. Decline, stale approval, failed compilation and interrupted activation leave a coherent installation. Trace a successful write back to its approved source. |
+| Cross-agent journal | Create a zero-capability journal, enter a distinctive private value, restart, then have another agent add a calendar view. The shell displays the original entry. No agent-visible response, diagnostic or audit payload contains it. |
+| Revision isolation | An update that widens access cannot change running behavior before approval. A source-only update activates as a complete, recorded revision without asking. Decline, stale approval, failed compilation and interrupted activation leave a coherent installation. Trace a successful write back to the revision that made it. |
 | Access and concurrency | Exercise view-only, program-only and shared documents. Deny forged callers, old sessions, cross-installation reads and read-only writes at runtime. Two writers using the same revision produce one commit and one conflict. |
 | Retention and DIFC | Remove a data source, restart and add an external sink. Retained sensitive and untrusted data still triggers typed confirmation. An incompatible schema cannot destroy the original values. |
 
@@ -548,7 +558,7 @@ interface WritableState<T> extends ReadableState<T> {
 
 * Shell history with side-by-side source comparison, private storage inspection, export and user-controlled backups.
 * Isolated, capability-free migrations authored against old and new schemas. Preview the change locally, bind migration code to approval, validate results transactionally and report only sanitized failures to the agent.
-* Restore a prior implementation through a new approval after checking state compatibility. Keep historical code recall separate from private snapshots.
+* Restore a prior implementation, asking if its manifest needs more access, after checking state compatibility. Keep historical code recall separate from private snapshots.
 * Extend the NAS demo with editable thresholds, persisted alert acknowledgements and notification deduplication across restarts.
 
 #### Undecided — keep out of the initial contract
@@ -556,6 +566,7 @@ interface WritableState<T> extends ReadableState<T> {
 * Storage engine, physical layout, encryption at rest and key recovery, quota defaults, and retention periods for orphaned documents and historical artifacts.
 * Release-label ordering, exact generated state API, fine-grained collection updates and multi-document transactions.
 * Renaming `watcher` to `program`, multiple named programs, scheduling and automatic restart policy. M7 retains the existing component names and cardinality.
+* Composing applications from one another. This follows M7.
 * Whether applications should ever share state directly or expose selected outputs through governed capabilities. M7 isolates installations.
 
 ---

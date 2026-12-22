@@ -22,7 +22,8 @@ import {
 } from "./auth.js";
 import { bundleViewComponent, compileAndBundleWatcher } from "./compiler.js";
 import { WycoGate, type PropsAppliedEvent } from "./gate.js";
-import { McpServerManager } from "./mcp-client.js";
+import { McpServerManager, type SourceStatus } from "./mcp-client.js";
+import { SecretStore } from "./secrets.js";
 import { parseWycoYaml } from "./registry.js";
 import { DiskAppStore } from "./storage.js";
 import { WorkerSupervisor } from "./supervisor.js";
@@ -38,6 +39,7 @@ export * from "./mcp-client.js";
 export * from "./projector.js";
 export * from "./ratelimit.js";
 export * from "./registry.js";
+export * from "./secrets.js";
 export * from "./storage.js";
 export * from "./supervisor.js";
 export * from "./validator.js";
@@ -80,6 +82,8 @@ export interface DaemonAppOptions {
     auth?: DaemonAuth;
     /** Extra browser origins, such as the Vite dev server. */
     devOrigins?: readonly string[];
+    /** Status of configured capability sources, shown only in the shell. */
+    sources?: () => SourceStatus[];
 }
 
 const MIME_TYPES: Record<string, string> = {
@@ -205,6 +209,12 @@ export function createDaemonApp(
         }),
     );
 
+    /** Notifications from every program since the daemon started, oldest first. */
+    app.get("/notifications", (c) => c.json({ notifications: supervisor.getNotifications() }));
+
+    /** Configured sources, including those that failed to start and why. */
+    app.get("/sources", (c) => c.json({ sources: opts.sources?.() ?? [] }));
+
     app.post("/requests/:id/decide", async (c) => {
         const parsed = DecideBodySchema.safeParse(await c.req.json());
         if (!parsed.success) return c.json({ error: parsed.error.message }, 400);
@@ -233,14 +243,24 @@ export function createDaemonApp(
     );
 
     app.get("/apps", (c) => {
+        // Agents scan this to find an app, then read one in full with GET /apps/:id
+        if (c.get("role") === "agent") return c.json({ apps: gate.listAppsForAgent() });
+
         const items = gate.listApps().map((a) => {
             const bundles = compiledBundles.get(a.id);
             return {
                 id: a.id,
                 lifecycle: a.lifecycle,
                 manifest: a.plannedManifest,
+                /** What the user last approved, so the shell can show what an update changes. */
+                approved_manifest: a.frozenManifest,
                 frozen: a.frozenManifest !== null,
                 privileged: gate.isAppPrivileged(a.plannedManifest),
+                /** The decision each granted capability needs before every call. */
+                confirmations: gate.confirmationsFor(a.plannedManifest),
+                approved_confirmations: a.frozenManifest
+                    ? gate.confirmationsFor(a.frozenManifest)
+                    : null,
                 approval_digest: gate.approvalDigest(a),
                 props: a.props,
                 requires_reapproval: a.requiresReapproval,
@@ -700,6 +720,7 @@ if (isEntrypoint) {
     const gate = new WycoGate({ store, audit });
     const supervisor = new WorkerSupervisor(gate);
     const mcpManager = new McpServerManager();
+    const secrets = new SecretStore(stateDir);
 
     const rawConfigPath =
         process.env.WYCO_CONFIG ??
@@ -717,7 +738,12 @@ if (isEntrypoint) {
         }
         const yamlText = fs.readFileSync(resolved, "utf8");
         gate.registry.loadConfig(parseWycoYaml(yamlText));
-        const discovered = await mcpManager.connectAll(gate.registry, path.dirname(resolved));
+        const discovered = await mcpManager.connectAll(
+            gate.registry,
+            path.dirname(resolved),
+            // A key set for this launch wins over the saved one
+            (name) => process.env[name] || secrets.get(name),
+        );
         console.log(`wyco daemon loaded ${discovered.length} capability(ies) from ${resolved}`);
     }
 
@@ -728,7 +754,11 @@ if (isEntrypoint) {
 
     const auth = new DaemonAuth({ stateDir });
     const devOrigins = process.env.WYCO_DEV_ORIGIN ? [process.env.WYCO_DEV_ORIGIN] : [];
-    const app = createDaemonApp(gate, supervisor, { auth, devOrigins });
+    const app = createDaemonApp(gate, supervisor, {
+        auth,
+        devOrigins,
+        sources: () => mcpManager.sources(),
+    });
     const hasUi = resolveWebUiDistDir() !== null;
     serve({ fetch: app.fetch, port, hostname: "127.0.0.1" }, (info) => {
         console.log(`wyco daemon listening on http://127.0.0.1:${info.port}`);

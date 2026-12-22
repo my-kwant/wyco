@@ -288,6 +288,19 @@ export class WycoGate {
         });
     }
 
+    /** What the user will be asked before each call, by capability id. */
+    confirmationsFor(manifest: ApplicationManifest): Record<string, ConfirmationMode> {
+        const descriptors = this.registry.descriptorsMap();
+        return Object.fromEntries(
+            manifest.capabilities.flatMap((g) => {
+                const desc = descriptors.get(g.id);
+                return desc
+                    ? [[g.id, requiredConfirmationForApp(manifest, desc, g, descriptors)]]
+                    : [];
+            }),
+        );
+    }
+
     /**
      * An app is privileged if either its running or its proposed manifest is, so proposing a
      * capability-free manifest cannot unlock props on the approved app that is still running.
@@ -413,6 +426,26 @@ export class WycoGate {
             cb({ app_id: record.id, props: structuredClone(props), open });
         }
         return { status: "ok", props: structuredClone(record.props) };
+    }
+
+    /** Short listing for agents: enough to pick an app, without manifests or runtime state. */
+    listAppsForAgent() {
+        return [...this.apps.values()].map((record) => {
+            const { name, version, purpose, capabilities, components } = record.plannedManifest;
+            const propsSchema = components.view?.props_schema;
+            return {
+                id: record.id,
+                name,
+                version,
+                purpose,
+                lifecycle: record.lifecycle,
+                capabilities: capabilities.map(({ id, tier }) => ({ id, tier })),
+                components: Object.keys(components),
+                ...(propsSchema ? { props_schema: structuredClone(propsSchema) } : {}),
+                // The listed access is only proposed until the user approves it
+                ...(record.requiresReapproval ? { awaiting_approval: true } : {}),
+            };
+        });
     }
 
     /**

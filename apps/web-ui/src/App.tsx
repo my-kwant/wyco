@@ -1,44 +1,29 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import type {
-    BoundaryAttestation,
-    CapabilityDescriptor,
-    ConfirmationMode,
-    DecisionRecord,
-} from "@wyco/core";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { ConfirmationMode } from "@wyco/core";
 import {
-    DAEMON_URL,
     NotPairedError,
-    approveApp,
     decideRequest,
-    fetchAppStatus,
-    fetchApps,
-    fetchAudit,
-    fetchCatalogue,
     fetchRequests,
     fetchViewBundle,
-    fetchViewJson,
     pairShell,
     planApp,
-    startApp,
-    stopApp,
     submitAppSource,
-    type AppStatusDetail,
     type AppSummary,
-    type PendingRequests,
-    type ViewJsonEntry,
-    type WatcherNotification,
 } from "./api.js";
+import { Icon } from "./components/Icon.js";
+import { Inbox } from "./components/Inbox.js";
+import { HistoryPage, SourcesPage } from "./components/Pages.js";
+import { ReviewCard } from "./components/Questions.js";
 import {
-    ConfirmationModal,
-    type PendingConfirmation,
-} from "./components/ConfirmationModal.js";
-import { RequestsPanel } from "./components/RequestsPanel.js";
-import { SandboxedViewHost } from "./components/SandboxedViewHost.js";
-import {
-    NAS_DEMO_MANIFEST,
-    NAS_DEMO_VIEW_SOURCE,
-    NAS_DEMO_WATCHER_SOURCE,
-} from "./nasDemoSeed.js";
+    AppTile,
+    DEFAULT_LAYOUT,
+    ResultTile,
+    type TileFrameProps,
+    type TileLayout,
+} from "./components/Tile.js";
+import { DEMOS, type Demo } from "./demos.js";
+import { useDaemon } from "./useDaemon.js";
+import { usePersisted } from "./usePersisted.js";
 
 type PairState = "checking" | "paired" | "unpaired";
 
@@ -53,6 +38,7 @@ let pairing: Promise<void> | null = null;
 
 export default function App() {
     const [pairState, setPairState] = useState<PairState>("checking");
+    const onUnpaired = useCallback(() => setPairState("unpaired"), []);
 
     useEffect(() => {
         const check = async () => {
@@ -78,407 +64,481 @@ export default function App() {
     if (pairState === "checking") return null;
     if (pairState === "unpaired") {
         return (
-            <div className="shell-root">
-                <h1>wyco — Trusted Shell</h1>
-                <p>This browser is not signed in to the wyco daemon.</p>
+            <main className="unpaired">
+                <h1>This browser isn't connected to wyco yet</h1>
                 <p>
-                    Run <code>pnpm shell:pair</code> in the wyco folder and open the link it prints.
-                    Each link works once, for 5 minutes.
+                    Run <code>pnpm shell:pair</code> in the wyco folder and open the link it prints. Each
+                    link works once, for 5 minutes.
                 </p>
-            </div>
+            </main>
         );
     }
-    return <Shell onUnpaired={() => setPairState("unpaired")} />;
+    return <Shell onUnpaired={onUnpaired} />;
 }
 
-function Shell({ onUnpaired }: { onUnpaired: () => void }) {
-    const [capabilities, setCapabilities] = useState<CapabilityDescriptor[]>([]);
-    const [attestation, setAttestation] = useState<BoundaryAttestation | null>(null);
-    const [apps, setApps] = useState<AppSummary[]>([]);
-    const [selectedAppId, setSelectedAppId] = useState<string | null>(null);
-    const [selectedStatus, setSelectedStatus] = useState<AppStatusDetail | null>(null);
-    const [mountedView, setMountedView] = useState<{
-        appId: string;
-        bundle: string;
-        props: Record<string, unknown>;
-    } | null>(null);
-    const [pending, setPending] = useState<PendingRequests | null>(null);
-    const [viewJson, setViewJson] = useState<ViewJsonEntry[]>([]);
-    const [notifications, setNotifications] = useState<WatcherNotification[]>([]);
-    const [audit, setAudit] = useState<DecisionRecord[]>([]);
-    const [pendingConfirm, setPendingConfirm] = useState<PendingConfirmation | null>(null);
-    const [bannerError, setBannerError] = useState<string | null>(null);
+interface OpenView {
+    bundle: string | null;
+    props: Record<string, unknown>;
+}
+type Page = "workspace" | "sources" | "history";
 
-    const capMap = useMemo(
-        () => new Map(capabilities.map((c) => [c.id, c])),
-        [capabilities],
+const without = <T,>(record: Record<string, T>, key: string) =>
+    Object.fromEntries(Object.entries(record).filter(([k]) => k !== key));
+const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
+function Shell({ onUnpaired }: { onUnpaired: () => void }) {
+    const [page, setPage] = useState<Page>("workspace");
+    const [error, setError] = useState<string | null>(null);
+    const [reviewing, setReviewing] = useState<string | null>(null);
+
+    // Workspace: `order` holds the ids of every tile, in display order
+    const [order, setOrder] = usePersisted<string[]>("order", []);
+    const [layouts, setLayouts] = usePersisted<Record<string, TileLayout>>("layouts", {});
+    const [views, setViews] = useState<Record<string, OpenView>>({});
+    const [maximized, setMaximized] = useState<string | null>(null);
+    const [closedResults, setClosedResults] = useState<string[]>([]);
+    const dragging = useRef<string | null>(null);
+    const [isDragging, setIsDragging] = useState(false);
+
+    // Inbox
+    const [inboxOpen, setInboxOpen] = usePersisted("inbox", window.innerWidth > 1100);
+    // On narrow windows it covers the workspace, so it starts closed there.
+    useEffect(() => {
+        if (window.innerWidth <= 1100) setInboxOpen(false);
+    }, [setInboxOpen]);
+    const [readAt, setReadAt] = usePersisted("readAt", 0);
+    const [clearedAt, setClearedAt] = usePersisted<Record<string, number>>("clearedAt", {});
+    const [muted, setMuted] = usePersisted<string[]>("muted", []);
+    const [desktopAlerts, setDesktopAlerts] = usePersisted("desktopAlerts", false);
+    const [dismissedToasts, setDismissedToasts] = useState<string[]>([]);
+    const startedAt = useRef(Date.now());
+
+    const openView = useCallback(
+        async (appId: string, props?: Record<string, unknown>, focus = true) => {
+            setViews((v) => ({
+                ...v,
+                [appId]: { bundle: v[appId]?.bundle ?? null, props: props ?? v[appId]?.props ?? {} },
+            }));
+            setOrder((o) => (o.includes(appId) ? o : [...o, appId]));
+            if (focus) {
+                setPage("workspace");
+                setMaximized((m) => (m && m !== appId ? null : m));
+                requestAnimationFrame(() =>
+                    document.getElementById(`tile-${appId}`)?.scrollIntoView({ block: "nearest" }),
+                );
+            }
+            try {
+                const bundle = await fetchViewBundle(appId);
+                // Closed while loading: stay closed
+                setViews((v) => (v[appId] ? { ...v, [appId]: { ...v[appId], bundle } } : v));
+            } catch (err) {
+                setViews((v) => without(v, appId));
+                setOrder((o) => o.filter((id) => id !== appId));
+                setError(`Couldn't open this app: ${message(err)}`);
+            }
+        },
+        [setOrder],
     );
 
-    const refreshAll = useCallback(async () => {
-        try {
-            const [cat, appList, reqs, vj, records] = await Promise.all([
-                fetchCatalogue(),
-                fetchApps(),
-                fetchRequests(),
-                fetchViewJson(),
-                fetchAudit(),
-            ]);
-            setCapabilities(cat.capabilities);
-            setAttestation(cat.attestation);
-            setApps(appList);
-            setPending(reqs);
-            setViewJson(vj);
-            setAudit(records.slice(-20).reverse());
-            setBannerError(null);
+    const daemon = useDaemon(onUnpaired, {
+        onOpenApp: (appId, props) => void openView(appId, props),
+        onAppProps: (appId, props) =>
+            setViews((v) => (v[appId] ? { ...v, [appId]: { ...v[appId], props } } : v)),
+    });
+    const { apps, caps, pending, refresh } = daemon;
+    const appMap = useMemo(() => new Map((apps ?? []).map((a) => [a.id, a])), [apps]);
+    const nameOf = useCallback((id: string) => appMap.get(id)?.manifest.name ?? id, [appMap]);
 
-            const targetId = selectedAppId ?? appList[0]?.id ?? null;
-            if (targetId) {
-                setSelectedAppId(targetId);
-                const detail = await fetchAppStatus(targetId);
-                setSelectedStatus(detail);
-            }
-        } catch (err) {
-            if (err instanceof NotPairedError) {
-                onUnpaired();
-                return;
-            }
-            setBannerError(
-                `Cannot reach wyco daemon at ${DAEMON_URL}: ${err instanceof Error ? err.message : String(err)}`,
-            );
+    // Reopen the views from last time, once the app list is known
+    const restored = useRef(false);
+    useEffect(() => {
+        if (!apps || restored.current) return;
+        restored.current = true;
+        const known = order.filter((id) => appMap.get(id)?.frozen && appMap.get(id)?.has_view_bundle);
+        setOrder(known);
+        for (const id of known) void openView(id, appMap.get(id)!.props, false);
+    }, [apps, appMap, order, openView, setOrder]);
+
+    // --- Questions from open views -----------------------------------------------------------
+    const waiting = useMemo(
+        () =>
+            pending.requests.filter(
+                (r) => r.status === "awaiting_confirmation" || r.status === "awaiting_release",
+            ),
+        [pending],
+    );
+    const askers = useRef(new Map<string, { resolve: (ok: boolean) => void; seen: boolean }>());
+    const settle = useCallback((id: string, ok: boolean) => {
+        askers.current.get(id)?.resolve(ok);
+        askers.current.delete(id);
+    }, []);
+
+    const onRequestConfirmation = useCallback(
+        (_app: string, _cap: string, _input: unknown, _required: ConfirmationMode, id: string) =>
+            new Promise<boolean>((resolve) => {
+                askers.current.set(id, { resolve, seen: false });
+                void refresh();
+            }),
+        [refresh],
+    );
+
+    // A question that expired, or was declined elsewhere, is answered no
+    useEffect(() => {
+        const byId = new Map(pending.requests.map((r) => [r.id, r]));
+        for (const [id, asker] of askers.current) {
+            const req = byId.get(id);
+            if (req?.status === "awaiting_confirmation") asker.seen = true;
+            else if (req?.status === "running") settle(id, true);
+            else if (asker.seen) settle(id, false);
         }
-    }, [selectedAppId, onUnpaired]);
+    }, [pending, settle]);
+
+    const closeTile = useCallback(
+        (id: string) => {
+            setOrder((o) => o.filter((x) => x !== id));
+            setViews((v) => without(v, id));
+            setMaximized((m) => (m === id ? null : m));
+            // Nothing is left to receive the answer
+            for (const r of waiting) {
+                if (r.kind !== "app_call" || r.actor_id !== id) continue;
+                void decideRequest(r.id, "confirmation", "decline").then(refresh, () => {});
+                settle(r.id, false);
+            }
+        },
+        [refresh, setOrder, settle, waiting],
+    );
+
+    // --- Tiles -------------------------------------------------------------------------------
+    const results = daemon.results
+        .filter((r) => !closedResults.includes(r.id))
+        .slice(-4)
+        .reverse();
+    const viewIds = Object.keys(views);
+
+    const move = (id: string, delta: -1 | 1) =>
+        setOrder((o) => {
+            const from = o.indexOf(id);
+            const to = from + delta;
+            if (from < 0 || to < 0 || to >= o.length) return o;
+            const next = [...o];
+            next.splice(to, 0, ...next.splice(from, 1));
+            return next;
+        });
+    const dragOver = (target: string) => {
+        const moving = dragging.current;
+        if (!moving || moving === target) return;
+        setOrder((o) => {
+            const from = o.indexOf(moving);
+            const to = o.indexOf(target);
+            if (from < 0 || to < 0) return o;
+            const next = [...o];
+            next.splice(to, 0, ...next.splice(from, 1));
+            return next;
+        });
+    };
+
+    const frameFor = (id: string, isResult = false): TileFrameProps => ({
+        id,
+        // Results sit before the views and keep their own order
+        order: isResult ? results.findIndex((r) => r.id === id) : 10 + order.indexOf(id),
+        layout: layouts[id] ?? DEFAULT_LAYOUT,
+        maximized: maximized === id,
+        onLayout: (l) => setLayouts((prev) => ({ ...prev, [id]: l })),
+        onMaximize: () => setMaximized((m) => (m === id ? null : id)),
+        onClose: () => {
+            if (!isResult) return closeTile(id);
+            setClosedResults((c) => [...c, id]);
+            setLayouts((l) => without(l, id));
+            setMaximized((m) => (m === id ? null : m));
+        },
+        onMove: (delta) => move(id, delta),
+        onDragStart: () => {
+            dragging.current = id;
+            setIsDragging(true);
+        },
+        onDragOver: () => dragOver(id),
+        onDragEnd: () => {
+            dragging.current = null;
+            setIsDragging(false);
+        },
+    });
+
+    // --- Inbox and notifications ---------------------------------------------------------------
+    const reviews = (apps ?? []).filter((a) => !a.frozen || a.requires_reapproval);
+    const reviewApp = reviews.find((a) => a.id === reviewing);
+    const notifications = daemon.notifications.filter((n) => n.at > (clearedAt[n.app_id] ?? 0));
+    const unread = notifications.filter((n) => n.at > readAt && !muted.includes(n.app_id));
+    const questionCount = waiting.length + reviews.length;
+    const lastNoteAt = notifications[0]?.at ?? 0;
+
+    // What is on screen in an open inbox counts as read after a moment
+    useEffect(() => {
+        if (!inboxOpen || lastNoteAt <= readAt) return;
+        const mark = () => !document.hidden && setReadAt(lastNoteAt);
+        const timer = setTimeout(mark, 4000);
+        document.addEventListener("visibilitychange", mark);
+        return () => {
+            clearTimeout(timer);
+            document.removeEventListener("visibilitychange", mark);
+        };
+    }, [inboxOpen, lastNoteAt, readAt, setReadAt]);
 
     useEffect(() => {
-        void refreshAll();
-        const es = new EventSource(`${DAEMON_URL}/events/sse`);
-        es.addEventListener("notify", (ev) => {
-            const notif = JSON.parse((ev as MessageEvent<string>).data) as WatcherNotification;
-            setNotifications((prev) => [notif, ...prev].slice(0, 30));
-        });
-        es.addEventListener("view_json", (ev) => {
-            const entry = JSON.parse((ev as MessageEvent<string>).data) as ViewJsonEntry;
-            setViewJson((prev) => [entry, ...prev].slice(0, 30));
-        });
-        es.addEventListener("requests", () => {
-            void fetchRequests()
-                .then(setPending)
-                .catch(() => {});
-        });
-        es.addEventListener("open_app", (ev) => {
-            const payload = JSON.parse((ev as MessageEvent<string>).data) as {
-                app_id: string;
-                props: Record<string, unknown>;
-            };
-            void fetchViewBundle(payload.app_id)
-                .then((bundle) => {
-                    setSelectedAppId(payload.app_id);
-                    setMountedView({ appId: payload.app_id, bundle, props: payload.props ?? {} });
-                })
-                .catch(() => {});
-        });
-        es.addEventListener("app_props", (ev) => {
-            const payload = JSON.parse((ev as MessageEvent<string>).data) as {
-                app_id: string;
-                props: Record<string, unknown>;
-            };
-            setMountedView((prev) =>
-                prev && prev.appId === payload.app_id ? { ...prev, props: payload.props } : prev,
-            );
-        });
-        const poll = setInterval(() => void refreshAll(), 4000);
-        return () => {
-            es.close();
-            clearInterval(poll);
-        };
-    }, [refreshAll]);
+        const count = questionCount + (unread.length > 0 ? 1 : 0);
+        document.title = count > 0 ? `(${count}) wyco` : "wyco";
+    }, [questionCount, unread.length]);
 
-    const handleRequestConfirmation = useCallback(
-        (
-            appId: string,
-            capabilityId: string,
-            input: unknown,
-            required: ConfirmationMode,
-            requestId: string,
-        ): Promise<boolean> =>
-            new Promise((resolve) => {
-                setPendingConfirm({
-                    appId,
-                    capabilityId,
-                    input,
-                    required,
-                    resolve: (approved, typed) => {
-                        setPendingConfirm(null);
-                        void decideRequest(
-                            requestId,
-                            "confirmation",
-                            approved ? "approve" : "decline",
-                            typed,
-                        ).then(
-                            () => resolve(approved),
-                            (err: unknown) => {
-                                setBannerError(err instanceof Error ? err.message : String(err));
-                                resolve(false);
-                            },
-                        );
-                    },
-                });
-            }),
-        [],
+    // Outside this tab: say who, never what, because it may show on a lock screen
+    const announced = useRef(new Set<string>());
+    useEffect(() => {
+        const fresh = [
+            ...waiting.map((r) => ({ id: `${r.id}:${r.status}`, at: r.created_at, text: "wyco is waiting for your answer" })),
+            ...unread
+                .filter((n) => n.level !== "info")
+                .map((n) => ({ id: n.id, at: n.at, text: `New message from ${nameOf(n.app_id)}` })),
+        ].filter((x) => x.at > startedAt.current && !announced.current.has(x.id));
+        for (const x of fresh) announced.current.add(x.id);
+        if (fresh.length === 0 || !desktopAlerts || !document.hidden) return;
+        if (!("Notification" in window) || Notification.permission !== "granted") return;
+        const note = new Notification("wyco", { body: fresh[0]!.text, tag: "wyco" });
+        note.onclick = () => window.focus();
+    }, [waiting, unread, desktopAlerts, nameOf]);
+
+    const toggleDesktopAlerts = async () => {
+        if (desktopAlerts) return setDesktopAlerts(false);
+        const permission = await Notification.requestPermission();
+        if (permission === "granted") setDesktopAlerts(true);
+        else setError("Your browser is blocking notifications for this page. You can change that in its site settings.");
+    };
+
+    // Toasts appear only while the inbox is hidden; the inbox itself already shows everything
+    const toast =
+        !inboxOpen &&
+        unread.find(
+            (n) => n.level !== "info" && n.at > startedAt.current && !dismissedToasts.includes(n.id),
+        );
+    const toastId = toast ? toast.id : null;
+    const toastLevel = toast ? toast.level : null;
+    useEffect(() => {
+        if (!toastId || toastLevel === "alert") return; // alerts stay until answered
+        const timer = setTimeout(() => setDismissedToasts((d) => [...d, toastId]), 7000);
+        return () => clearTimeout(timer);
+    }, [toastId, toastLevel]);
+
+    // --- Actions -------------------------------------------------------------------------------
+    const openApp = (app: AppSummary) => {
+        if (!app.frozen || (app.requires_reapproval && reviewing !== app.id)) {
+            setPage("workspace");
+            setReviewing(app.id);
+            requestAnimationFrame(() => document.querySelector(".main")?.scrollTo({ top: 0 }));
+        } else if (app.has_view_bundle) {
+            void openView(app.id, views[app.id]?.props ?? app.props);
+        }
+    };
+    const addDemo = async (demo: Demo) => {
+        setError(null);
+        try {
+            await planApp(demo.manifest);
+            await submitAppSource(demo.manifest.id, demo.source);
+            await refresh();
+            setPage("workspace");
+            setReviewing(demo.manifest.id);
+        } catch (err) {
+            setError(`Couldn't add the example: ${message(err)}`);
+        }
+    };
+    const demos = DEMOS.filter(
+        (d) => !appMap.has(d.manifest.id) && d.manifest.capabilities.every((c) => caps.has(c.id)),
     );
-
-    const handleSeedNasDemo = async () => {
-        try {
-            await planApp(NAS_DEMO_MANIFEST);
-            await submitAppSource(NAS_DEMO_MANIFEST.id, {
-                watcher: NAS_DEMO_WATCHER_SOURCE,
-                view: NAS_DEMO_VIEW_SOURCE,
-            });
-            setSelectedAppId(NAS_DEMO_MANIFEST.id);
-            await refreshAll();
-        } catch (err) {
-            setBannerError(err instanceof Error ? err.message : String(err));
-        }
-    };
-
-    const handleApprove = async (app: AppSummary) => {
-        try {
-            await approveApp(app.id, app.approval_digest);
-        } catch (err) {
-            setBannerError(err instanceof Error ? err.message : String(err));
-        }
-        await refreshAll();
-    };
-
-    const handleStart = async (appId: string) => {
-        await startApp(appId);
-        await refreshAll();
-    };
-
-    const handleStop = async (appId: string) => {
-        await stopApp(appId);
-        if (mountedView?.appId === appId) {
-            setMountedView(null);
-        }
-        await refreshAll();
-    };
-
-    const handleMountView = async (appId: string) => {
-        const bundle = await fetchViewBundle(appId);
-        const appObj = apps.find((a) => a.id === appId);
-        setMountedView({ appId, bundle, props: appObj?.props ?? {} });
-    };
+    const emptyWorkspace = viewIds.length === 0 && results.length === 0 && !reviewApp;
 
     return (
-        <div className="shell-root">
-            <header className="shell-header">
-                <div>
-                    <h1>wyco — Trusted Shell</h1>
-                    <p className="muted">Intent proposes, consent disposes.</p>
-                </div>
-                <div className="header-actions">
-                    <button className="btn btn-primary" onClick={handleSeedNasDemo}>
-                        Seed NAS Demo App
-                    </button>
-                    <button className="btn btn-secondary" onClick={() => void refreshAll()}>
-                        Refresh
-                    </button>
-                </div>
-            </header>
-
-            {/* Invariant #1: Honest Boundary Attestation Banner */}
-            <section className="attestation-banner">
-                <strong>Boundary Attestation:</strong>{" "}
-                {attestation
-                    ? attestation.ambient_warning
-                    : "Connecting to local wyco daemon..."}
-            </section>
-
-            {bannerError && <div className="error-banner">{bannerError}</div>}
-
-            <main className="shell-grid">
-                {/* Left column: Applications, Approval, & Sandboxed Iframe Host */}
-                <section className="panel">
-                    <h2>Applications &amp; Consent</h2>
-                    {apps.length === 0 ? (
-                        <p className="muted">
-                            No planned applications yet. Ask an agent to submit a{" "}
-                            <code>wyco.json</code> plan via MCP or click{" "}
-                            <strong>Seed NAS Demo App</strong>.
-                        </p>
-                    ) : (
-                        apps.map((app) => (
-                            <div key={app.id} className="app-card">
-                                <div className="app-card-top">
-                                    <div>
-                                        <strong>{app.manifest.name}</strong>{" "}
-                                        <code>{app.id}</code>
-                                    </div>
-                                    <span className={`badge badge-${app.lifecycle}`}>
-                                        {app.lifecycle}
-                                    </span>
-                                </div>
-                                <p className="muted">{app.manifest.purpose}</p>
-
-                                <div className="cap-pills">
-                                    {app.manifest.capabilities.length === 0 && (
-                                        <span className="pill">
-                                            <em>Pure Data View (0 capabilities)</em>
-                                        </span>
-                                    )}
-                                    {app.manifest.capabilities.map((g) => {
-                                        const desc = capMap.get(g.id);
-                                        return (
-                                            <span key={g.id} className="pill">
-                                                {g.id} <em>({g.tier})</em>
-                                                {desc?.labels.map((l) => (
-                                                    <span key={l} className={`tag tag-${l}`}>
-                                                        {l}
-                                                    </span>
-                                                ))}
-                                                {g.confirm && g.confirm !== "none" && (
-                                                    <span className="tag tag-confirm">
-                                                        {g.confirm}
-                                                    </span>
-                                                )}
-                                            </span>
-                                        );
-                                    })}
-                                </div>
-
-                                {app.escalation_reasons.length > 0 && (
-                                    <div className="escalation-box">
-                                        <strong>Re-approval required:</strong>{" "}
-                                        {app.escalation_reasons.join("; ")}
-                                    </div>
-                                )}
-
-                                {(!app.frozen || app.requires_reapproval) &&
-                                    Object.keys(app.props).length > 0 && (
-                                        <details>
-                                            <summary>Starting props set by the agent</summary>
-                                            <pre className="code-box">
-                                                {JSON.stringify(app.props, null, 2)}
-                                            </pre>
-                                        </details>
-                                    )}
-
-                                <div className="app-actions">
-                                    {(!app.frozen || app.requires_reapproval) && (
-                                        <button
-                                            className="btn btn-primary"
-                                            onClick={() => void handleApprove(app)}
-                                        >
-                                            Approve &amp; Freeze Manifest
-                                        </button>
-                                    )}
-                                    {app.frozen && app.has_watcher_bundle && !app.watcher_running && (
-                                        <button
-                                            className="btn btn-ok"
-                                            onClick={() => void handleStart(app.id)}
-                                        >
-                                            Start Deno Watcher
-                                        </button>
-                                    )}
-                                    {app.watcher_running && (
-                                        <button
-                                            className="btn btn-danger"
-                                            onClick={() => void handleStop(app.id)}
-                                        >
-                                            Kill Watcher
-                                        </button>
-                                    )}
-                                    {app.frozen && app.has_view_bundle && (
-                                        <button
-                                            className="btn btn-secondary"
-                                            onClick={() => void handleMountView(app.id)}
-                                        >
-                                            Mount Sandboxed View
-                                        </button>
-                                    )}
-                                </div>
-                            </div>
-                        ))
-                    )}
-
-                    {mountedView && (
-                        <SandboxedViewHost
-                            appId={mountedView.appId}
-                            bundleCode={mountedView.bundle}
-                            viewProps={mountedView.props}
-                            capabilities={capMap}
-                            onRequestConfirmation={handleRequestConfirmation}
-                            onIframeNotify={(level, message) =>
-                                setNotifications((prev) => [
-                                    {
-                                        app_id: mountedView.appId,
-                                        level: level as WatcherNotification["level"],
-                                        message,
-                                        at: Date.now(),
-                                    },
-                                    ...prev,
-                                ])
-                            }
-                        />
-                    )}
-                </section>
-
-                {/* Right column: agent requests, /view/json, Notifications, Gated Errors, Audit */}
-                <section className="panel">
-                    <RequestsPanel pending={pending} onDecided={refreshAll} onError={setBannerError} />
-
-                    <h2>Trusted Path: /view/json (0 bytes to LLM)</h2>
-                    {viewJson.length === 0 ? (
-                        <p className="muted">
-                            No <code>view_only</code> tool emissions yet.
-                        </p>
-                    ) : (
-                        viewJson.slice(0, 5).map((entry) => (
-                            <div key={entry.id} className="view-json-card">
-                                <div className="muted">
-                                    <code>{entry.capability_id}</code> · {entry.purpose}
-                                </div>
-                                <pre className="code-box">
-                                    {JSON.stringify(entry.signal.value, null, 2)}
-                                </pre>
-                            </div>
-                        ))
-                    )}
-
-                    <h2>Local Notifications &amp; Gated Error Console</h2>
-                    {notifications.length > 0 && (
-                        <ul className="notif-list">
-                            {notifications.slice(0, 8).map((n, i) => (
-                                <li key={`${n.at}-${i}`}>
-                                    <span className="badge badge-warn">{n.level}</span>{" "}
-                                    <code>{n.app_id}</code>: {n.message}
-                                </li>
-                            ))}
-                        </ul>
-                    )}
-                    {selectedStatus && selectedStatus.gated_errors.length > 0 && (
-                        <div className="gated-errors">
-                            <strong>Gated Runtime Errors (Trusted Shell Only):</strong>
-                            <pre className="code-box">
-                                {selectedStatus.gated_errors
-                                    .map((e) => `[${e.source}] ${e.message}`)
-                                    .join("\n")}
-                            </pre>
-                        </div>
-                    )}
-
-                    <h2>Audit Trail ({audit.length})</h2>
-                    <ul className="audit-list">
-                        {audit.slice(0, 8).map((r) => (
-                            <li key={r.id}>
-                                <span className="badge badge-neutral">{r.outcome}</span>{" "}
-                                <code>{r.action}</code> ({r.actor}:{r.actor_id})
+        <div className="shell" data-inbox={inboxOpen}>
+            <nav className="rail" aria-label="Apps">
+                <div className="brand">wyco</div>
+                <ul className="apps">
+                    {(apps ?? []).map((app) => {
+                        const review = !app.frozen || app.requires_reapproval;
+                        const count = unread.filter((n) => n.app_id === app.id).length;
+                        return (
+                            <li key={app.id}>
+                                <button
+                                    type="button"
+                                    aria-current={page === "workspace" && Boolean(views[app.id])}
+                                    onClick={() => openApp(app)}
+                                >
+                                    <span className="app-name">{app.manifest.name}</span>
+                                    {review && <span className="needs-you">Review</span>}
+                                    {!review && count > 0 && <span className="count" aria-label={`${count} new`}>{count}</span>}
+                                    {app.watcher_running && <span className="running" title="Running in the background" />}
+                                </button>
+                            </li>
+                        );
+                    })}
+                </ul>
+                {demos.length > 0 && (
+                    <ul className="examples">
+                        {demos.map((d) => (
+                            <li key={d.manifest.id}>
+                                <button type="button" className="link" onClick={() => void addDemo(d)}>
+                                    Try the {d.manifest.name} example
+                                </button>
                             </li>
                         ))}
                     </ul>
-                </section>
+                )}
+                <ul className="places">
+                    {(["workspace", "sources", "history"] as const).map((p) => (
+                        <li key={p}>
+                            <button type="button" aria-current={page === p ? "page" : undefined} onClick={() => setPage(p)}>
+                                {p[0]!.toUpperCase() + p.slice(1)}
+                                {p === "sources" && daemon.sources.some((s) => s.error) && (
+                                    <span className="bad">Problem</span>
+                                )}
+                            </button>
+                        </li>
+                    ))}
+                </ul>
+            </nav>
+
+            <main className="main">
+                {!inboxOpen && (
+                    <button type="button" className="inbox-button" data-waiting={questionCount > 0} onClick={() => setInboxOpen(true)}>
+                        <Icon name="inbox" />
+                        {questionCount > 0
+                            ? `${questionCount} waiting for you`
+                            : unread.length > 0
+                              ? `${unread.length} new`
+                              : "Inbox"}
+                    </button>
+                )}
+                {daemon.offline && (
+                    <p className="banner" role="alert">
+                        wyco isn't responding. What you see may be out of date. Trying again…
+                    </p>
+                )}
+                {error && (
+                    <p className="banner" role="alert">
+                        {error}
+                        <button type="button" className="icon-button" aria-label="Dismiss" onClick={() => setError(null)}>
+                            <Icon name="close" />
+                        </button>
+                    </p>
+                )}
+
+                {page === "sources" && (
+                    <SourcesPage sources={daemon.sources} caps={caps} access={pending.agent_access} attestation={daemon.attestation} />
+                )}
+                {page === "history" && <HistoryPage nameOf={nameOf} />}
+
+                {/* Hidden rather than removed, so views keep running while another page is shown */}
+                <div className="workspace" hidden={page !== "workspace"}>
+                    {reviewApp && (
+                        <ReviewCard
+                            key={`${reviewApp.id}:${reviewApp.approval_digest}`}
+                            app={reviewApp}
+                            caps={caps}
+                            onLater={() => setReviewing(null)}
+                            onDone={async (open) => {
+                                setReviewing(null);
+                                await refresh();
+                                if (open) await openView(reviewApp.id, reviewApp.props);
+                            }}
+                        />
+                    )}
+                    {apps && emptyWorkspace && (
+                        <div className="empty">
+                            <h1>{apps.length > 0 ? "Open an app to start" : "Ask your agent to build something"}</h1>
+                            <p>
+                                {apps.length > 0
+                                    ? "Open several at once, drag them by the title and resize them from the corner."
+                                    : "Describe a small tool you'd use. The agent builds it, you decide what it can reach, and it opens here. The agent never sees your data unless you hand it over."}
+                            </p>
+                        </div>
+                    )}
+                    <div className="canvas" data-max={maximized !== null || undefined} data-dragging={isDragging || undefined}>
+                        {results.map((r) => (
+                            <ResultTile key={r.id} entry={r} cap={caps.get(r.capability_id)} frame={frameFor(r.id, true)} />
+                        ))}
+                        {viewIds.map((id) => {
+                            const app = appMap.get(id);
+                            const view = views[id];
+                            if (!app || !view) return null;
+                            return (
+                                <AppTile
+                                    key={id}
+                                    app={app}
+                                    bundle={view.bundle}
+                                    props={view.props}
+                                    caps={caps}
+                                    frame={frameFor(id)}
+                                    asks={waiting.filter((r) => r.kind === "app_call" && r.actor_id === id)}
+                                    onDecided={(requestId, ok) => {
+                                        settle(requestId, ok);
+                                        void refresh();
+                                    }}
+                                    onRequestConfirmation={onRequestConfirmation}
+                                    onNotify={daemon.addViewNote}
+                                    onChanged={refresh}
+                                />
+                            );
+                        })}
+                    </div>
+                </div>
             </main>
 
-            <ConfirmationModal pending={pendingConfirm} />
+            {inboxOpen && (
+                <Inbox
+                    requests={waiting}
+                    reviews={reviews}
+                    errors={pending.errors}
+                    notifications={notifications}
+                    apps={appMap}
+                    caps={caps}
+                    readAt={readAt}
+                    muted={muted}
+                    onReview={(id) => {
+                        setPage("workspace");
+                        setReviewing(id);
+                        if (window.innerWidth <= 1100) setInboxOpen(false);
+                        requestAnimationFrame(() => document.querySelector(".main")?.scrollTo({ top: 0 }));
+                    }}
+                    onShowApp={(id) => {
+                        const app = appMap.get(id);
+                        if (app?.frozen) void openView(id, views[id]?.props ?? app.props);
+                        if (window.innerWidth <= 1100) setInboxOpen(false);
+                    }}
+                    onDecided={() => void refresh()}
+                    onClear={(ids) => {
+                        const now = Date.now();
+                        setClearedAt((c) => ({ ...c, ...Object.fromEntries(ids.map((id) => [id, now])) }));
+                    }}
+                    onMute={(id) => setMuted((m) => (m.includes(id) ? m.filter((x) => x !== id) : [...m, id]))}
+                    onClose={() => setInboxOpen(false)}
+                    desktopAlerts={
+                        "Notification" in window
+                            ? { on: desktopAlerts, toggle: () => void toggleDesktopAlerts() }
+                            : null
+                    }
+                />
+            )}
+
+            {toast && (
+                <div className="toast" data-level={toast.level} role="status">
+                    <button type="button" className="toast-text" onClick={() => setInboxOpen(true)}>
+                        <strong>{nameOf(toast.app_id)}</strong>
+                        {toast.message}
+                    </button>
+                    <button
+                        type="button"
+                        className="icon-button"
+                        aria-label="Dismiss"
+                        onClick={() => setDismissedToasts((d) => [...d, ...unread.map((n) => n.id)])}
+                    >
+                        <Icon name="close" />
+                    </button>
+                </div>
+            )}
         </div>
     );
 }

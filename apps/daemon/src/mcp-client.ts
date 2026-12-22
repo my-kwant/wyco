@@ -47,6 +47,23 @@ interface McpToolEntry {
     };
 }
 
+/** What a source inherits from the daemon. Anything else must be listed in `wyco.yaml`. */
+const INHERITED_ENV = new Set(
+    [
+        "PATH HOME USER LOGNAME SHELL TERM LANG LANGUAGE LC_ALL LC_CTYPE TZ TMPDIR TMP TEMP",
+        "XDG_CACHE_HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_RUNTIME_DIR",
+        "HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY NODE_USE_ENV_PROXY",
+        "NODE_EXTRA_CA_CERTS SSL_CERT_FILE SSL_CERT_DIR",
+        "SYSTEMROOT SYSTEMDRIVE WINDIR COMSPEC PATHEXT USERPROFILE APPDATA LOCALAPPDATA PROGRAMFILES",
+    ].flatMap((line) => line.split(" ")),
+);
+
+function inheritedEnv(): NodeJS.ProcessEnv {
+    return Object.fromEntries(
+        Object.entries(process.env).filter(([name]) => INHERITED_ENV.has(name.toUpperCase())),
+    );
+}
+
 /**
  * Stdio JSON-RPC 2.0 MCP client managed by the wyco daemon.
  * Supports both `@wyco/sdk` servers (`_meta.wyco` + `wyco/stream.*`) and brownfield
@@ -59,13 +76,22 @@ export class StdioMcpConnection {
     private readonly streams = new Map<string, StreamQueue>();
     private nextId = 1;
     private closed = false;
+    private lastStderr: string[] = [];
+    private readonly secretValues: string[];
 
-    constructor(serverId: string, config: ServerConfig, cwd?: string) {
+    constructor(
+        serverId: string,
+        config: ServerConfig,
+        cwd?: string,
+        secrets: Record<string, string> = {},
+    ) {
         this.serverId = serverId;
+        // Very short values would blank out ordinary text
+        this.secretValues = Object.values(secrets).filter((v) => v.length >= 6);
         const [cmd, ...args] = config.command;
         this.proc = spawn(cmd, args, {
             cwd,
-            env: { ...process.env, ...config.env },
+            env: { ...inheritedEnv(), ...config.env, ...secrets },
             stdio: ["pipe", "pipe", "pipe"],
         });
 
@@ -76,9 +102,19 @@ export class StdioMcpConnection {
             this.handleMessage(trimmed);
         });
 
-        this.proc.on("exit", (code) => {
+        // Unread stderr would eventually block the server, and it explains failed starts
+        readline.createInterface({ input: this.proc.stderr }).on("line", (raw) => {
+            const line = this.redact(raw);
+            this.lastStderr = [...this.lastStderr, line].slice(-20);
+            console.error(`[${serverId}] ${line}`);
+        });
+
+        // A write to a server that just exited must not take the daemon down
+        this.proc.stdin.on("error", () => {});
+
+        const onEnd = (reason: string) => {
             this.closed = true;
-            const err = new Error(`MCP server "${serverId}" exited (code ${code ?? "signal"})`);
+            const err = new Error(`MCP server "${serverId}" ${reason}`);
             for (const req of this.pending.values()) {
                 req.reject(err);
             }
@@ -88,7 +124,23 @@ export class StdioMcpConnection {
                 q.waiters.splice(0).forEach((w) => w());
             }
             this.streams.clear();
-        });
+        };
+        this.proc.on("error", (err) => onEnd(`could not start: ${err.message}`));
+        this.proc.on("exit", (code) => onEnd(`exited (code ${code ?? "signal"})`));
+    }
+
+    /** Errors often quote the request, key included, and end up in logs and views. */
+    private redact(text: string): string {
+        return this.secretValues.reduce(
+            (out, value) =>
+                out.replaceAll(value, "[key]").replaceAll(encodeURIComponent(value), "[key]"),
+            text,
+        );
+    }
+
+    /** The line of recent stderr most likely to explain a failure. */
+    failureHint(): string | undefined {
+        return this.lastStderr.find((l) => /error/i.test(l)) ?? this.lastStderr.at(-1);
     }
 
     async initialize(): Promise<void> {
@@ -240,7 +292,7 @@ export class StdioMcpConnection {
             this.pending.delete(msg.id);
             if (msg.error && typeof msg.error === "object") {
                 const errObj = msg.error as { message?: string };
-                pending.reject(new Error(errObj.message ?? "MCP RPC error"));
+                pending.reject(new Error(this.redact(errObj.message ?? "MCP RPC error")));
             } else {
                 pending.resolve(msg.result);
             }
@@ -261,7 +313,9 @@ export class StdioMcpConnection {
                 queue.waiters.splice(0).forEach((w) => w());
                 this.streams.delete(streamId);
             } else if (msg.method === "wyco/stream.error") {
-                queue.error = new Error(String(params.message ?? "MCP stream error"));
+                queue.error = new Error(
+                    this.redact(String(params.message ?? "MCP stream error")),
+                );
                 queue.ended = true;
                 queue.waiters.splice(0).forEach((w) => w());
                 this.streams.delete(streamId);
@@ -322,36 +376,119 @@ export function mcpToolToDescriptor(
     };
 }
 
+export interface SourceStatus {
+    id: string;
+    /** Set when the source could not be started. */
+    error?: string;
+    /** Names of keys the source asks for that are not saved. */
+    missing_secrets?: string[];
+}
+
+const CONNECT_TIMEOUT_MS = 20_000;
+
 /**
  * Spawns all configured `wyco.yaml` servers, discovers their capabilities over stdio MCP,
  * and registers live request & streaming invokers into the daemon's `CapabilityRegistry`.
  */
 export class McpServerManager {
     private readonly connections = new Map<string, StdioMcpConnection>();
+    private readonly failures = new Map<string, string>();
+    private readonly missing = new Map<string, string[]>();
 
-    async connectAll(registry: CapabilityRegistry, cwd?: string): Promise<CapabilityDescriptor[]> {
-        const discovered: CapabilityDescriptor[] = [];
+    /** Every configured source, for the Trusted Shell. */
+    sources(): SourceStatus[] {
+        return [
+            ...[...this.connections.keys()].map((id) => ({ id })),
+            ...[...this.failures].map(([id, error]) => ({ id, error })),
+        ].map((source) => {
+            const missing = this.missing.get(source.id);
+            return missing ? { ...source, missing_secrets: missing } : source;
+        });
+    }
 
-        for (const [serverId, cfg] of registry.getServerConfigs().entries()) {
-            const conn = new StdioMcpConnection(serverId, cfg, cwd);
-            await conn.initialize();
-            this.connections.set(serverId, conn);
+    /** Each source receives only the keys its own `secrets` list names. */
+    private secretsFor(
+        serverId: string,
+        config: ServerConfig,
+        lookup: (name: string) => string | undefined,
+    ): Record<string, string> {
+        const found: Record<string, string> = {};
+        const missing: string[] = [];
+        for (const name of config.secrets ?? []) {
+            const value = lookup(name);
+            if (value) found[name] = value;
+            else missing.push(name);
+        }
+        if (missing.length > 0) {
+            this.missing.set(serverId, missing);
+            console.error(
+                `wyco: source "${serverId}" needs ${missing.join(", ")}. Save with: pnpm secret ${missing[0]}`,
+            );
+        }
+        for (const name of Object.keys(config.env ?? {})) {
+            if (/(KEY|TOKEN|SECRET|PASSWORD)$/i.test(name)) {
+                console.error(
+                    `wyco: ${name} for "${serverId}" looks like a key written in wyco.yaml. List its name under "secrets" and save it with: pnpm secret ${name}`,
+                );
+            }
+        }
+        return found;
+    }
 
-            const tools = await conn.listTools();
-            for (const tool of tools) {
+    async connectAll(
+        registry: CapabilityRegistry,
+        cwd?: string,
+        lookup: (name: string) => string | undefined = (name) => process.env[name],
+    ): Promise<CapabilityDescriptor[]> {
+        // One broken source must not stop the others, or the daemon
+        const found = await Promise.all(
+            [...registry.getServerConfigs()].map(async ([serverId, cfg]) => {
+                let conn: StdioMcpConnection | undefined;
+                let timer: NodeJS.Timeout | undefined;
+                try {
+                    const opened = (conn = new StdioMcpConnection(
+                        serverId,
+                        cfg,
+                        cwd,
+                        this.secretsFor(serverId, cfg, lookup),
+                    ));
+                    const tools = await Promise.race([
+                        opened.initialize().then(() => opened.listTools()),
+                        new Promise<never>((_, reject) => {
+                            timer = setTimeout(
+                                () => reject(new Error("did not answer in time")),
+                                CONNECT_TIMEOUT_MS,
+                            );
+                        }),
+                    ]);
+                    this.connections.set(serverId, opened);
+                    return { serverId, conn: opened, tools };
+                } catch (err) {
+                    const reason = err instanceof Error ? err.message : String(err);
+                    this.failures.set(serverId, conn?.failureHint() ?? reason);
+                    console.error(`wyco: source "${serverId}" is unavailable: ${reason}`);
+                    await conn?.close();
+                    return null;
+                } finally {
+                    clearTimeout(timer);
+                }
+            }),
+        );
+
+        // Configuration mistakes, such as an unknown tier in agent_access, still stop the daemon
+        return found.flatMap((source) => {
+            if (!source) return [];
+            const { serverId, conn, tools } = source;
+            return tools.map((tool) => {
                 const rawDesc = mcpToolToDescriptor(serverId, tool);
                 const invoker =
                     rawDesc.shape === "stream"
                         ? (input: unknown, signal?: AbortSignal) =>
                               conn.subscribeStream(tool.name, input, signal)
                         : (input: unknown) => conn.callTool(tool.name, input);
-
-                const registered = registry.register(rawDesc, invoker);
-                discovered.push(registered);
-            }
-        }
-
-        return discovered;
+                return registry.register(rawDesc, invoker);
+            });
+        });
     }
 
     async shutdown(): Promise<void> {

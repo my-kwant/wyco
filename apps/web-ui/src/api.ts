@@ -66,6 +66,9 @@ export interface AppSummary {
     id: string;
     lifecycle: ApplicationLifecycle;
     manifest: ApplicationManifest;
+    approved_manifest: ApplicationManifest | null;
+    confirmations: Record<string, ConfirmationMode>;
+    approved_confirmations: Record<string, ConfirmationMode> | null;
     frozen: boolean;
     privileged: boolean;
     approval_digest: string;
@@ -79,6 +82,7 @@ export interface AppSummary {
 }
 
 export interface WatcherNotification {
+    id: string;
     app_id: string;
     level: NotificationLevel;
     message: string;
@@ -109,6 +113,18 @@ export interface ViewJsonEntry {
     signal: Signal<unknown>;
     at: number;
 }
+
+export interface SourceStatus {
+    id: string;
+    error?: string;
+    missing_secrets?: string[];
+}
+
+export const fetchSources = async () =>
+    (await getJson<{ sources: SourceStatus[] }>("/sources")).sources;
+
+export const fetchNotifications = async () =>
+    (await getJson<{ notifications: WatcherNotification[] }>("/notifications")).notifications;
 
 export async function fetchCatalogue(): Promise<{
     capabilities: CapabilityDescriptor[];

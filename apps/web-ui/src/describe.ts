@@ -1,0 +1,153 @@
+import type {
+    ApplicationManifest,
+    CapabilityDescriptor,
+    JsonSchema,
+    ManifestCapabilityGrant,
+} from "@wyco/core";
+
+/** Plain-language and field-level descriptions of what a capability discloses. */
+
+const isObject = (v: unknown): v is Record<string, unknown> =>
+    typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** Dotted paths of every leaf in an output schema. Arrays add no segment, as in FieldMask paths. */
+export function leafFields(schema: JsonSchema, prefix = ""): string[] {
+    if (isObject(schema.items)) return leafFields(schema.items, prefix);
+    if (isObject(schema.properties) && Object.keys(schema.properties).length > 0) {
+        return Object.entries(schema.properties).flatMap(([key, child]) =>
+            leafFields(isObject(child) ? child : {}, prefix ? `${prefix}.${key}` : key),
+        );
+    }
+    return prefix ? [prefix] : [];
+}
+
+export interface Disclosure {
+    kind: "full" | "fields" | "count" | "exists" | "unknown";
+    shown: string[];
+    hidden: string[];
+    /** Fields this tier names that the schema does not declare. Never omitted from view. */
+    undeclared: string[];
+}
+
+export function disclose(cap: CapabilityDescriptor | undefined, tierId = "full"): Disclosure {
+    const tier = cap?.tiers[tierId];
+    if (!cap || !tier) return { kind: "unknown", shown: [], hidden: [], undeclared: [] };
+    const all = leafFields(cap.output_schema);
+    if ("reduce" in tier) {
+        return tier.reduce === "full"
+            ? { kind: "full", shown: all, hidden: [], undeclared: [] }
+            : { kind: tier.reduce, shown: [], hidden: all, undeclared: [] };
+    }
+    const masks = tier.fields.map((f) => f.replaceAll("[]", ""));
+    const covers = (mask: string, field: string) => field === mask || field.startsWith(`${mask}.`);
+    return {
+        kind: "fields",
+        shown: all.filter((f) => masks.some((m) => covers(m, f))),
+        hidden: all.filter((f) => !masks.some((m) => covers(m, f))),
+        undeclared: masks.filter((m) => !all.some((f) => covers(m, f))),
+    };
+}
+
+/** "hours.windKmh" -> "hours › wind kmh" */
+export function humanField(path: string): string {
+    return path
+        .split(".")
+        .map((s) => s.replace(/([a-z\d])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ").toLowerCase())
+        .join(" › ");
+}
+
+export type Reach = "changes" | "outside" | "private" | "open" | "unknown";
+
+/** The most consequential thing about a capability, for grouping. */
+export function reachOf(cap: CapabilityDescriptor | undefined): Reach {
+    if (!cap) return "unknown";
+    if (cap.effect !== "none") return "changes";
+    if (cap.labels.includes("external")) return "outside";
+    if (cap.labels.includes("sensitive")) return "private";
+    return "open";
+}
+
+export const REACH_TITLE: Record<Reach, string> = {
+    changes: "Change things",
+    outside: "Contact services outside this computer",
+    private: "Read your private data",
+    open: "Read other data",
+    unknown: "Use something wyco can't find",
+};
+
+/** Everything the group heading does not already say. */
+export function factsOf(cap: CapabilityDescriptor | undefined): string[] {
+    if (!cap) return ["Its source is not running, so wyco can't describe it"];
+    const reach = reachOf(cap);
+    return [
+        ...(cap.effect === "destructive" ? ["May not be undoable"] : []),
+        ...(reach !== "outside" && cap.labels.includes("external")
+            ? ["Its input leaves this computer"]
+            : []),
+        ...(reach !== "private" && cap.labels.includes("sensitive") ? ["Returns private data"] : []),
+        ...(cap.labels.includes("untrusted") ? ["Returns text written by others"] : []),
+        ...(cap.attested ? [] : ["Described by its server, not checked"]),
+    ];
+}
+
+/** One short line for a view's title bar. */
+export function reachSummary(
+    manifest: ApplicationManifest,
+    caps: ReadonlyMap<string, CapabilityDescriptor>,
+): string {
+    const reaches = new Set<Reach>();
+    for (const g of manifest.capabilities) {
+        const cap = caps.get(g.id);
+        reaches.add(reachOf(cap));
+        if (cap?.labels.includes("sensitive")) reaches.add("private");
+        if (cap?.labels.includes("external")) reaches.add("outside");
+    }
+    const parts = [
+        reaches.has("private") && "private data",
+        reaches.has("outside") && "outside services",
+        reaches.has("changes") && "can make changes",
+        reaches.has("unknown") && "missing source",
+    ].filter(Boolean) as string[];
+    if (parts.length === 0) return manifest.capabilities.length ? "No private data" : "No access";
+    const text = parts.join(", ");
+    return text[0]!.toUpperCase() + text.slice(1);
+}
+
+export type GrantChange = "new" | "changed" | "same";
+
+export interface GrantDiff {
+    grant: ManifestCapabilityGrant;
+    change: GrantChange;
+    previousTier?: string;
+}
+
+/** Compares grants with the approved manifest. On a first install nothing is marked as new. */
+export function diffGrants(
+    approved: ApplicationManifest | null,
+    next: ApplicationManifest,
+): { grants: GrantDiff[]; removed: ManifestCapabilityGrant[] } {
+    const before = new Map(approved?.capabilities.map((g) => [g.id, g]));
+    const after = new Set(next.capabilities.map((g) => g.id));
+    return {
+        grants: next.capabilities.map((grant) => {
+            const prev = before.get(grant.id);
+            if (!approved) return { grant, change: "same" };
+            if (!prev) return { grant, change: "new" };
+            if (JSON.stringify(prev) === JSON.stringify(grant)) return { grant, change: "same" };
+            return {
+                grant,
+                change: "changed",
+                ...(prev.tier !== grant.tier ? { previousTier: prev.tier } : {}),
+            };
+        }),
+        removed: approved?.capabilities.filter((g) => !after.has(g.id)) ?? [],
+    };
+}
+
+const INVISIBLE =
+    /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]|\udb40[\udc00-\udfff]/g;
+
+/** Makes characters that could hide or reorder text visible, so a preview shows what is there. */
+export function reveal(text: string): string {
+    return text.replace(INVISIBLE, (c) => `⟨U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}⟩`);
+}

@@ -14,6 +14,7 @@ import {
 import type { WycoGate } from "./gate.js";
 
 export interface WatcherNotification {
+    id: string;
     app_id: string;
     level: NotificationLevel;
     message: string;
@@ -313,12 +314,14 @@ export class WorkerSupervisor {
                     return;
                 }
                 const notif: WatcherNotification = {
+                    id: crypto.randomUUID(),
                     app_id: worker.appId,
                     level: frame.level,
                     message: frame.message,
                     at: Date.now(),
                 };
                 this.notifications.push(notif);
+                if (this.notifications.length > 200) this.notifications.shift();
                 for (const cb of this.notificationListeners) {
                     cb(structuredClone(notif));
                 }

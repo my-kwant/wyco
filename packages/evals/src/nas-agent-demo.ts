@@ -209,7 +209,7 @@ async function main() {
                 "- `fanSetTargetTemp` and `serviceRestart` return Promises — await them in button handlers.",
                 "- Respect all JSDoc @minimum/@maximum/@default constraints in the `.d.ts`.",
                 "- Clean up every RxJS subscription with `.unsubscribe()` in `useEffect`.",
-                "- Style with concise, clean inline dark-theme styles (keep the component compact, under ~120 lines).",
+                "- Base styles already cover plain HTML elements in light and dark. Use few inline styles, no page background, and the classes row, grid, card, big, muted, good, warn, bad; quiet and danger on buttons. Keep it under ~120 lines.",
             ].join("\n"),
         },
         {
@@ -220,7 +220,7 @@ async function main() {
                 viewDts,
                 "```",
                 "",
-                "Task: Build a sleek dark-theme NAS Dashboard React component (`export default function NasDashboard()`) that displays live CPU%/temp from `metricsWatch({ intervalMs: 2000 })`, share capacity from `sharesList({})`, live watcher alerts from `watcher$`, a fan target temp control respecting the JSDoc min/max/default bounds (`fanSetTargetTemp`), a button to read `/mnt/pool0/backups/status.log` via `filesRead`, and a button to restart `'smb'` via `serviceRestart({ name: 'smb' })`.",
+                "Task: Build a compact NAS Dashboard React component (`export default function NasDashboard()`) that displays live CPU%/temp from `metricsWatch({ intervalMs: 2000 })`, share capacity from `sharesList({})`, live watcher alerts from `watcher$`, a fan target temp control respecting the JSDoc min/max/default bounds (`fanSetTargetTemp`), a button to read `/mnt/pool0/backups/status.log` via `filesRead`, and a button to restart `'smb'` via `serviceRestart({ name: 'smb' })`.",
             ].join("\n"),
         },
     ];

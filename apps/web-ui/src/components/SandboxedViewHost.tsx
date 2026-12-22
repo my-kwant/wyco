@@ -6,42 +6,11 @@ import type {
     DaemonFrame,
 } from "@wyco/core";
 import { DAEMON_URL, invokeAppOnce, invokeAppStream } from "../api.js";
-
-/**
- * Strict-CSP iframe bootstrap document.
- * - sandbox="allow-scripts" (opaque null origin; NO allow-same-origin/allow-popups/allow-top-navigation)
- * - The shell page's own `frame-src 'none'` stops the view navigating its frame to a URL.
- * - CSP default-src 'none' blocks fetch, WebSocket, <img>, <link>, CSS url(), and <form> egress.
- * - Dedicated MessageChannel port transferred from Trusted Shell gives unforgeable app_id attribution.
- */
-const STRICT_CSP_SRCDOC = `<!doctype html>
-<html>
-<head>
-  <meta charset="utf-8" />
-  <meta http-equiv="Content-Security-Policy"
-        content="default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline'; img-src data: blob:; form-action 'none';" />
-</head>
-<body style="margin:0;padding:0;background:#0f172a;">
-  <div id="root"></div>
-  <script>
-    window.addEventListener("message", function init(ev) {
-      if (ev.data && ev.data.type === "wyco:init" && ev.ports && ev.ports[0]) {
-        window.removeEventListener("message", init);
-        globalThis.__wycoPort = ev.ports[0];
-        globalThis.__wycoProps = ev.data.props ?? {};
-        const blob = new Blob([ev.data.bundle], { type: "text/javascript" });
-        const script = document.createElement("script");
-        script.type = "module";
-        script.src = URL.createObjectURL(blob);
-        document.body.appendChild(script);
-      }
-    });
-  </script>
-</body>
-</html>`;
+import { VIEW_SRCDOC } from "../viewDocument.js";
 
 export interface SandboxedViewHostProps {
     appId: string;
+    title: string;
     bundleCode: string;
     viewProps?: Record<string, unknown>;
     capabilities: ReadonlyMap<string, CapabilityDescriptor>;
@@ -53,26 +22,32 @@ export interface SandboxedViewHostProps {
         requestId: string,
     ) => Promise<boolean>;
     onIframeNotify?: (level: string, message: string) => void;
+    /** Natural height of the view's content, as the view reports it. Untrusted. */
+    onContentHeight?: (height: number) => void;
 }
 
 export function SandboxedViewHost({
     appId,
+    title,
     bundleCode,
     viewProps,
     capabilities,
     onRequestConfirmation,
     onIframeNotify,
+    onContentHeight,
 }: SandboxedViewHostProps) {
     const iframeRef = useRef<HTMLIFrameElement | null>(null);
     const capabilitiesRef = useRef(capabilities);
     const viewPropsRef = useRef(viewProps);
     const onRequestConfirmationRef = useRef(onRequestConfirmation);
     const onIframeNotifyRef = useRef(onIframeNotify);
+    const onContentHeightRef = useRef(onContentHeight);
 
     capabilitiesRef.current = capabilities;
     viewPropsRef.current = viewProps;
     onRequestConfirmationRef.current = onRequestConfirmation;
     onIframeNotifyRef.current = onIframeNotify;
+    onContentHeightRef.current = onContentHeight;
 
     useEffect(() => {
         const iframe = iframeRef.current;
@@ -186,11 +161,15 @@ export function SandboxedViewHost({
             }
         };
 
-        port.onmessage = (ev: MessageEvent<ClientFrame>) => {
+        port.onmessage = (ev: MessageEvent<ClientFrame | { type: "wyco:size"; height: unknown }>) => {
             const frame = ev.data;
             if (!frame || typeof frame !== "object") return;
 
-            if (frame.type === "invoke") {
+            if (frame.type === "wyco:size") {
+                if (typeof frame.height === "number" && Number.isFinite(frame.height)) {
+                    onContentHeightRef.current?.(frame.height);
+                }
+            } else if (frame.type === "invoke") {
                 void handleInvoke(frame.req_id, frame.capability_id, frame.input);
             } else if (frame.type === "subscribe_stream") {
                 const es = new EventSource(
@@ -223,7 +202,7 @@ export function SandboxedViewHost({
         };
 
         iframe.addEventListener("load", onLoad, { once: true });
-        iframe.srcdoc = STRICT_CSP_SRCDOC;
+        iframe.srcdoc = VIEW_SRCDOC;
 
         return () => {
             iframe.removeEventListener("load", onLoad);
@@ -240,18 +219,11 @@ export function SandboxedViewHost({
     }, [viewProps]);
 
     return (
-        <div className="iframe-shell">
-            <div className="iframe-chrome">
-                <span className="badge badge-ok">sandbox=&quot;allow-scripts&quot;</span>
-                <span className="badge badge-ok">CSP: default-src &apos;none&apos;</span>
-                <span className="badge badge-neutral">MessageChannel → {appId}</span>
-            </div>
-            <iframe
-                ref={iframeRef}
-                title={`wyco sandboxed view: ${appId}`}
-                sandbox="allow-scripts"
-                className="sandboxed-iframe"
-            />
-        </div>
+        <iframe
+            ref={iframeRef}
+            title={title}
+            sandbox="allow-scripts"
+            className="view-frame"
+        />
     );
 }

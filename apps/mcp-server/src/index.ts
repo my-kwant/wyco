@@ -35,7 +35,7 @@ const CORE_MCP_TOOLS = [
     {
         name: "wyco.list_apps",
         description:
-            "Recall all installed/planned wyco Applications (id, name, purpose, lifecycle, capabilities, props_schema) so you can reuse, open, or extend existing local software across sessions. Returns metadata only (0 bytes of private runtime data).",
+            "Recall all installed/planned wyco Applications (id, name, purpose, lifecycle, capabilities, components, props_schema) so you can reuse, open, or extend existing local software across sessions. Returns metadata only (0 bytes of private runtime data).",
         inputSchema: { type: "object", properties: {} },
     },
     {
@@ -75,6 +75,7 @@ const CORE_MCP_TOOLS = [
         description: [
             "Submit watcher.ts and/or view.tsx source code (and optional initial view props) for a planned application.",
             "Write vanilla TypeScript, vanilla React (export default function View(props)), and vanilla RxJS (export default Observable for watcher.ts — do not call .subscribe()) against the exact .d.ts returned by wyco.plan_app.",
+            "Views already have base styles that follow the user's light or dark setting, so write plain HTML elements and few inline styles. Classes: row, grid, card, big (large number), muted, good, warn, bad; on buttons: quiet, danger. CSS variables: --bg, --surface, --ink, --muted, --line, --accent, --good, --warn, --bad. Do not set a page background or min-height. Views resize from about 280px wide, and wyco shows the app's name above them.",
             "Returns compiler diagnostics (0 bytes user data) or { ok: true, compiled, trusted_shell_url }.",
         ].join(" "),
         inputSchema: {

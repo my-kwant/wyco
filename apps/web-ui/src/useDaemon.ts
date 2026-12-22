@@ -1,0 +1,135 @@
+import type { BoundaryAttestation, CapabilityDescriptor } from "@wyco/core";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+    DAEMON_URL,
+    NotPairedError,
+    fetchApps,
+    fetchCatalogue,
+    fetchNotifications,
+    fetchRequests,
+    fetchSources,
+    fetchViewJson,
+    type AppSummary,
+    type PendingRequests,
+    type SourceStatus,
+    type ViewJsonEntry,
+    type WatcherNotification,
+} from "./api.js";
+
+const NO_REQUESTS: PendingRequests = { requests: [], errors: [], agent_access: {} };
+const MAX_VIEW_NOTES_PER_MINUTE = 30;
+
+export interface DaemonEvents {
+    onOpenApp: (appId: string, props: Record<string, unknown>) => void;
+    onAppProps: (appId: string, props: Record<string, unknown>) => void;
+}
+
+/** Everything the shell knows about the daemon, kept current by its event stream and a slow poll. */
+export function useDaemon(onUnpaired: () => void, events: DaemonEvents) {
+    const [caps, setCaps] = useState<ReadonlyMap<string, CapabilityDescriptor>>(new Map());
+    const [attestation, setAttestation] = useState<BoundaryAttestation | null>(null);
+    const [sources, setSources] = useState<SourceStatus[]>([]);
+    const [apps, setApps] = useState<AppSummary[] | null>(null);
+    const [pending, setPending] = useState<PendingRequests>(NO_REQUESTS);
+    const [results, setResults] = useState<ViewJsonEntry[]>([]);
+    const [daemonNotes, setDaemonNotes] = useState<WatcherNotification[]>([]);
+    const [viewNotes, setViewNotes] = useState<WatcherNotification[]>([]);
+    const [offline, setOffline] = useState(false);
+
+    const eventsRef = useRef(events);
+    eventsRef.current = events;
+    const viewNoteTimes = useRef(new Map<string, number[]>());
+
+    const guard = useCallback(
+        async (work: () => Promise<void>) => {
+            try {
+                await work();
+                setOffline(false);
+            } catch (err) {
+                if (err instanceof NotPairedError) onUnpaired();
+                else setOffline(true);
+            }
+        },
+        [onUnpaired],
+    );
+
+    const refresh = useCallback(
+        () =>
+            guard(async () => {
+                const [nextApps, nextPending] = await Promise.all([fetchApps(), fetchRequests()]);
+                setApps(nextApps);
+                setPending(nextPending);
+            }),
+        [guard],
+    );
+
+    useEffect(() => {
+        const loadAll = () =>
+            guard(async () => {
+                const [catalogue, nextSources, notes, entries] = await Promise.all([
+                    fetchCatalogue(),
+                    fetchSources(),
+                    fetchNotifications(),
+                    fetchViewJson(),
+                ]);
+                setCaps(new Map(catalogue.capabilities.map((c) => [c.id, c])));
+                setAttestation(catalogue.attestation);
+                setSources(nextSources);
+                setDaemonNotes(notes);
+                setResults(entries);
+            });
+
+        const es = new EventSource(`${DAEMON_URL}/events/sse`);
+        const on = <T,>(name: string, handle: (data: T) => void) =>
+            es.addEventListener(name, (ev) =>
+                handle(JSON.parse((ev as MessageEvent<string>).data) as T),
+            );
+        // Also fires after a reconnect, so nothing sent while disconnected is missed
+        es.addEventListener("open", () => void loadAll());
+        on<WatcherNotification>("notify", (n) =>
+            setDaemonNotes((prev) =>
+                prev.some((p) => p.id === n.id) ? prev : [...prev, n].slice(-200),
+            ),
+        );
+        on<ViewJsonEntry>("view_json", (e) =>
+            setResults((prev) => (prev.some((p) => p.id === e.id) ? prev : [...prev, e].slice(-100))),
+        );
+        on("requests", () => void refresh());
+        type AppEvent = { app_id: string; props?: Record<string, unknown> };
+        on<AppEvent>("open_app", (e) => eventsRef.current.onOpenApp(e.app_id, e.props ?? {}));
+        on<AppEvent>("app_props", (e) => eventsRef.current.onAppProps(e.app_id, e.props ?? {}));
+
+        void loadAll();
+        void refresh();
+        const poll = setInterval(() => void refresh(), 5000);
+        return () => {
+            es.close();
+            clearInterval(poll);
+        };
+    }, [guard, refresh]);
+
+    /** Notifications from an open view never pass through the daemon, so they are limited here. */
+    const addViewNote = useCallback((appId: string, level: string, message: string) => {
+        const now = Date.now();
+        const recent = (viewNoteTimes.current.get(appId) ?? []).filter((t) => now - t < 60_000);
+        if (recent.length >= MAX_VIEW_NOTES_PER_MINUTE) return;
+        viewNoteTimes.current.set(appId, [...recent, now]);
+        const note: WatcherNotification = {
+            id: crypto.randomUUID(),
+            app_id: appId,
+            level: level === "alert" || level === "warn" ? level : "info",
+            message: String(message).slice(0, 1000),
+            at: now,
+        };
+        setViewNotes((prev) => [...prev, note].slice(-200));
+    }, []);
+
+    const notifications = useMemo(
+        () => [...daemonNotes, ...viewNotes].sort((a, b) => b.at - a.at),
+        [daemonNotes, viewNotes],
+    );
+
+    return {
+        caps, attestation, sources, apps, pending, results, notifications, offline, refresh, addViewNote,
+    };
+}

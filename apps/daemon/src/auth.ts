@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { writePrivate } from "./secrets.js";
 
 export type CallerRole = "shell" | "agent";
 
@@ -13,12 +14,6 @@ const sha256 = (v: string) => crypto.createHash("sha256").update(v).digest("hex"
 
 function sameSecret(a: string, b: string): boolean {
     return crypto.timingSafeEqual(Buffer.from(sha256(a)), Buffer.from(sha256(b)));
-}
-
-function writePrivate(file: string, content: string): void {
-    const tmp = `${file}.${crypto.randomUUID()}.tmp`;
-    fs.writeFileSync(tmp, content, { encoding: "utf8", mode: 0o600 });
-    fs.renameSync(tmp, file);
 }
 
 /**

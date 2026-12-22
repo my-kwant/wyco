@@ -55,26 +55,81 @@ WYCO_EVAL_BASE_URL=http://127.0.0.1:8080/v1 WYCO_EVAL_TASKS=plan-nas-dashboard,w
 
 JSON reports are written to `packages/evals/results/` (gitignored).
 
-## Running the Live NAS Demo
+## Running the Demo
 
 ```sh
 pnpm demo
 ```
 
-This builds everything and starts the daemon with the Mock NAS server. Open the **pairing link** it prints to sign your browser in to the Trusted Shell. Each link works once, for 5 minutes. If you need another, or an agent started the daemon in the background:
+This builds everything and starts the daemon with the sources in `examples/servers/wyco.yaml`. Open the **pairing link** it prints to sign your browser in to the Trusted Shell. Each link works once, for 5 minutes. If you need another, or an agent started the daemon in the background:
 
 ```sh
 pnpm shell:pair
 ```
 
-In the Trusted Shell, click **Seed NAS Demo App** → **Approve & Freeze Manifest** → **Start Deno Watcher** + **Mount Sandboxed View**.
+Then try the **Desk** example (live weather and this computer's load) or the **Home NAS** example (a mock NAS with a background program).
+
+## Adding a Source
+
+Every source is an MCP server listed in `wyco.yaml`. `@wyco/sdk` adds labels, effects and disclosure tiers:
+
+```ts
+import { capability, createServer } from "@wyco/sdk";
+import { z } from "zod";
+
+const mail = createServer("mail", { description: "My mail" });
+
+mail.register(
+    capability("inbox", {
+        description: "Messages in the inbox, newest first",
+        labels: ["sensitive", "untrusted"], // private, and written by others
+        input: z.object({}),
+        output: z.array(z.object({ from: z.string(), subject: z.string(), body: z.string() })),
+        tiers: { count: { reduce: "count" }, headers: { fields: ["from", "subject"] }, full: "*" },
+        handler: async () => readInbox(),
+    }),
+);
+
+await mail.serve();
+```
+
+Labels are yours to get right: `sensitive` for private output, `external` if the input leaves this computer, `untrusted` if others wrote the output, and `effect` for anything that changes something. An unlabelled capability is treated as harmless. For a narrower view that tiers can't express, register a second capability.
+
+Third-party MCP servers work too, and default to `untrusted` and `external`. See `examples/servers/` for weather, host and Brave Search.
+
+### Keys
+
+Never write a key in `wyco.yaml`. List its name under the source that needs it:
+
+```yaml
+finnhub:
+  command: ["node", "dist/finnhub.js"]
+  secrets: [FINNHUB_API_KEY]
+```
+
+Then supply the value in either of two ways, and restart wyco.
+
+**Save it with wyco.** It asks for the value without showing it, and keeps it out of your shell history:
+
+```sh
+pnpm secret FINNHUB_API_KEY
+```
+
+`pnpm secret` lists saved names, and `pnpm secret --remove NAME` deletes one. Run `pnpm build` first on a fresh checkout. Values are kept in `~/.wyco/secrets.json`, which only your OS user can read. The file is not encrypted.
+
+**Or set it in the environment** that starts wyco, with an export, direnv or a password manager's run command. This wins over a saved value. Two things to know:
+
+- Agents started from a shell that exports a key inherit it too, and could use it without going through wyco.
+- When an agent starts wyco in the background, wyco only gets the variables that agent's app passes on, so an exported key may be missing.
+
+Either way, a source receives only the keys it lists, plus basics such as `PATH`. Put any other settings it needs under `env`.
 
 ### Developing the Trusted Shell
 
 Vite proxies to the daemon, which must be told to accept the dev origin:
 
 ```sh
-WYCO_DEV_ORIGIN=http://localhost:5173 WYCO_CONFIG=examples/mock-nas/wyco.yaml pnpm --filter @wyco/daemon start
+WYCO_DEV_ORIGIN=http://localhost:5173 WYCO_CONFIG=examples/servers/wyco.yaml pnpm --filter @wyco/daemon start
 ```
 
 ```sh
@@ -110,3 +165,4 @@ An agent with shell access running as your OS user may still be able to read wyc
 - **M4 (AppCompiler + `esbuild` + locked-down Deno Worker Supervisor):** Done (live Deno worker + fs-escape tests)
 - **M5 (React Trusted Shell, Strict-CSP `MessageChannel` Iframe Host, `/view/json`, `@wyco/mcp-server`):** Done (14 daemon tests + MCP front-end test + Vite production build)
 - **M6.5 (Shell/Agent Roles, Pairing, Daemon-Issued Confirmations, Release Requests):** Done
+- **M6.6 (Shell Workspace, Inbox, Disclosure Views, Weather/Host/Brave Sources):** Done

@@ -285,6 +285,22 @@ importers:
         specifier: ^5.9.0
         version: 5.9.3
 
+  examples/servers:
+    dependencies:
+      '@wyco/sdk':
+        specifier: workspace:*
+        version: link:../../packages/sdk
+      zod:
+        specifier: ^3.24.0
+        version: 3.25.76
+    devDependencies:
+      '@types/node':
+        specifier: ^24.0.0
+        version: 24.19.5
+      typescript:
+        specifier: ^5.9.0
+        version: 5.9.3
+
   packages/core:
     dependencies:
       rxjs:

@@ -1,0 +1,367 @@
+import type { ApprovalRequest, CapabilityDescriptor, ConfirmationMode } from "@wyco/core";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+    fetchAppStatus,
+    startApp,
+    stopApp,
+    type AppSummary,
+    type GatedErrorEntry,
+    type ViewJsonEntry,
+} from "../api.js";
+import { reachSummary, reveal } from "../describe.js";
+import { Access } from "./Disclosure.js";
+import { Icon, Time } from "./Icon.js";
+import { RequestCard } from "./Questions.js";
+import { SandboxedViewHost } from "./SandboxedViewHost.js";
+import { Value } from "./Value.js";
+
+export interface TileLayout {
+    /** Columns out of 12. */
+    span: number;
+    /** Fixed height in pixels, or null to follow the content. */
+    height: number | null;
+}
+
+export const DEFAULT_LAYOUT: TileLayout = { span: 6, height: null };
+const SPANS = [4, 6, 8, 12];
+/** Match `grid-auto-rows` and the column gap of `.canvas`. */
+const ROW_HEIGHT = 4;
+const TILE_GAP = 12;
+const MIN_HEIGHT = 120;
+const MAX_AUTO_HEIGHT = 900;
+const MAX_HEIGHT = 1600;
+const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n));
+
+export interface TileFrameProps {
+    id: string;
+    order: number;
+    layout: TileLayout;
+    maximized: boolean;
+    onLayout: (layout: TileLayout) => void;
+    onMaximize: () => void;
+    onClose: () => void;
+    onMove: (delta: -1 | 1) => void;
+    onDragStart: () => void;
+    onDragOver: () => void;
+    onDragEnd: () => void;
+}
+
+/**
+ * A movable, resizable panel. Position uses CSS `order`, because moving an iframe in the DOM
+ * would reload it.
+ */
+function TileFrame({
+    frame,
+    title,
+    aside,
+    actions,
+    above,
+    children,
+    contentHeight,
+}: {
+    frame: TileFrameProps;
+    title: string;
+    aside?: ReactNode;
+    actions?: ReactNode;
+    /** Trusted content between the title bar and the body, where a view cannot draw. */
+    above?: ReactNode;
+    children: ReactNode;
+    /** Reported height of an iframe body, which cannot size itself. */
+    contentHeight?: number;
+}) {
+    const tileRef = useRef<HTMLElement | null>(null);
+    const bodyRef = useRef<HTMLDivElement | null>(null);
+    const { layout, maximized } = frame;
+
+    // Spanning many thin rows by measured height packs tiles without gaps below short ones
+    useEffect(() => {
+        const tile = tileRef.current;
+        if (!tile) return;
+        const observer = new ResizeObserver(() => {
+            tile.style.gridRowEnd = `span ${Math.ceil((tile.offsetHeight + TILE_GAP) / ROW_HEIGHT)}`;
+        });
+        observer.observe(tile);
+        return () => observer.disconnect();
+    }, []);
+
+    const startResize = (ev: React.PointerEvent<HTMLButtonElement>) => {
+        const tile = tileRef.current;
+        const canvas = tile?.parentElement;
+        const body = bodyRef.current;
+        if (!tile || !canvas || !body) return;
+        ev.preventDefault();
+        const handle = ev.currentTarget;
+        handle.setPointerCapture(ev.pointerId);
+        canvas.dataset.busy = "true"; // lets the pointer pass over iframes
+        const from = { x: ev.clientX, y: ev.clientY, w: tile.offsetWidth, h: body.offsetHeight };
+        const column = canvas.clientWidth / 12;
+
+        const move = (e: PointerEvent) =>
+            frame.onLayout({
+                span: clamp(Math.round((from.w + e.clientX - from.x) / column), 3, 12),
+                height: clamp(Math.round(from.h + e.clientY - from.y), MIN_HEIGHT, MAX_HEIGHT),
+            });
+        const stop = () => {
+            delete canvas.dataset.busy;
+            handle.removeEventListener("pointermove", move);
+            handle.removeEventListener("pointerup", stop);
+            handle.removeEventListener("pointercancel", stop);
+        };
+        handle.addEventListener("pointermove", move);
+        handle.addEventListener("pointerup", stop);
+        handle.addEventListener("pointercancel", stop);
+    };
+
+    const auto = contentHeight ? clamp(contentHeight, MIN_HEIGHT, MAX_AUTO_HEIGHT) : undefined;
+    const nextSpan = SPANS.find((s) => s > layout.span) ?? SPANS[0]!;
+
+    return (
+        <article
+            ref={tileRef}
+            className="tile"
+            id={`tile-${frame.id}`}
+            data-max={maximized || undefined}
+            style={{ order: frame.order, gridColumn: `span ${layout.span}` }}
+            aria-label={title}
+            onDragOver={(e) => {
+                e.preventDefault();
+                frame.onDragOver();
+            }}
+            onDrop={(e) => e.preventDefault()}
+        >
+            <header
+                className="tile-bar"
+                draggable={!maximized}
+                onDragStart={(e) => {
+                    e.dataTransfer.effectAllowed = "move";
+                    e.dataTransfer.setData("text/plain", title);
+                    // Changing the page inside dragstart cancels the drag in Chrome
+                    setTimeout(frame.onDragStart);
+                }}
+                onDragEnd={frame.onDragEnd}
+            >
+                <h2>{title}</h2>
+                {aside}
+                <div className="tile-tools">
+                    {actions}
+                    <button type="button" className="icon-button only-focus" aria-label="Move earlier" onClick={() => frame.onMove(-1)}>
+                        <Icon name="left" />
+                    </button>
+                    <button type="button" className="icon-button only-focus" aria-label="Move later" onClick={() => frame.onMove(1)}>
+                        <Icon name="right" />
+                    </button>
+                    <button
+                        type="button"
+                        className="icon-button wide-only"
+                        title="Change width"
+                        aria-label={`Change width, now ${layout.span} of 12 columns`}
+                        onClick={() => frame.onLayout({ ...layout, span: nextSpan })}
+                    >
+                        <Icon name="wide" />
+                    </button>
+                    <button
+                        type="button"
+                        className="icon-button"
+                        title={maximized ? "Back to workspace" : "Fill the workspace"}
+                        aria-label={maximized ? "Back to workspace" : "Fill the workspace"}
+                        onClick={frame.onMaximize}
+                    >
+                        <Icon name={maximized ? "shrink" : "grow"} />
+                    </button>
+                    <button type="button" className="icon-button" title="Close" aria-label={`Close ${title}`} onClick={frame.onClose}>
+                        <Icon name="close" />
+                    </button>
+                </div>
+            </header>
+            {above}
+            <div
+                ref={bodyRef}
+                className="tile-body"
+                style={maximized ? undefined : { height: layout.height ?? auto }}
+            >
+                {children}
+            </div>
+            {!maximized && (
+                <button
+                    type="button"
+                    className="resize"
+                    tabIndex={-1}
+                    aria-hidden="true"
+                    title="Drag to resize. Double-click to fit the content."
+                    onPointerDown={startResize}
+                    onDoubleClick={() => frame.onLayout({ ...layout, height: null })}
+                />
+            )}
+        </article>
+    );
+}
+
+export function AppTile({
+    app,
+    bundle,
+    props,
+    caps,
+    frame,
+    asks,
+    onDecided,
+    onRequestConfirmation,
+    onNotify,
+    onChanged,
+}: {
+    app: AppSummary;
+    bundle: string | null;
+    props: Record<string, unknown>;
+    caps: ReadonlyMap<string, CapabilityDescriptor>;
+    frame: TileFrameProps;
+    asks: ApprovalRequest[];
+    onDecided: (requestId: string, approved: boolean) => void;
+    onRequestConfirmation: (
+        appId: string,
+        capabilityId: string,
+        input: unknown,
+        required: ConfirmationMode,
+        requestId: string,
+    ) => Promise<boolean>;
+    onNotify: (appId: string, level: string, message: string) => void;
+    onChanged: () => Promise<void>;
+}) {
+    const [panel, setPanel] = useState<"access" | "problems" | null>(null);
+    const [contentHeight, setContentHeight] = useState<number>();
+    const [problems, setProblems] = useState<GatedErrorEntry[]>([]);
+    const [error, setError] = useState<string | null>(null);
+    // The approved manifest is the one in force
+    const manifest = app.approved_manifest ?? app.manifest;
+
+    useEffect(() => {
+        if (!app.has_watcher_bundle) return;
+        const load = () =>
+            fetchAppStatus(app.id).then((s) => setProblems(s.gated_errors), () => {});
+        void load();
+        const timer = setInterval(load, 5000);
+        return () => clearInterval(timer);
+    }, [app.id, app.has_watcher_bundle]);
+
+    const toggleBackground = async () => {
+        setError(null);
+        try {
+            await (app.watcher_running ? stopApp(app.id) : startApp(app.id));
+        } catch (err) {
+            setError(err instanceof Error ? err.message : String(err));
+        }
+        await onChanged();
+    };
+    const toggle = (name: "access" | "problems") => setPanel(panel === name ? null : name);
+
+    return (
+        <TileFrame
+            frame={frame}
+            title={manifest.name}
+            contentHeight={contentHeight}
+            aside={
+                <button
+                    type="button"
+                    className="link reach"
+                    aria-expanded={panel === "access"}
+                    onClick={() => toggle("access")}
+                >
+                    {reachSummary(manifest, caps)}
+                </button>
+            }
+            actions={
+                <>
+                    {problems.length > 0 && (
+                        <button type="button" className="link bad" aria-expanded={panel === "problems"} onClick={() => toggle("problems")}>
+                            {problems.length} {problems.length === 1 ? "problem" : "problems"}
+                        </button>
+                    )}
+                    {app.has_watcher_bundle && (
+                        <label className="switch" title="Keeps running when this view is closed">
+                            <input
+                                type="checkbox"
+                                role="switch"
+                                checked={app.watcher_running}
+                                onChange={() => void toggleBackground()}
+                            />
+                            Background
+                        </label>
+                    )}
+                </>
+            }
+            above={
+                <>
+                    {asks.map((r) => (
+                        <RequestCard
+                            key={r.id}
+                            req={r}
+                            caps={caps}
+                            appName={manifest.name}
+                            onDecided={(ok) => onDecided(r.id, ok)}
+                        />
+                    ))}
+                    {error && <p className="tile-panel bad" role="alert">{error}</p>}
+                    {panel === "access" && (
+                        <div className="tile-panel">
+                            <Access
+                                manifest={manifest}
+                                approved={null}
+                                confirmations={app.approved_confirmations ?? app.confirmations}
+                                caps={caps}
+                            />
+                        </div>
+                    )}
+                    {panel === "problems" && (
+                        <ul className="tile-panel problems">
+                            {problems.slice(-10).reverse().map((p, i) => (
+                                <li key={`${p.at}-${i}`}>
+                                    <Time at={p.at} /> {reveal(p.message)}
+                                </li>
+                            ))}
+                        </ul>
+                    )}
+                </>
+            }
+        >
+            {bundle === null ? (
+                <p className="faint pad">Opening…</p>
+            ) : (
+                <SandboxedViewHost
+                    appId={app.id}
+                    title={manifest.name}
+                    bundleCode={bundle}
+                    viewProps={props}
+                    capabilities={caps}
+                    onRequestConfirmation={onRequestConfirmation}
+                    onIframeNotify={(level, message) => onNotify(app.id, level, message)}
+                    onContentHeight={setContentHeight}
+                />
+            )}
+        </TileFrame>
+    );
+}
+
+/** A result the agent asked wyco to show the user without receiving it. */
+export function ResultTile({
+    entry,
+    cap,
+    frame,
+}: {
+    entry: ViewJsonEntry;
+    cap: CapabilityDescriptor | undefined;
+    frame: TileFrameProps;
+}) {
+    return (
+        <TileFrame
+            frame={frame}
+            title={cap?.description || entry.capability_id}
+            aside={<span className="faint">Shown only to you</span>}
+        >
+            <div className="pad">
+                {entry.purpose && <p className="quote">The agent says: “{reveal(entry.purpose)}”</p>}
+                <Value value={entry.signal.value} />
+                <p className="faint">
+                    <code>{entry.capability_id}</code> <Time at={entry.at} />
+                </p>
+            </div>
+        </TileFrame>
+    );
+}

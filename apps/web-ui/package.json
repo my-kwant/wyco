@@ -6,7 +6,8 @@
     "scripts": {
         "build": "vite build",
         "typecheck": "tsc --noEmit",
-        "dev": "vite --port 5173"
+        "dev": "vite --port 5173",
+        "test": "node --test test/*.test.ts"
     },
     "dependencies": {
         "@wyco/core": "workspace:*",

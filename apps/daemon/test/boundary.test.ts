@@ -418,3 +418,42 @@ describe("M6.5 view egress", () => {
         }
     });
 });
+
+describe("app listing", () => {
+    it("is short for agents and complete for the shell", async () => {
+        const { gate, agent, shell } = setup();
+        gate.planApp({
+            id: "a1",
+            name: "Reader",
+            version: "1.0.0",
+            purpose: "Read",
+            capabilities: [{ id: "t.read", tier: "full" }],
+            components: {
+                view: {
+                    entry: "view.tsx",
+                    runtime: "browser_iframe",
+                    allowed_capabilities: ["t.read"],
+                    props_schema: { type: "object" },
+                },
+            },
+        });
+        const expected = {
+            id: "a1",
+            name: "Reader",
+            version: "1.0.0",
+            purpose: "Read",
+            lifecycle: "planned",
+            capabilities: [{ id: "t.read", tier: "full" }],
+            components: ["view"],
+            props_schema: { type: "object" },
+        };
+        const list = async (as: typeof agent) => (await as("GET", "/apps")).json.apps;
+        assert.deepEqual(await list(agent), [{ ...expected, awaiting_approval: true }]);
+
+        const [full] = await list(shell);
+        assert.equal(full.approved_manifest, null);
+        assert.ok(full.manifest.components.view);
+        gate.approveApp("a1", full.approval_digest);
+        assert.deepEqual(await list(agent), [{ ...expected, lifecycle: "approved" }]);
+    });
+});

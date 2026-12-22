@@ -13,7 +13,7 @@ export default defineConfig({
         // Same-origin with the daemon, as in production. Start the daemon with
         // WYCO_DEV_ORIGIN=http://localhost:5173 so it accepts this origin.
         proxy: Object.fromEntries(
-            ["/health", "/catalogue", "/apps", "/invoke", "/requests", "/view", "/events", "/audit", "/shell"].map(
+            ["/health", "/catalogue", "/apps", "/invoke", "/requests", "/view", "/events", "/audit", "/shell", "/notifications", "/sources"].map(
                 (route) => [
                     route,
                     {

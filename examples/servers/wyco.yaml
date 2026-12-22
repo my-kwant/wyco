@@ -1,0 +1,15 @@
+# Each source is an MCP server in its own process. It receives only the keys named in its
+# "secrets" list. Save a key with: pnpm secret NAME
+servers:
+  nas:
+    command: ['node', '../mock-nas/dist/index.js']
+  weather:
+    command: ['node', 'dist/weather.js']
+  host:
+    command: ['node', 'dist/host.js']
+  brave:
+    command: ['node', 'dist/brave.js']
+    secrets: [BRAVE_SEARCH_API_KEY]
+  finnhub:
+    command: ['node', 'dist/finnhub.js']
+    secrets: [FINNHUB_API_KEY]

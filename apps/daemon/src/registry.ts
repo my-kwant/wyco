@@ -10,6 +10,7 @@ import {
 } from "@wyco/core";
 import YAML from "yaml";
 import { z } from "zod";
+import { SECRET_NAME } from "./secrets.js";
 
 /**
  * User-set access for direct agent calls. `allow_tiers` skips the input confirmation and the
@@ -36,7 +37,12 @@ export type ToolOverride = z.infer<typeof ToolOverrideSchema>;
 export const ServerConfigSchema = z
     .object({
         command: z.array(z.string().min(1)).min(1),
+        /** Plain settings. Keys belong in `secrets`. */
         env: z.record(z.string()).optional(),
+        /** Names of the keys this source needs. Values never go in this file. */
+        secrets: z
+            .array(z.string().regex(SECRET_NAME, "list only the key's name, not its value"))
+            .optional(),
         defaults: z
             .object({
                 labels: z.array(CapabilityLabelSchema).optional(),
