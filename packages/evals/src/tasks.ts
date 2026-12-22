@@ -98,7 +98,7 @@ export const EVAL_TASKS: readonly EvalTask[] = [
             "- Top-level keys (strict, no extra keys): id, name, version, purpose, capabilities, components.",
             "- Each entry in capabilities[] has keys: id, tier, and optional confirm ('none'|'per_invocation'|'typed_confirm'), max_calls_per_minute (positive int). Do NOT include a 'channel' key.",
             "- Choose the MOST RESTRICTIVE disclosure tier sufficient for the task.",
-            "- components.view has keys: entry ('view.tsx'), runtime ('browser_iframe'), allowed_capabilities (string[]), optional allowed_streams (string[]).",
+            "- components.view has keys: entry ('view.tsx'), runtime ('browser_iframe'), allowed_capabilities (string[]), optional allowed_streams (string[]; use ['watcher'] to subscribe to components.watcher).",
             "- components.watcher has keys: entry ('watcher.ts'), runtime ('deno_worker'), allowed_capabilities (string[]), output_schema (strict JSON Schema object with additionalProperties: false).",
             "- Apply least privilege: only give watcher the capabilities it needs for monitoring/alerts (never mutating/destructive or file-reading capabilities unless required).",
             "- Set confirm: 'per_invocation' on mutating or destructive capabilities.",

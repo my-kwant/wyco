@@ -96,8 +96,12 @@ export function typecheckComponent(input: TypecheckInput): TypecheckResult {
             input.jsx ? "_harness.tsx" : "_harness.ts",
         );
 
+        const envContent = input.jsx
+            ? `${input.envDts}\n\ndeclare namespace JSX {\n    type Element = import("react").JSX.Element;\n}\n`
+            : input.envDts;
+
         fs.writeFileSync(entryPath, input.code, "utf8");
-        fs.writeFileSync(envPath, input.envDts, "utf8");
+        fs.writeFileSync(envPath, envContent, "utf8");
         fs.writeFileSync(harnessPath, input.harnessCode, "utf8");
 
         const compilerOptions: ts.CompilerOptions = {

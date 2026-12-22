@@ -511,16 +511,14 @@ __wycoOnStdinClose(() => {
 }
 
 /**
- * Bundles a React `view.tsx` into a self-contained browser IIFE/ESM script backed by the
- * Trusted Shell's `MessageChannel` bridge (`globalThis.__wycoPort`), ready for a
- * `default-src 'none'` sandboxed iframe.
+ * Typechecks a React `view.tsx` against its plan-generated `@wyco/*` `.d.ts`
+ * and verifies that `export default` is a valid React component.
  */
-export async function bundleViewComponent(
+export function typecheckView(
     manifest: ApplicationManifest,
     registry: ReadonlyMap<string, CapabilityDescriptor>,
     sourceCode: string,
-    externalReact = true,
-): Promise<BundleResult> {
+): CompileDiagnosticResult {
     if (!manifest.components.view) {
         return { ok: false, diagnostics: ["Manifest declares no view component"] };
     }
@@ -531,12 +529,89 @@ export async function bundleViewComponent(
         return { ok: false, diagnostics: importErrors };
     }
 
+    const env = generateComponentEnvironment(manifest, "view", registry);
+    const runDir = path.join(TMP_BASE, crypto.randomUUID());
+    fs.mkdirSync(runDir, { recursive: true });
+
+    try {
+        const viewPath = path.join(runDir, "view.tsx");
+        const envPath = path.join(runDir, "wyco-env.d.ts");
+        const harnessPath = path.join(runDir, "_harness.tsx");
+
+        fs.writeFileSync(viewPath, sourceCode, "utf8");
+        fs.writeFileSync(envPath, env.dts, "utf8");
+        fs.writeFileSync(
+            harnessPath,
+            [
+                `import React from "react";`,
+                `import View from "./view";`,
+                `const _el: React.ReactElement = React.createElement(View);`,
+                `void _el;`,
+            ].join("\n"),
+            "utf8",
+        );
+
+        const program = ts.createProgram([viewPath, envPath, harnessPath], {
+            target: ts.ScriptTarget.ES2023,
+            lib: ["lib.es2023.d.ts", "lib.dom.d.ts"],
+            module: ts.ModuleKind.ESNext,
+            moduleResolution: ts.ModuleResolutionKind.Bundler,
+            jsx: ts.JsxEmit.ReactJSX,
+            strict: true,
+            noEmit: true,
+            skipLibCheck: true,
+            esModuleInterop: true,
+            allowSyntheticDefaultImports: true,
+        });
+
+        const diagnostics = ts.getPreEmitDiagnostics(program).map((d) => {
+            const msg = ts.flattenDiagnosticMessageText(d.messageText, "\n");
+            if (d.file && d.start !== undefined) {
+                const { line, character } = d.file.getLineAndCharacterOfPosition(d.start);
+                return `${path.basename(d.file.fileName)}:${line + 1}:${character + 1} TS${d.code}: ${msg}`;
+            }
+            return `TS${d.code}: ${msg}`;
+        });
+
+        return { ok: diagnostics.length === 0, diagnostics };
+    } finally {
+        fs.rmSync(runDir, { recursive: true, force: true });
+    }
+}
+
+/**
+ * Typechecks and bundles a React `view.tsx` into a completely self-contained browser ESM
+ * script (including React + ReactDOM mount + MessageChannel shims) ready for a
+ * `default-src 'none'` sandboxed iframe with zero runtime network fetches.
+ */
+export async function bundleViewComponent(
+    manifest: ApplicationManifest,
+    registry: ReadonlyMap<string, CapabilityDescriptor>,
+    sourceCode: string,
+    externalReact = false,
+): Promise<BundleResult> {
+    const tc = typecheckView(manifest, registry, sourceCode);
+    if (!tc.ok) {
+        return { ok: false, diagnostics: tc.diagnostics };
+    }
+
     const virtualModules = buildVirtualModules(
         manifest,
         "view",
         registry,
         BROWSER_BRIDGE_SOURCE,
     );
+
+    const mountEntry = `
+import React from "react";
+import { createRoot } from "react-dom/client";
+import View from "./view.tsx";
+
+const rootEl = document.getElementById("root");
+if (rootEl) {
+    createRoot(rootEl).render(React.createElement(View));
+}
+`.trim();
 
     const plugin: esbuild.Plugin = {
         name: "wyco-view-virtual",
@@ -549,9 +624,18 @@ export async function bundleViewComponent(
                     errors: [{ text: `Disallowed or undeclared capability module "${args.path}"` }],
                 };
             });
+            build.onResolve({ filter: /^\.\/view\.tsx$/ }, () => ({
+                path: "view.tsx",
+                namespace: "wyco-view-src",
+            }));
             build.onLoad({ filter: /.*/, namespace: "wyco-virtual" }, (args) => ({
                 contents: virtualModules.get(args.path) ?? "",
                 loader: "js",
+                resolveDir: DAEMON_PKG_ROOT,
+            }));
+            build.onLoad({ filter: /.*/, namespace: "wyco-view-src" }, () => ({
+                contents: sourceCode,
+                loader: "tsx",
                 resolveDir: DAEMON_PKG_ROOT,
             }));
         },
@@ -560,16 +644,19 @@ export async function bundleViewComponent(
     try {
         const res = await esbuild.build({
             stdin: {
-                contents: sourceCode,
+                contents: externalReact ? sourceCode : mountEntry,
                 loader: "tsx",
                 resolveDir: DAEMON_PKG_ROOT,
-                sourcefile: "view.tsx",
+                sourcefile: externalReact ? "view.tsx" : "_wyco_view_mount.tsx",
             },
             bundle: true,
             format: "esm",
             platform: "browser",
             jsx: "automatic",
-            external: externalReact ? ["react", "react/jsx-runtime", "react-dom"] : [],
+            define: {
+                "process.env.NODE_ENV": '"production"',
+            },
+            external: externalReact ? ["react", "react/jsx-runtime", "react-dom", "react-dom/client"] : [],
             write: false,
             plugins: [plugin],
         });

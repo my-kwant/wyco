@@ -30,7 +30,7 @@ export const AnySignalSchema = createSignalSchema(z.unknown());
 /** Authoritative daemon/host-minted emission envelope carried over the wire. */
 export interface Signal<T = unknown> {
     readonly value: T;
-    readonly sources: readonly SignalSource[];
+    readonly sources: SignalSource[];
     readonly timestamp: number;
     readonly seq: number;
 }

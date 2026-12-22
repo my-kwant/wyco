@@ -55,12 +55,24 @@ WYCO_EVAL_BASE_URL=http://127.0.0.1:8080/v1 WYCO_EVAL_TASKS=plan-nas-dashboard,w
 
 JSON reports are written to `packages/evals/results/` (gitignored).
 
+## Running the Live NAS Demo
+
+```sh
+# Terminal 1: Start the daemon with the Mock NAS server over stdio MCP
+WYCO_CONFIG=examples/mock-nas/wyco.yaml pnpm --filter @wyco/daemon start
+
+# Terminal 2: Start the Trusted Shell UI (http://localhost:5173)
+pnpm --filter @wyco/web-ui dev
+```
+
+In the Trusted Shell, click **Seed NAS Demo App** → **Approve & Freeze Manifest** → **Start Deno Watcher** + **Mount Sandboxed View**.
+
 ## Milestone Status
 
 - **M0 (Workspace & Daemon Scaffold):** Done
 - **M1 (Core Contracts & Wire Frames — `@wyco/core`):** Done (12 tests)
 - **Evals (`@wyco/evals` baseline on `qwen4-35b-a3b-gsq-rco-iq3_xxs`):** Done (3 grader tests; 5 tasks wired)
-- **M2 (Daemon Core — Projector, Validator, JSDoc Codegen, 2-bit DIFC, Rate Limiter, Audit, `wyco.yaml`):** Done (10 tests)
-- **M3 (`@wyco/sdk` + Mock NAS Server + stdio MCP transport):** Next
-- **M4 (Deno `--deny-all` Worker Supervisor + `esbuild` bundler):** Pending
-- **M5 (Trusted Shell, Strict-CSP Iframe Host, `/view/json`, `apps/mcp-server`):** Pending
+- **M2 (Daemon Core — Projector, Validator, JSDoc Codegen, 2-bit DIFC, Rate Limiter, Audit, `wyco.yaml`):** Done
+- **M3 (`@wyco/sdk` + Mock NAS Server + stdio MCP transport):** Done (2 SDK tests + live stdio integration test)
+- **M4 (AppCompiler + `esbuild` + locked-down Deno Worker Supervisor):** Done (live Deno worker + fs-escape tests)
+- **M5 (React Trusted Shell, Strict-CSP `MessageChannel` Iframe Host, `/view/json`, `@wyco/mcp-server`):** Done (14 daemon tests + MCP front-end test + Vite production build)

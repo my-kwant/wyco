@@ -32,6 +32,16 @@ tasks:
     cmds:
       - pnpm --filter @wyco/evals eval
 
+  demo:
+    desc: Build and launch daemon + Mock NAS + Trusted Shell UI on http://127.0.0.1:3000
+    cmds:
+      - pnpm demo
+
+  demo:qwen:
+    desc: Have local Qwen model plan, author, and compile the NAS app into the running daemon
+    cmds:
+      - pnpm demo:qwen
+
   dev:
     desc: Run dev watchers in parallel
     cmds:

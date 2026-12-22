@@ -9,6 +9,8 @@ export interface ChatCompletionOptions {
     apiKey?: string;
     messages: ChatMessage[];
     temperature?: number;
+    topP?: number;
+    topK?: number;
     maxTokens?: number;
     timeoutMs?: number;
 }
@@ -82,6 +84,11 @@ export function extractCodeBlock(text: string, preferredLangs: readonly string[]
     }));
 
     if (blocks.length === 0) {
+        // Handle truncated response with an unclosed opening fence (```tsx\n...)
+        const unclosed = text.match(/```[a-zA-Z0-9_-]*\s*\n([\s\S]*)$/);
+        if (unclosed) {
+            return unclosed[1].trim();
+        }
         return text.trim();
     }
 
@@ -102,16 +109,20 @@ export async function chatCompletion(opts: ChatCompletionOptions): Promise<ChatC
     };
     if (opts.apiKey) headers.Authorization = `Bearer ${opts.apiKey}`;
 
+    const payload: Record<string, unknown> = {
+        model: opts.model,
+        messages: opts.messages,
+        temperature: opts.temperature ?? 1.0,
+        top_p: opts.topP ?? 0.95,
+        top_k: opts.topK ?? 20,
+        max_tokens: opts.maxTokens ?? 16384,
+    };
+
     const start = performance.now();
     const res = await fetch(url, {
         method: "POST",
         headers,
-        body: JSON.stringify({
-            model: opts.model,
-            messages: opts.messages,
-            temperature: opts.temperature ?? 0,
-            max_tokens: opts.maxTokens ?? 4096,
-        }),
+        body: JSON.stringify(payload),
         signal: AbortSignal.timeout(opts.timeoutMs ?? 120_000),
     });
     const latencyMs = Math.round(performance.now() - start);

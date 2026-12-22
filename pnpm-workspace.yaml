@@ -3,5 +3,5 @@ packages:
     - apps/*
     - examples/*
 
-onlyBuiltDependencies:
-    - esbuild
+allowBuilds:
+  esbuild: true

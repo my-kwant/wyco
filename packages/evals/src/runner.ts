@@ -34,6 +34,8 @@ export interface EvalSuiteReport {
     baseUrl: string;
     model: string;
     temperature: number;
+    topP: number;
+    topK: number;
     maxAttempts: number;
     summary: {
         totalTasks: number;
@@ -52,6 +54,8 @@ export interface RunSuiteOptions {
     model?: string;
     apiKey?: string;
     temperature?: number;
+    topP?: number;
+    topK?: number;
     maxTokens?: number;
     maxAttempts?: number;
     taskFilter?: readonly string[];
@@ -61,7 +65,9 @@ export interface RunSuiteOptions {
 export async function runEvalSuite(opts: RunSuiteOptions): Promise<EvalSuiteReport> {
     const model = await resolveModel(opts.baseUrl, opts.model, opts.apiKey);
     const maxAttempts = opts.maxAttempts ?? 2;
-    const temperature = opts.temperature ?? 0;
+    const temperature = opts.temperature ?? 1.0;
+    const topP = opts.topP ?? 0.95;
+    const topK = opts.topK ?? 20;
 
     const selectedTasks =
         opts.taskFilter && opts.taskFilter.length > 0
@@ -85,7 +91,9 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<EvalSuiteRepo
                 apiKey: opts.apiKey,
                 messages,
                 temperature,
-                maxTokens: opts.maxTokens ?? 4096,
+                topP,
+                topK,
+                maxTokens: opts.maxTokens ?? 16384,
             });
 
             const grade = await task.grade(completion.content);
@@ -154,6 +162,8 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<EvalSuiteRepo
         baseUrl: opts.baseUrl,
         model,
         temperature,
+        topP,
+        topK,
         maxAttempts,
         summary: {
             totalTasks,
@@ -184,6 +194,7 @@ export function formatReportTable(report: EvalSuiteReport): string {
         `=== wyco Authoring Eval Baseline ===`,
         `Model:      ${report.model}`,
         `Endpoint:   ${report.baseUrl}`,
+        `Sampling:   temp=${report.temperature} · top_p=${report.topP} · top_k=${report.topK}`,
         `Pass@1:     ${report.summary.passAt1Count}/${report.summary.totalTasks} (${Math.round(report.summary.passAt1Rate * 100)}%)`,
         `Pass@${report.maxAttempts} (fb): ${report.summary.passWithFeedbackCount}/${report.summary.totalTasks} (${Math.round(report.summary.passWithFeedbackRate * 100)}%)`,
         `Avg speed:  ${report.summary.avgLatencyMs} ms/call${report.summary.avgTokensPerSec !== null ? ` · ${report.summary.avgTokensPerSec} tok/s` : ""}`,
@@ -197,7 +208,9 @@ export function formatReportTable(report: EvalSuiteReport): string {
             : task.passWithFeedback
               ? `PASS@${last.attempt}`
               : "FAIL  ";
-        const timing = `${last.latencyMs}ms${last.tokensPerSec ? ` (${last.tokensPerSec} tok/s)` : ""}`;
+        const tokInfo = last.completionTokens !== null ? `, ${last.completionTokens} tok` : "";
+        const thinkInfo = last.reasoningChars > 0 ? `, think ${last.reasoningChars}ch` : "";
+        const timing = `${last.latencyMs}ms${last.tokensPerSec ? ` (${last.tokensPerSec} tok/s${tokInfo}${thinkInfo})` : ""}`;
         lines.push(`${status}  ${task.taskId.padEnd(24)} ${timing}`);
         for (const chk of last.checks) {
             const mark = chk.passed ? "  ✔" : "  ✖";

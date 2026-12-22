@@ -1,10 +1,17 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { CallerChannelSchema, ConfirmationModeSchema } from "@wyco/core";
 import { Hono } from "hono";
+import { cors } from "hono/cors";
+import { streamSSE } from "hono/streaming";
 import { z } from "zod";
 import { bundleViewComponent, compileAndBundleWatcher } from "./compiler.js";
 import { ErrCannotEndorseUntrusted } from "./difc.js";
 import { WycoGate } from "./gate.js";
+import { McpServerManager } from "./mcp-client.js";
+import { parseWycoYaml } from "./registry.js";
 import { WorkerSupervisor } from "./supervisor.js";
 
 export * from "./audit.js";
@@ -37,12 +44,39 @@ const AppInvokeBodySchema = z.object({
     confirmed: ConfirmationModeSchema.optional(),
 });
 
+const MIME_TYPES: Record<string, string> = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".json": "application/json; charset=utf-8",
+    ".png": "image/png",
+    ".ico": "image/x-icon",
+};
+
+function resolveWebUiDistDir(): string | null {
+    const candidates = [
+        process.env.WYCO_WEB_UI_DIST,
+        path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../web-ui/dist"),
+    ].filter((p): p is string => Boolean(p));
+
+    for (const dir of candidates) {
+        if (fs.existsSync(path.join(dir, "index.html"))) {
+            return dir;
+        }
+    }
+    return null;
+}
+
 export function createDaemonApp(
     gate = new WycoGate(),
     supervisor = new WorkerSupervisor(gate),
 ): Hono {
     const app = new Hono();
     const compiledBundles = new Map<string, { watcher?: string; view?: string }>();
+    const webUiDistDir = resolveWebUiDistDir();
+
+    app.use("*", cors());
 
     app.get("/health", (c) => c.json({ ok: true, service: "wyco-daemon" }));
 
@@ -64,6 +98,19 @@ export function createDaemonApp(
         return c.json(state);
     });
 
+    app.post("/exposure/:session_id/reset", (c) => {
+        const sessionId = c.req.param("session_id");
+        const state = gate.exposure.resetSession(sessionId);
+        gate.audit.record({
+            actor: "agent",
+            actor_id: sessionId,
+            purpose: "explicit_session_reset",
+            action: "reset_session",
+            outcome: "modified",
+        });
+        return c.json(state);
+    });
+
     app.post("/exposure/:session_id/declassify", async (c) => {
         const sessionId = c.req.param("session_id");
         const body = (await c.req.json()) as { source_id?: string };
@@ -79,6 +126,24 @@ export function createDaemonApp(
             }
             return c.json({ error: err instanceof Error ? err.message : String(err) }, 404);
         }
+    });
+
+    app.get("/apps", (c) => {
+        const items = gate.listApps().map((a) => {
+            const bundles = compiledBundles.get(a.id);
+            return {
+                id: a.id,
+                lifecycle: a.lifecycle,
+                manifest: a.plannedManifest,
+                frozen: a.frozenManifest !== null,
+                requires_reapproval: a.requiresReapproval,
+                escalation_reasons: a.escalationReasons,
+                has_watcher_bundle: Boolean(bundles?.watcher),
+                has_view_bundle: Boolean(bundles?.view),
+                watcher_running: supervisor.isRunning(a.id),
+            };
+        });
+        return c.json({ apps: items });
     });
 
     app.post("/apps/plan", async (c) => {
@@ -129,7 +194,12 @@ export function createDaemonApp(
         }
 
         if (typeof body.view === "string") {
-            const res = await bundleViewComponent(record.plannedManifest, descriptors, body.view);
+            const res = await bundleViewComponent(
+                record.plannedManifest,
+                descriptors,
+                body.view,
+                false,
+            );
             if (!res.ok || !res.code) {
                 diagnostics.view = res.diagnostics;
             } else {
@@ -146,6 +216,19 @@ export function createDaemonApp(
             ok: true,
             compiled: Object.keys(bundles),
         });
+    });
+
+    app.get("/apps/:id/view-bundle", (c) => {
+        const appId = c.req.param("id");
+        const record = gate.getApp(appId);
+        if (!record?.frozenManifest) {
+            return c.json({ error: `Application "${appId}" is not approved` }, 403);
+        }
+        const bundle = compiledBundles.get(appId)?.view;
+        if (!bundle) {
+            return c.json({ error: `No compiled view bundle for "${appId}"` }, 404);
+        }
+        return c.text(bundle, 200, { "Content-Type": "text/javascript; charset=utf-8" });
     });
 
     app.post("/apps/:id/start", (c) => {
@@ -181,6 +264,87 @@ export function createDaemonApp(
             recent_emissions: supervisor.getRecentEmissions(appId),
             notifications: supervisor.getNotifications(appId),
             gated_errors: supervisor.getGatedErrors(appId),
+        });
+    });
+
+    /** SSE stream of authoritative watcher Signal<O> emissions for Trusted Shell -> iframe. */
+    app.get("/apps/:id/streams/:stream_id/sse", (c) => {
+        const appId = c.req.param("id");
+        const streamId = c.req.param("stream_id");
+
+        return streamSSE(c, async (stream) => {
+            for (const past of supervisor.getRecentEmissions(appId, streamId)) {
+                await stream.writeSSE({
+                    event: "data",
+                    data: JSON.stringify(past),
+                });
+            }
+
+            const unsub = supervisor.subscribeStream(appId, streamId, (sig) => {
+                void stream.writeSSE({
+                    event: "data",
+                    data: JSON.stringify(sig),
+                });
+            });
+
+            await new Promise<void>((resolve) => {
+                stream.onAbort(() => {
+                    unsub();
+                    resolve();
+                });
+            });
+        });
+    });
+
+    /** SSE stream for app capability subscriptions (e.g. view subscribing to nas.metrics.watch). */
+    app.post("/invoke/app/stream", async (c) => {
+        const parsed = AppInvokeBodySchema.safeParse(await c.req.json());
+        if (!parsed.success) {
+            return c.json({ error: parsed.error.message }, 400);
+        }
+        const b = parsed.data;
+        const abort = new AbortController();
+        const res = await gate.streamAsApp({
+            appId: b.app_id,
+            component: b.component,
+            capabilityId: b.capability_id,
+            input: b.input,
+            confirmed: b.confirmed,
+            signal: abort.signal,
+        });
+
+        if (res.status !== "ok") {
+            const statusCode =
+                res.status === "awaiting_approval"
+                    ? 403
+                    : res.status === "rate_limited"
+                      ? 429
+                      : 400;
+            return c.json(res, statusCode);
+        }
+
+        return streamSSE(c, async (sse) => {
+            sse.onAbort(() => abort.abort());
+            try {
+                for await (const sig of res.stream) {
+                    if (abort.signal.aborted) break;
+                    await sse.writeSSE({
+                        event: "data",
+                        data: JSON.stringify(sig),
+                    });
+                }
+                if (!abort.signal.aborted) {
+                    await sse.writeSSE({ event: "complete", data: "{}" });
+                }
+            } catch (err) {
+                await sse.writeSSE({
+                    event: "error",
+                    data: JSON.stringify({
+                        code: "STREAM_ERROR",
+                        message: err instanceof Error ? err.message : String(err),
+                    }),
+                });
+            }
         });
     });
 
@@ -234,7 +398,48 @@ export function createDaemonApp(
         return c.json(result, statusCode);
     });
 
+    /** Trusted-path `/view/json` inspector endpoint (populated by `channel: "view_only"` calls). */
+    app.get("/view/json", (c) => c.json({ entries: gate.listViewJson() }));
+
+    /** Trusted Shell live event bus (notifications + /view/json updates). */
+    app.get("/events/sse", (c) =>
+        streamSSE(c, async (sse) => {
+            const unsubNotif = supervisor.onNotification((n) => {
+                void sse.writeSSE({ event: "notify", data: JSON.stringify(n) });
+            });
+            const unsubViewJson = gate.onViewJson((entry) => {
+                void sse.writeSSE({ event: "view_json", data: JSON.stringify(entry) });
+            });
+            await new Promise<void>((resolve) => {
+                sse.onAbort(() => {
+                    unsubNotif();
+                    unsubViewJson();
+                    resolve();
+                });
+            });
+        }),
+    );
+
     app.get("/audit", (c) => c.json({ records: gate.audit.list() }));
+
+    // Serve built Trusted Shell static UI when available (single-command daemon + UI)
+    if (webUiDistDir) {
+        app.get("/", (c) => {
+            const html = fs.readFileSync(path.join(webUiDistDir, "index.html"), "utf8");
+            return c.html(html);
+        });
+
+        app.get("/assets/*", (c) => {
+            const rel = c.req.path.replace(/^\/+/, "");
+            const fullPath = path.resolve(webUiDistDir, rel);
+            if (!fullPath.startsWith(webUiDistDir) || !fs.existsSync(fullPath)) {
+                return c.notFound();
+            }
+            const ext = path.extname(fullPath);
+            const contentType = MIME_TYPES[ext] ?? "application/octet-stream";
+            return c.body(fs.readFileSync(fullPath), 200, { "Content-Type": contentType });
+        });
+    }
 
     return app;
 }
@@ -243,10 +448,57 @@ const isEntrypoint =
     process.argv[1] !== undefined &&
     import.meta.url === new URL(`file://${process.argv[1]}`).href;
 
+function resolveConfigPath(rawPath: string): string | null {
+    if (path.isAbsolute(rawPath)) {
+        return fs.existsSync(rawPath) ? rawPath : null;
+    }
+    const candidates = [path.resolve(process.cwd(), rawPath)];
+    if (process.env.INIT_CWD) {
+        candidates.push(path.resolve(process.env.INIT_CWD, rawPath));
+    }
+    for (const candidate of candidates) {
+        if (fs.existsSync(candidate)) {
+            return candidate;
+        }
+    }
+    return null;
+}
+
 if (isEntrypoint) {
     const port = Number(process.env.WYCO_PORT ?? 3000);
-    const app = createDaemonApp();
+    const gate = new WycoGate();
+    const supervisor = new WorkerSupervisor(gate);
+    const mcpManager = new McpServerManager();
+
+    const rawConfigPath = process.env.WYCO_CONFIG;
+    if (rawConfigPath) {
+        const resolved = resolveConfigPath(rawConfigPath);
+        if (!resolved) {
+            console.error(
+                `wyco daemon error: WYCO_CONFIG="${rawConfigPath}" not found (cwd=${process.cwd()}, INIT_CWD=${process.env.INIT_CWD ?? "unset"})`,
+            );
+            process.exit(1);
+        }
+        const yamlText = fs.readFileSync(resolved, "utf8");
+        gate.registry.loadConfig(parseWycoYaml(yamlText));
+        const discovered = await mcpManager.connectAll(gate.registry, path.dirname(resolved));
+        console.log(`wyco daemon loaded ${discovered.length} capability(ies) from ${resolved}`);
+    }
+
+    const app = createDaemonApp(gate, supervisor);
+    const hasUi = resolveWebUiDistDir() !== null;
     serve({ fetch: app.fetch, port }, (info) => {
         console.log(`wyco daemon listening on http://127.0.0.1:${info.port}`);
+        if (hasUi) {
+            console.log(`wyco Trusted Shell UI ready at http://127.0.0.1:${info.port}/`);
+        }
     });
+
+    const shutdown = async () => {
+        await supervisor.shutdown();
+        await mcpManager.shutdown();
+        process.exit(0);
+    };
+    process.on("SIGINT", () => void shutdown());
+    process.on("SIGTERM", () => void shutdown());
 }

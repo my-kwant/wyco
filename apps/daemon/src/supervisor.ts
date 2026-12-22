@@ -131,7 +131,21 @@ export class WorkerSupervisor {
 
         const proc = spawn(
             this.denoBin,
-            ["run", "--deny-all", "--no-remote", "--no-npm", bundlePath],
+            [
+                "run",
+                "--no-prompt",
+                "--no-remote",
+                "--no-npm",
+                "--deny-read",
+                "--deny-write",
+                "--deny-net",
+                "--deny-env",
+                "--deny-sys",
+                "--deny-run",
+                "--deny-ffi",
+                "--deny-import",
+                bundlePath,
+            ],
             {
                 stdio: ["pipe", "pipe", "pipe"],
                 env: {},
@@ -351,14 +365,14 @@ export class WorkerSupervisor {
                                 type: "error",
                                 req_id: frame.req_id,
                                 code: "RATE_LIMITED",
-                                message: res.message ?? "Rate limit exceeded",
+                                message: res.message,
                             });
                         } else {
                             sendToWorker({
                                 type: "error",
                                 req_id: frame.req_id,
-                                code: res.code ?? "INVOKE_ERROR",
-                                message: res.message ?? "Invocation failed",
+                                code: res.code,
+                                message: res.message,
                             });
                         }
                         return;

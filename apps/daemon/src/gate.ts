@@ -30,6 +30,17 @@ export interface AppRecord {
     plannedManifest: ApplicationManifest;
     frozenManifest: ApplicationManifest | null;
     environments: Partial<Record<"view" | "watcher", GeneratedComponentEnvironment>>;
+    requiresReapproval: boolean;
+    escalationReasons: string[];
+}
+
+export interface ViewJsonEntry {
+    id: string;
+    session_id: string;
+    capability_id: string;
+    purpose: string;
+    signal: Signal<unknown>;
+    at: number;
 }
 
 export interface PlanResult {
@@ -154,6 +165,8 @@ export class WycoGate {
     readonly audit: AuditLog;
 
     private readonly apps = new Map<string, AppRecord>();
+    private readonly viewJsonEntries: ViewJsonEntry[] = [];
+    private readonly viewJsonListeners = new Set<(entry: ViewJsonEntry) => void>();
     private readonly notifyRateLimitPerMinute: number;
     private seqCounter = 0;
 
@@ -168,6 +181,21 @@ export class WycoGate {
 
     getApp(appId: string): AppRecord | undefined {
         return this.apps.get(appId);
+    }
+
+    listApps(): AppRecord[] {
+        return [...this.apps.values()];
+    }
+
+    listViewJson(): ViewJsonEntry[] {
+        return this.viewJsonEntries.map((e) => structuredClone(e));
+    }
+
+    onViewJson(listener: (entry: ViewJsonEntry) => void): () => void {
+        this.viewJsonListeners.add(listener);
+        return () => {
+            this.viewJsonListeners.delete(listener);
+        };
     }
 
     planApp(rawManifest: unknown): PlanResult {
@@ -229,6 +257,8 @@ export class WycoGate {
             plannedManifest: manifest,
             frozenManifest: existing?.frozenManifest ?? null,
             environments,
+            requiresReapproval,
+            escalationReasons,
         };
         this.apps.set(manifest.id, record);
 
@@ -249,6 +279,8 @@ export class WycoGate {
 
         record.frozenManifest = structuredClone(record.plannedManifest);
         record.lifecycle = "approved";
+        record.requiresReapproval = false;
+        record.escalationReasons = [];
 
         const decision = this.audit.record({
             actor: "app",
@@ -446,6 +478,20 @@ export class WycoGate {
             };
         }
 
+        // Enforce app-level DIFC & manifest confirmation rules before consuming rate-limit quota
+        const requiredConfirm = this.exposure.requiredConfirmationForApp(
+            manifest,
+            reg.descriptor,
+            grant,
+            this.registry.descriptorsMap(),
+        );
+        if (!this.satisfiesConfirmation(requiredConfirm, params.confirmed)) {
+            return {
+                status: "awaiting_approval",
+                required_confirmation: requiredConfirm,
+            };
+        }
+
         // Enforce rate limit
         if (grant.max_calls_per_minute !== undefined) {
             const rl = this.rateLimiter.checkAndConsume(
@@ -469,20 +515,6 @@ export class WycoGate {
                     message: `Rate limit exceeded for "${params.capabilityId}"`,
                 };
             }
-        }
-
-        // Enforce app-level DIFC & manifest confirmation rules
-        const requiredConfirm = this.exposure.requiredConfirmationForApp(
-            manifest,
-            reg.descriptor,
-            grant,
-            this.registry.descriptorsMap(),
-        );
-        if (!this.satisfiesConfirmation(requiredConfirm, params.confirmed)) {
-            return {
-                status: "awaiting_approval",
-                required_confirmation: requiredConfirm,
-            };
         }
 
         if (!reg.invoker) {
@@ -540,7 +572,9 @@ export class WycoGate {
         nowMs?: number;
     }): Promise<
         | { status: "ok"; stream: AsyncIterable<Signal<unknown>> }
-        | Exclude<GateInvokeResult, { status: "ok" }>
+        | { status: "awaiting_approval"; required_confirmation: ConfirmationMode }
+        | { status: "rate_limited"; retry_after_ms: number; code: string; message: string }
+        | { status: "error"; code: string; message: string }
     > {
         const app = this.apps.get(params.appId);
         if (!app?.frozenManifest) {
@@ -597,6 +631,19 @@ export class WycoGate {
             };
         }
 
+        const requiredConfirm = this.exposure.requiredConfirmationForApp(
+            manifest,
+            reg.descriptor,
+            grant,
+            this.registry.descriptorsMap(),
+        );
+        if (!this.satisfiesConfirmation(requiredConfirm, params.confirmed)) {
+            return {
+                status: "awaiting_approval",
+                required_confirmation: requiredConfirm,
+            };
+        }
+
         if (grant.max_calls_per_minute !== undefined) {
             const rl = this.rateLimiter.checkAndConsume(
                 `app:${params.appId}:${params.capabilityId}`,
@@ -611,19 +658,6 @@ export class WycoGate {
                     message: `Rate limit exceeded for "${params.capabilityId}"`,
                 };
             }
-        }
-
-        const requiredConfirm = this.exposure.requiredConfirmationForApp(
-            manifest,
-            reg.descriptor,
-            grant,
-            this.registry.descriptorsMap(),
-        );
-        if (!this.satisfiesConfirmation(requiredConfirm, params.confirmed)) {
-            return {
-                status: "awaiting_approval",
-                required_confirmation: requiredConfirm,
-            };
         }
 
         const tierSpec = reg.descriptor.tiers[grant.tier];
@@ -773,6 +807,20 @@ export class WycoGate {
                 disclosure_tier_id: tierId,
                 preview: previewStr,
             });
+        } else if (params.channel === "view_only") {
+            const entry: ViewJsonEntry = {
+                id: `vj_${Date.now()}_${this.seqCounter}`,
+                session_id: params.sessionId,
+                capability_id: reg.descriptor.id,
+                purpose: params.purpose,
+                signal,
+                at: Date.now(),
+            };
+            this.viewJsonEntries.push(entry);
+            if (this.viewJsonEntries.length > 100) this.viewJsonEntries.shift();
+            for (const cb of this.viewJsonListeners) {
+                cb(structuredClone(entry));
+            }
         }
 
         this.audit.record({

@@ -328,6 +328,17 @@ export function generateComponentEnvironment(
         ].join("\n"),
     );
 
+    // React 18 -> 19 compatibility shim so generated views using `: JSX.Element` typecheck cleanly
+    if (componentName === "view") {
+        blocks.push(
+            [
+                `declare namespace JSX {`,
+                `    type Element = import("react").JSX.Element;`,
+                `}`,
+            ].join("\n"),
+        );
+    }
+
     const dts = blocks.join("\n\n");
 
     if (componentName === "watcher" && manifest.components.watcher) {
