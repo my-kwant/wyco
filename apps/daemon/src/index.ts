@@ -23,6 +23,7 @@ import {
 import { bundleViewComponent, compileAndBundleWatcher } from "./compiler.js";
 import { WycoGate, type PropsAppliedEvent } from "./gate.js";
 import { McpServerManager, type SourceStatus } from "./mcp-client.js";
+import { RenderChecker } from "./render-check.js";
 import { SecretStore } from "./secrets.js";
 import { parseWycoYaml } from "./registry.js";
 import { DiskAppStore } from "./storage.js";
@@ -39,6 +40,7 @@ export * from "./mcp-client.js";
 export * from "./projector.js";
 export * from "./ratelimit.js";
 export * from "./registry.js";
+export * from "./render-check.js";
 export * from "./secrets.js";
 export * from "./storage.js";
 export * from "./supervisor.js";
@@ -84,6 +86,8 @@ export interface DaemonAppOptions {
     devOrigins?: readonly string[];
     /** Status of configured capability sources, shown only in the shell. */
     sources?: () => SourceStatus[];
+    /** Opens submitted views with made-up data, so agents learn whether they work. */
+    renderChecker?: RenderChecker;
 }
 
 const MIME_TYPES: Record<string, string> = {
@@ -144,7 +148,7 @@ export function createDaemonApp(
         const res =
             kind === "watcher"
                 ? await compileAndBundleWatcher(record.plannedManifest, descriptors, src)
-                : await bundleViewComponent(record.plannedManifest, descriptors, src, false);
+                : await bundleViewComponent(record.plannedManifest, descriptors, src);
         if (!res.ok || !res.code) return null;
 
         const bundles = compiledBundles.get(appId) ?? {};
@@ -313,11 +317,14 @@ export function createDaemonApp(
             watcher?: string;
             view?: string;
             props?: Record<string, unknown>;
+            /** Made-up source values for the render check, by capability id or stream name. */
+            sample_data?: Record<string, unknown>;
             session_id?: string;
         };
         const descriptors = gate.registry.descriptorsMap();
         const bundles = compiledBundles.get(appId) ?? {};
         const diagnostics: Record<string, string[]> = {};
+        let warnings: string[] = [];
 
         if (typeof body.watcher === "string") {
             const res = await compileAndBundleWatcher(
@@ -337,14 +344,24 @@ export function createDaemonApp(
                 record.plannedManifest,
                 descriptors,
                 body.view,
-                false,
             );
             if (!res.ok || !res.code) {
                 diagnostics.view = res.diagnostics;
             } else {
                 bundles.view = res.code;
+                warnings = res.warnings ?? [];
             }
         }
+
+        const renderInput = {
+            manifest: record.plannedManifest,
+            registry: descriptors,
+            // Not the saved props: those can come from the user
+            props: body.props,
+            sampleData: body.sample_data,
+        };
+        const sampleProblems = opts.renderChecker?.sampleProblems(renderInput) ?? [];
+        if (sampleProblems.length > 0) diagnostics.sample_data = sampleProblems;
 
         if (Object.keys(diagnostics).length > 0) {
             return c.json({ ok: false, diagnostics }, 400);
@@ -352,6 +369,17 @@ export function createDaemonApp(
 
         compiledBundles.set(appId, bundles);
         gate.recordAppSource(appId, { watcher: body.watcher, view: body.view });
+
+        // Only reported, not enforced: made-up data can look wrong where real data would not
+        const viewReport =
+            typeof body.view === "string" && bundles.view
+                ? {
+                      ...(warnings.length > 0 ? { warnings } : {}),
+                      ...(opts.renderChecker
+                          ? { render: await opts.renderChecker.check({ ...renderInput, bundle: bundles.view }) }
+                          : {}),
+                  }
+                : {};
 
         if (body.props && typeof body.props === "object" && !Array.isArray(body.props)) {
             const propsRes = gate.updateAppProps({
@@ -367,6 +395,7 @@ export function createDaemonApp(
                     {
                         ok: true,
                         compiled: Object.keys(bundles),
+                        ...viewReport,
                         props_status: propsRes.status,
                         request_id: propsRes.request_id,
                     },
@@ -378,6 +407,7 @@ export function createDaemonApp(
         return c.json({
             ok: true,
             compiled: Object.keys(bundles),
+            ...viewReport,
         });
     });
 
@@ -721,6 +751,7 @@ if (isEntrypoint) {
     const supervisor = new WorkerSupervisor(gate);
     const mcpManager = new McpServerManager();
     const secrets = new SecretStore(stateDir);
+    const renderChecker = new RenderChecker();
 
     const rawConfigPath =
         process.env.WYCO_CONFIG ??
@@ -758,6 +789,7 @@ if (isEntrypoint) {
         auth,
         devOrigins,
         sources: () => mcpManager.sources(),
+        renderChecker,
     });
     const hasUi = resolveWebUiDistDir() !== null;
     serve({ fetch: app.fetch, port, hostname: "127.0.0.1" }, (info) => {
@@ -771,6 +803,7 @@ if (isEntrypoint) {
 
     const shutdown = async () => {
         await supervisor.shutdown();
+        await renderChecker.close();
         await mcpManager.shutdown();
         process.exit(0);
     };

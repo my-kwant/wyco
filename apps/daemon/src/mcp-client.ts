@@ -164,8 +164,14 @@ export class StdioMcpConnection {
         })) as {
             structuredContent?: unknown;
             content?: Array<{ type: string; text?: string }>;
+            isError?: boolean;
         };
 
+        if (res.isError) {
+            // MCP reports a failed tool as a normal reply. As data, it would reach a view as a value
+            const text = res.content?.find((c) => c.type === "text")?.text;
+            throw new Error(this.redact(text ?? `"${name}" failed`));
+        }
         if ("structuredContent" in res && res.structuredContent !== undefined) {
             return res.structuredContent;
         }
@@ -325,6 +331,42 @@ export class StdioMcpConnection {
 }
 
 /**
+ * Replaces references such as `{ "$ref": "#/$defs/User" }` with the schema they point to. Many MCP
+ * servers write repeated shapes that way, and nothing after this point would follow them.
+ */
+export function inlineRefs(root: JsonSchema): JsonSchema {
+    const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
+    const find = (ref: string): unknown =>
+        ref
+            .split("/")
+            .slice(1)
+            .map((part) => decodeURIComponent(part).replaceAll("~1", "/").replaceAll("~0", "~"))
+            .reduce<unknown>(
+                (node, key) => (isObject(node) && Object.hasOwn(node, key) ? node[key] : undefined),
+                root,
+            );
+    // Every use becomes a copy, so nested references could otherwise grow without end
+    let budget = 20_000;
+    const copy = (node: unknown, open: readonly string[]): unknown => {
+        if (!isObject(node)) return node;
+        if (--budget < 0) return {};
+        if (Array.isArray(node)) return node.map((item) => copy(item, open));
+        const ref = typeof node.$ref === "string" ? node.$ref : undefined;
+        const own = Object.fromEntries(
+            Object.entries(node)
+                .filter(([key]) => ref === undefined || key !== "$ref")
+                .map(([key, value]) => [key, copy(value, open)]),
+        );
+        if (ref === undefined) return own;
+        // A shape that contains itself is left open at the point where it repeats
+        const target = ref.startsWith("#/") && !open.includes(ref) ? copy(find(ref), [...open, ref]) : {};
+        return { ...(isObject(target) ? target : {}), ...own };
+    };
+    const { $defs: _defs, definitions: _definitions, ...schema } = root;
+    return copy(schema, []) as JsonSchema;
+}
+
+/**
  * Converts a discovered MCP tool entry (from either `@wyco/sdk` or a brownfield MCP server)
  * into a raw CapabilityDescriptor before `wyco.yaml` overrides are applied.
  */
@@ -343,8 +385,8 @@ export function mcpToolToDescriptor(
             shape: wycoMeta.shape ?? "request",
             labels: wycoMeta.labels ?? [],
             effect: wycoMeta.effect ?? "none",
-            input_schema: tool.inputSchema ?? { type: "object", properties: {} },
-            output_schema: tool.outputSchema ?? {},
+            input_schema: inlineRefs(tool.inputSchema ?? { type: "object", properties: {} }),
+            output_schema: inlineRefs(tool.outputSchema ?? {}),
             tiers,
             tier_order: wycoMeta.tier_order ?? Object.keys(tiers),
             attested: wycoMeta.attested ?? true,
@@ -368,8 +410,8 @@ export function mcpToolToDescriptor(
         shape: "request",
         labels,
         effect,
-        input_schema: tool.inputSchema ?? { type: "object", properties: {} },
-        output_schema: tool.outputSchema ?? {},
+        input_schema: inlineRefs(tool.inputSchema ?? { type: "object", properties: {} }),
+        output_schema: inlineRefs(tool.outputSchema ?? {}),
         tiers: { full: { reduce: "full" } },
         tier_order: ["full"],
         attested: false,
@@ -394,8 +436,9 @@ export class McpServerManager {
     private readonly connections = new Map<string, StdioMcpConnection>();
     private readonly failures = new Map<string, string>();
     private readonly missing = new Map<string, string[]>();
+    private configured: string[] = [];
 
-    /** Every configured source, for the Trusted Shell. */
+    /** Every configured source, for the Trusted Shell, in the order of `wyco.yaml`. */
     sources(): SourceStatus[] {
         return [
             ...[...this.connections.keys()].map((id) => ({ id })),
@@ -403,7 +446,7 @@ export class McpServerManager {
         ].map((source) => {
             const missing = this.missing.get(source.id);
             return missing ? { ...source, missing_secrets: missing } : source;
-        });
+        }).sort((a, b) => this.configured.indexOf(a.id) - this.configured.indexOf(b.id));
     }
 
     /** Each source receives only the keys its own `secrets` list names. */
@@ -440,6 +483,7 @@ export class McpServerManager {
         cwd?: string,
         lookup: (name: string) => string | undefined = (name) => process.env[name],
     ): Promise<CapabilityDescriptor[]> {
+        this.configured = [...registry.getServerConfigs()].map(([id]) => id);
         // One broken source must not stop the others, or the daemon
         const found = await Promise.all(
             [...registry.getServerConfigs()].map(async ([serverId, cfg]) => {

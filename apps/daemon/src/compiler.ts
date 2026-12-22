@@ -7,9 +7,11 @@ import {
     type ApplicationManifest,
     type CapabilityDescriptor,
 } from "@wyco/core";
+import { VIEW_COLORS, VIEW_LIBRARIES, type ViewLibrary } from "@wyco/core/view";
 import * as esbuild from "esbuild";
 import ts from "typescript";
 import { generateComponentEnvironment, jsonSchemaToTsType } from "./codegen.js";
+import { tailwindFor } from "./tailwind.js";
 
 const DAEMON_PKG_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const TMP_BASE = path.join(DAEMON_PKG_ROOT, ".wyco-tmp");
@@ -23,17 +25,21 @@ export interface BundleResult {
     ok: boolean;
     code?: string;
     diagnostics: string[];
+    /** Things that compile but have no effect. */
+    warnings?: string[];
 }
 
 function allowedImportsForComponent(
     manifest: ApplicationManifest,
     componentName: "view" | "watcher",
     registry: ReadonlyMap<string, CapabilityDescriptor>,
+    libraries: readonly ViewLibrary[] = VIEW_LIBRARIES,
 ): Set<string> {
     const allowed = new Set<string>(["rxjs", "rxjs/operators", "@wyco/core"]);
     if (componentName === "view") {
         allowed.add("react");
         allowed.add("react/jsx-runtime");
+        if (libraries.includes("recharts")) allowed.add("recharts");
         if (
             (manifest.components.view?.allowed_streams?.length ?? 0) > 0 ||
             manifest.components.view?.props_schema !== undefined
@@ -527,12 +533,13 @@ export function typecheckView(
     manifest: ApplicationManifest,
     registry: ReadonlyMap<string, CapabilityDescriptor>,
     sourceCode: string,
+    libraries: readonly ViewLibrary[] = VIEW_LIBRARIES,
 ): CompileDiagnosticResult {
     if (!manifest.components.view) {
         return { ok: false, diagnostics: ["Manifest declares no view component"] };
     }
 
-    const allowed = allowedImportsForComponent(manifest, "view", registry);
+    const allowed = allowedImportsForComponent(manifest, "view", registry, libraries);
     const importErrors = checkImports("view.tsx", sourceCode, allowed);
     if (importErrors.length > 0) {
         return { ok: false, diagnostics: importErrors };
@@ -553,9 +560,11 @@ export function typecheckView(
                   `import React from "react";`,
                   `import View from "./view";`,
                   `type ExpectedProps = ${jsonSchemaToTsType(propsSchema, "")};`,
-                  `declare const _props: ExpectedProps;`,
-                  `const _el: React.ReactElement = React.createElement(View, _props);`,
-                  `void _el;`,
+                  // Not createElement: it rejects `props?: ViewProps` and `Partial<ViewProps>`,
+                  // which is how a view says that its props may arrive late
+                  `type Accepted = ((props: ExpectedProps) => React.ReactNode) | React.ComponentClass<ExpectedProps>;`,
+                  `const _view: Accepted = View;`,
+                  `void _view;`,
               ]
             : [
                   `import React from "react";`,
@@ -605,9 +614,9 @@ export async function bundleViewComponent(
     manifest: ApplicationManifest,
     registry: ReadonlyMap<string, CapabilityDescriptor>,
     sourceCode: string,
-    externalReact = false,
+    libraries: readonly ViewLibrary[] = VIEW_LIBRARIES,
 ): Promise<BundleResult> {
-    const tc = typecheckView(manifest, registry, sourceCode);
+    const tc = typecheckView(manifest, registry, sourceCode, libraries);
     if (!tc.ok) {
         return { ok: false, diagnostics: tc.diagnostics };
     }
@@ -619,7 +628,16 @@ export async function bundleViewComponent(
         BROWSER_BRIDGE_SOURCE,
     );
 
+    const tailwind = libraries.includes("tailwind") ? await tailwindFor(sourceCode) : null;
+    const warnings = (tailwind?.unknown ?? []).map(
+        (name) =>
+            `view.tsx: class "${name}" has no effect. Colours are ${VIEW_COLORS.join(", ")}.`,
+    );
+
     const mountEntry = `
+const style = document.createElement("style");
+style.textContent = ${JSON.stringify(tailwind?.css ?? "")};
+document.head.append(style);
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import View from "./view.tsx";
@@ -677,10 +695,10 @@ if (rootEl) {
     try {
         const res = await esbuild.build({
             stdin: {
-                contents: externalReact ? sourceCode : mountEntry,
+                contents: mountEntry,
                 loader: "tsx",
                 resolveDir: DAEMON_PKG_ROOT,
-                sourcefile: externalReact ? "view.tsx" : "_wyco_view_mount.tsx",
+                sourcefile: "_wyco_view_mount.tsx",
             },
             bundle: true,
             format: "esm",
@@ -689,7 +707,9 @@ if (rootEl) {
             define: {
                 "process.env.NODE_ENV": '"production"',
             },
-            external: externalReact ? ["react", "react/jsx-runtime", "react-dom", "react-dom/client"] : [],
+            // Names are kept, so an error the render check reports still makes sense
+            minifyWhitespace: true,
+            minifySyntax: true,
             write: false,
             plugins: [plugin],
         });
@@ -698,7 +718,7 @@ if (rootEl) {
         if (!output) {
             return { ok: false, diagnostics: ["esbuild produced no view bundle"] };
         }
-        return { ok: true, code: output, diagnostics: [] };
+        return { ok: true, code: output, diagnostics: [], warnings };
     } catch (err) {
         return {
             ok: false,

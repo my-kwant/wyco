@@ -6,7 +6,7 @@ import type {
     DaemonFrame,
 } from "@wyco/core";
 import { DAEMON_URL, invokeAppOnce, invokeAppStream } from "../api.js";
-import { VIEW_SRCDOC } from "../viewDocument.js";
+import { VIEW_SRCDOC } from "@wyco/core/view";
 
 export interface SandboxedViewHostProps {
     appId: string;

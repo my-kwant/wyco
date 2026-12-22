@@ -5,6 +5,7 @@ import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 import type { CapabilityDescriptor } from "@wyco/core";
+import { viewGuide } from "@wyco/core/view";
 
 interface JsonRpcRequest {
     jsonrpc: "2.0";
@@ -75,8 +76,9 @@ const CORE_MCP_TOOLS = [
         description: [
             "Submit watcher.ts and/or view.tsx source code (and optional initial view props) for a planned application.",
             "Write vanilla TypeScript, vanilla React (export default function View(props)), and vanilla RxJS (export default Observable for watcher.ts — do not call .subscribe()) against the exact .d.ts returned by wyco.plan_app.",
-            "Views already have base styles that follow the user's light or dark setting, so write plain HTML elements and few inline styles. Classes: row, grid, card, big (large number), muted, good, warn, bad; on buttons: quiet, danger. CSS variables: --bg, --surface, --ink, --muted, --line, --accent, --good, --warn, --bad. Do not set a page background or min-height. Views resize from about 280px wide, and wyco shows the app's name above them.",
+            viewGuide(),
             "Returns compiler diagnostics (0 bytes user data) or { ok: true, compiled, trusted_shell_url }.",
+            "For a view, `render` says what it shows when opened with made-up data: visible text, shapes drawn, and problems. Fix the problems and submit again. `not_checked` means it was not opened.",
         ].join(" "),
         inputSchema: {
             type: "object",
@@ -87,6 +89,11 @@ const CORE_MCP_TOOLS = [
                 props: {
                     type: "object",
                     description: "Optional initial props matching components.view.props_schema",
+                },
+                sample_data: {
+                    type: "object",
+                    description:
+                        "Optional made-up values for the render check, by capability id or stream name: one result, or a list of values for a stream. Without it, values are made up from the schemas.",
                 },
             },
             required: ["app_id"],
@@ -411,6 +418,7 @@ export class WycoMcpFrontend {
                     watcher: args.watcher,
                     view: args.view,
                     props: args.props,
+                    sample_data: args.sample_data,
                     session_id: this.sessionId,
                 });
                 const body = await json(res);
