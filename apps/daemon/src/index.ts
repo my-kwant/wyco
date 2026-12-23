@@ -23,6 +23,7 @@ import {
 import { bundleViewComponent, compileAndBundleWatcher } from "./compiler.js";
 import { WycoGate, type PropsAppliedEvent } from "./gate.js";
 import { McpServerManager, type SourceStatus } from "./mcp-client.js";
+import { RenderChecker, type RenderReport } from "./render-check.js";
 import { SecretStore } from "./secrets.js";
 import { parseWycoYaml } from "./registry.js";
 import { DiskAppStore } from "./storage.js";
@@ -39,6 +40,7 @@ export * from "./mcp-client.js";
 export * from "./projector.js";
 export * from "./ratelimit.js";
 export * from "./registry.js";
+export * from "./render-check.js";
 export * from "./secrets.js";
 export * from "./storage.js";
 export * from "./supervisor.js";
@@ -84,6 +86,36 @@ export interface DaemonAppOptions {
     devOrigins?: readonly string[];
     /** Status of configured capability sources, shown only in the shell. */
     sources?: () => SourceStatus[];
+    /** Opens submitted views with made-up data, so agents learn whether they work. */
+    renderChecker?: RenderChecker;
+}
+
+function approvalErrorStatus(err: ApprovalError) {
+    switch (err.code) {
+        case "NOT_FOUND":
+            return 404;
+        case "TOO_MANY_PENDING":
+            return 429;
+        default:
+            return 409;
+    }
+}
+
+/**
+ * HTTP status for the outcome of a call. A call that waits for approval is accepted (202) when
+ * the caller can collect it later, and refused (403) when it has to be made again.
+ */
+function callStatus<Waiting extends 202 | 403>(outcome: string, whenWaiting: Waiting) {
+    switch (outcome) {
+        case "ok":
+            return 200;
+        case "awaiting_approval":
+            return whenWaiting;
+        case "rate_limited":
+            return 429;
+        default:
+            return 400;
+    }
 }
 
 const MIME_TYPES: Record<string, string> = {
@@ -122,9 +154,13 @@ export function createDaemonApp(
     const appPropsListeners = new Set<(payload: { app_id: string; props: Record<string, unknown> }) => void>();
 
     gate.onPropsApplied(({ app_id, props, open }: PropsAppliedEvent) => {
-        for (const cb of appPropsListeners) cb({ app_id, props });
+        for (const cb of appPropsListeners) {
+            cb({ app_id, props });
+        }
         if (open && gate.getApp(app_id)?.frozenManifest) {
-            for (const cb of openAppListeners) cb({ app_id, props });
+            for (const cb of openAppListeners) {
+                cb({ app_id, props });
+            }
         }
     });
     const webUiDistDir = resolveWebUiDistDir();
@@ -134,18 +170,24 @@ export function createDaemonApp(
         kind: "watcher" | "view",
     ): Promise<string | null> => {
         const existing = compiledBundles.get(appId)?.[kind];
-        if (existing) return existing;
+        if (existing) {
+            return existing;
+        }
 
         const record = gate.getApp(appId);
         const src = record?.sources[kind];
-        if (!record || !src) return null;
+        if (!record || !src) {
+            return null;
+        }
 
         const descriptors = gate.registry.descriptorsMap();
         const res =
             kind === "watcher"
                 ? await compileAndBundleWatcher(record.plannedManifest, descriptors, src)
-                : await bundleViewComponent(record.plannedManifest, descriptors, src, false);
-        if (!res.ok || !res.code) return null;
+                : await bundleViewComponent(record.plannedManifest, descriptors, src);
+        if (!res.ok || !res.code) {
+            return null;
+        }
 
         const bundles = compiledBundles.get(appId) ?? {};
         bundles[kind] = res.code;
@@ -160,10 +202,14 @@ export function createDaemonApp(
             return c.json({ code: "UNTRUSTED_ORIGIN", error: "Unexpected Host or Origin" }, 403);
         }
         const { method, path: pathname } = c.req;
-        if (isPublicRoute(method, pathname)) return next();
+        if (isPublicRoute(method, pathname)) {
+            return next();
+        }
 
         const role = auth.identify(c.req.header("authorization"), getCookie(c, SHELL_COOKIE));
-        if (!role) return c.json({ code: "UNAUTHENTICATED", error: "Credentials required" }, 401);
+        if (!role) {
+            return c.json({ code: "UNAUTHENTICATED", error: "Credentials required" }, 401);
+        }
         if (role === "agent" && !isAgentRoute(method, pathname)) {
             return c.json({ code: "SHELL_ONLY", error: "Only the Trusted Shell may do this" }, 403);
         }
@@ -174,11 +220,11 @@ export function createDaemonApp(
 
     app.onError((err, c) => {
         if (err instanceof ApprovalError) {
-            const status =
-                err.code === "NOT_FOUND" ? 404 : err.code === "TOO_MANY_PENDING" ? 429 : 409;
-            return c.json({ code: err.code, error: err.message }, status);
+            return c.json({ code: err.code, error: err.message }, approvalErrorStatus(err));
         }
-        if (err instanceof SyntaxError) return c.json({ error: "Malformed JSON body" }, 400);
+        if (err instanceof SyntaxError) {
+            return c.json({ error: "Malformed JSON body" }, 400);
+        }
         // Unexpected errors may quote private values; keep the detail in the daemon's own log
         console.error("wyco daemon request error:", err);
         return c.json({ error: "Internal error" }, 500);
@@ -188,7 +234,9 @@ export function createDaemonApp(
     app.post("/shell/pair", async (c) => {
         const body = (await c.req.json()) as { code?: unknown } | null;
         const token = typeof body?.code === "string" ? auth.redeemPairCode(body.code) : null;
-        if (!token) return c.json({ error: "Pairing link is invalid or expired" }, 401);
+        if (!token) {
+            return c.json({ error: "Pairing link is invalid or expired" }, 401);
+        }
         setCookie(c, SHELL_COOKIE, token, {
             httpOnly: true,
             sameSite: "Strict",
@@ -217,7 +265,9 @@ export function createDaemonApp(
 
     app.post("/requests/:id/decide", async (c) => {
         const parsed = DecideBodySchema.safeParse(await c.req.json());
-        if (!parsed.success) return c.json({ error: parsed.error.message }, 400);
+        if (!parsed.success) {
+            return c.json({ error: parsed.error.message }, 400);
+        }
         const { stage, decision, typed } = parsed.data;
         return c.json(await gate.decideRequest(c.req.param("id"), stage, decision, typed));
     });
@@ -225,7 +275,9 @@ export function createDaemonApp(
     /** Agents poll here. A released payload is returned once. */
     app.post("/requests/:id/collect", (c) => {
         const res = gate.approvals.collect(c.req.param("id"));
-        if (!res) return c.json({ code: "NOT_FOUND", error: "Request not found or expired" }, 404);
+        if (!res) {
+            return c.json({ code: "NOT_FOUND", error: "Request not found or expired" }, 404);
+        }
         const pending = ["awaiting_confirmation", "running", "awaiting_release"].includes(res.status);
         return c.json({
             status: pending ? "pending" : res.status,
@@ -244,7 +296,9 @@ export function createDaemonApp(
 
     app.get("/apps", (c) => {
         // Agents scan this to find an app, then read one in full with GET /apps/:id
-        if (c.get("role") === "agent") return c.json({ apps: gate.listAppsForAgent() });
+        if (c.get("role") === "agent") {
+            return c.json({ apps: gate.listAppsForAgent() });
+        }
 
         const items = gate.listApps().map((a) => {
             const bundles = compiledBundles.get(a.id);
@@ -294,7 +348,9 @@ export function createDaemonApp(
 
     app.post("/apps/:id/approve", async (c) => {
         const appId = c.req.param("id");
-        if (!gate.getApp(appId)) return c.json({ error: `Application "${appId}" not found` }, 404);
+        if (!gate.getApp(appId)) {
+            return c.json({ error: `Application "${appId}" not found` }, 404);
+        }
         const body = (await c.req.json().catch(() => null)) as { digest?: unknown } | null;
         if (typeof body?.digest !== "string") {
             return c.json({ error: "digest of the displayed application is required" }, 400);
@@ -313,11 +369,14 @@ export function createDaemonApp(
             watcher?: string;
             view?: string;
             props?: Record<string, unknown>;
+            /** Made-up source values for the render check, by capability id or stream name. */
+            sample_data?: Record<string, unknown>;
             session_id?: string;
         };
         const descriptors = gate.registry.descriptorsMap();
         const bundles = compiledBundles.get(appId) ?? {};
         const diagnostics: Record<string, string[]> = {};
+        let warnings: string[] = [];
 
         if (typeof body.watcher === "string") {
             const res = await compileAndBundleWatcher(
@@ -337,13 +396,25 @@ export function createDaemonApp(
                 record.plannedManifest,
                 descriptors,
                 body.view,
-                false,
             );
             if (!res.ok || !res.code) {
                 diagnostics.view = res.diagnostics;
             } else {
                 bundles.view = res.code;
+                warnings = res.warnings ?? [];
             }
+        }
+
+        const renderInput = {
+            manifest: record.plannedManifest,
+            registry: descriptors,
+            // Not the saved props: those can come from the user
+            props: body.props,
+            sampleData: body.sample_data,
+        };
+        const sampleProblems = opts.renderChecker?.sampleProblems(renderInput) ?? [];
+        if (sampleProblems.length > 0) {
+            diagnostics.sample_data = sampleProblems;
         }
 
         if (Object.keys(diagnostics).length > 0) {
@@ -353,6 +424,20 @@ export function createDaemonApp(
         compiledBundles.set(appId, bundles);
         gate.recordAppSource(appId, { watcher: body.watcher, view: body.view });
 
+        // Only reported, not enforced: made-up data can look wrong where real data would not
+        const viewReport: { warnings?: string[]; render?: RenderReport } = {};
+        if (typeof body.view === "string" && bundles.view) {
+            if (warnings.length > 0) {
+                viewReport.warnings = warnings;
+            }
+            if (opts.renderChecker) {
+                viewReport.render = await opts.renderChecker.check({
+                    ...renderInput,
+                    bundle: bundles.view,
+                });
+            }
+        }
+
         if (body.props && typeof body.props === "object" && !Array.isArray(body.props)) {
             const propsRes = gate.updateAppProps({
                 appId,
@@ -360,13 +445,16 @@ export function createDaemonApp(
                 actor: c.get("role"),
                 actorId: body.session_id,
             });
-            if (propsRes.status === "error") return c.json(propsRes, 400);
+            if (propsRes.status === "error") {
+                return c.json(propsRes, 400);
+            }
             if (propsRes.status === "awaiting_approval") {
                 // The source was accepted; only the props are waiting for the user
                 return c.json(
                     {
                         ok: true,
                         compiled: Object.keys(bundles),
+                        ...viewReport,
                         props_status: propsRes.status,
                         request_id: propsRes.request_id,
                     },
@@ -378,6 +466,7 @@ export function createDaemonApp(
         return c.json({
             ok: true,
             compiled: Object.keys(bundles),
+            ...viewReport,
         });
     });
 
@@ -396,7 +485,7 @@ export function createDaemonApp(
             actor: c.get("role"),
             actorId: body.session_id,
         });
-        return c.json(res, res.status === "ok" ? 200 : res.status === "error" ? 400 : 202);
+        return c.json(res, callStatus(res.status, 202));
     });
 
     app.post("/apps/:id/open", async (c) => {
@@ -544,20 +633,16 @@ export function createDaemonApp(
         });
 
         if (res.status !== "ok") {
-            const statusCode =
-                res.status === "awaiting_approval"
-                    ? 403
-                    : res.status === "rate_limited"
-                      ? 429
-                      : 400;
-            return c.json(res, statusCode);
+            return c.json(res, callStatus(res.status, 403));
         }
 
         return streamSSE(c, async (sse) => {
             sse.onAbort(() => abort.abort());
             try {
                 for await (const sig of res.stream) {
-                    if (abort.signal.aborted) break;
+                    if (abort.signal.aborted) {
+                        break;
+                    }
                     await sse.writeSSE({
                         event: "data",
                         data: JSON.stringify(sig),
@@ -592,15 +677,7 @@ export function createDaemonApp(
             input: b.input,
             purpose: b.purpose,
         });
-        const statusCode =
-            result.status === "ok"
-                ? 200
-                : result.status === "awaiting_approval"
-                  ? 202
-                  : result.status === "rate_limited"
-                    ? 429
-                    : 400;
-        return c.json(result, statusCode);
+        return c.json(result, callStatus(result.status, 202));
     });
 
     app.post("/invoke/app", async (c) => {
@@ -616,15 +693,7 @@ export function createDaemonApp(
             input: b.input,
             confirmationId: b.confirmation_id,
         });
-        const statusCode =
-            result.status === "ok"
-                ? 200
-                : result.status === "awaiting_approval"
-                  ? 403
-                  : result.status === "rate_limited"
-                    ? 429
-                    : 400;
-        return c.json(result, statusCode);
+        return c.json(result, callStatus(result.status, 403));
     });
 
     /** Trusted-path `/view/json` inspector endpoint (populated by `channel: "view_only"` calls). */
@@ -721,6 +790,7 @@ if (isEntrypoint) {
     const supervisor = new WorkerSupervisor(gate);
     const mcpManager = new McpServerManager();
     const secrets = new SecretStore(stateDir);
+    const renderChecker = new RenderChecker();
 
     const rawConfigPath =
         process.env.WYCO_CONFIG ??
@@ -758,6 +828,7 @@ if (isEntrypoint) {
         auth,
         devOrigins,
         sources: () => mcpManager.sources(),
+        renderChecker,
     });
     const hasUi = resolveWebUiDistDir() !== null;
     serve({ fetch: app.fetch, port, hostname: "127.0.0.1" }, (info) => {
@@ -771,6 +842,7 @@ if (isEntrypoint) {
 
     const shutdown = async () => {
         await supervisor.shutdown();
+        await renderChecker.close();
         await mcpManager.shutdown();
         process.exit(0);
     };

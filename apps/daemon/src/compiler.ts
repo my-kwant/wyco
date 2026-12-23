@@ -7,9 +7,11 @@ import {
     type ApplicationManifest,
     type CapabilityDescriptor,
 } from "@wyco/core";
+import { VIEW_COLORS, VIEW_LIBRARIES, type ViewLibrary } from "@wyco/core/view";
 import * as esbuild from "esbuild";
 import ts from "typescript";
 import { generateComponentEnvironment, jsonSchemaToTsType } from "./codegen.js";
+import { tailwindFor } from "./tailwind.js";
 
 const DAEMON_PKG_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const TMP_BASE = path.join(DAEMON_PKG_ROOT, ".wyco-tmp");
@@ -23,21 +25,29 @@ export interface BundleResult {
     ok: boolean;
     code?: string;
     diagnostics: string[];
+    /** Things that compile but have no effect. */
+    warnings?: string[];
 }
 
 function allowedImportsForComponent(
     manifest: ApplicationManifest,
     componentName: "view" | "watcher",
     registry: ReadonlyMap<string, CapabilityDescriptor>,
+    libraries: readonly ViewLibrary[] = VIEW_LIBRARIES,
 ): Set<string> {
     const allowed = new Set<string>(["rxjs", "rxjs/operators", "@wyco/core"]);
+
     if (componentName === "view") {
         allowed.add("react");
         allowed.add("react/jsx-runtime");
-        if (
-            (manifest.components.view?.allowed_streams?.length ?? 0) > 0 ||
-            manifest.components.view?.props_schema !== undefined
-        ) {
+
+        if (libraries.includes("recharts")) {
+            allowed.add("recharts");
+        }
+
+        const view = manifest.components.view;
+        const hasStreams = (view?.allowed_streams?.length ?? 0) > 0;
+        if (hasStreams || view?.props_schema !== undefined) {
             allowed.add("@wyco/app");
         }
     }
@@ -382,7 +392,9 @@ function buildVirtualModules(
     const byServer = new Map<string, CapabilityDescriptor[]>();
     for (const capId of comp?.allowed_capabilities ?? []) {
         const cap = registry.get(capId);
-        if (!cap) continue;
+        if (!cap) {
+            continue;
+        }
         const list = byServer.get(cap.server_id) ?? [];
         list.push(cap);
         byServer.set(cap.server_id, list);
@@ -392,20 +404,21 @@ function buildVirtualModules(
         modules.set(`@wyco/${serverId}`, buildServerShimSource(caps, bridgeId));
     }
 
-    if (
-        componentName === "view" &&
-        ((manifest.components.view?.allowed_streams?.length ?? 0) > 0 ||
-            manifest.components.view?.props_schema !== undefined)
-    ) {
-        const streamLines = (manifest.components.view?.allowed_streams?.length ?? 0) > 0
-            ? [
-                  `import { __wycoSubscribeStream } from "${bridgeId}";`,
-                  ...manifest.components.view!.allowed_streams!.map(
-                      (s) => `export const ${s}$ = __wycoSubscribeStream(${JSON.stringify(s)});`,
-                  ),
-              ]
-            : [`export {};`];
-        modules.set("@wyco/app", streamLines.join("\n"));
+    if (componentName === "view") {
+        const streams = manifest.components.view?.allowed_streams ?? [];
+        const hasProps = manifest.components.view?.props_schema !== undefined;
+
+        if (streams.length > 0) {
+            const lines = [
+                `import { __wycoSubscribeStream } from "${bridgeId}";`,
+                ...streams.map(
+                    (s) => `export const ${s}$ = __wycoSubscribeStream(${JSON.stringify(s)});`,
+                ),
+            ];
+            modules.set("@wyco/app", lines.join("\n"));
+        } else if (hasProps) {
+            modules.set("@wyco/app", `export {};`);
+        }
     }
 
     return modules;
@@ -527,12 +540,13 @@ export function typecheckView(
     manifest: ApplicationManifest,
     registry: ReadonlyMap<string, CapabilityDescriptor>,
     sourceCode: string,
+    libraries: readonly ViewLibrary[] = VIEW_LIBRARIES,
 ): CompileDiagnosticResult {
     if (!manifest.components.view) {
         return { ok: false, diagnostics: ["Manifest declares no view component"] };
     }
 
-    const allowed = allowedImportsForComponent(manifest, "view", registry);
+    const allowed = allowedImportsForComponent(manifest, "view", registry, libraries);
     const importErrors = checkImports("view.tsx", sourceCode, allowed);
     if (importErrors.length > 0) {
         return { ok: false, diagnostics: importErrors };
@@ -548,21 +562,22 @@ export function typecheckView(
         const harnessPath = path.join(runDir, "_harness.tsx");
 
         const propsSchema = manifest.components.view.props_schema;
-        const harnessLines = propsSchema
-            ? [
-                  `import React from "react";`,
-                  `import View from "./view";`,
-                  `type ExpectedProps = ${jsonSchemaToTsType(propsSchema, "")};`,
-                  `declare const _props: ExpectedProps;`,
-                  `const _el: React.ReactElement = React.createElement(View, _props);`,
-                  `void _el;`,
-              ]
-            : [
-                  `import React from "react";`,
-                  `import View from "./view";`,
-                  `const _el: React.ReactElement = React.createElement(View);`,
-                  `void _el;`,
-              ];
+        const harnessLines = [`import React from "react";`, `import View from "./view";`];
+        if (propsSchema) {
+            // Not createElement: it rejects `props?: ViewProps` and `Partial<ViewProps>`,
+            // which is how a view says that its props may arrive late
+            harnessLines.push(
+                `type ExpectedProps = ${jsonSchemaToTsType(propsSchema, "")};`,
+                `type Accepted = ((props: ExpectedProps) => React.ReactNode) | React.ComponentClass<ExpectedProps>;`,
+                `const _view: Accepted = View;`,
+                `void _view;`,
+            );
+        } else {
+            harnessLines.push(
+                `const _el: React.ReactElement = React.createElement(View);`,
+                `void _el;`,
+            );
+        }
 
         fs.writeFileSync(viewPath, sourceCode, "utf8");
         fs.writeFileSync(envPath, env.dts, "utf8");
@@ -605,9 +620,9 @@ export async function bundleViewComponent(
     manifest: ApplicationManifest,
     registry: ReadonlyMap<string, CapabilityDescriptor>,
     sourceCode: string,
-    externalReact = false,
+    libraries: readonly ViewLibrary[] = VIEW_LIBRARIES,
 ): Promise<BundleResult> {
-    const tc = typecheckView(manifest, registry, sourceCode);
+    const tc = typecheckView(manifest, registry, sourceCode, libraries);
     if (!tc.ok) {
         return { ok: false, diagnostics: tc.diagnostics };
     }
@@ -619,7 +634,22 @@ export async function bundleViewComponent(
         BROWSER_BRIDGE_SOURCE,
     );
 
+    let css = "";
+    let warnings: string[] = [];
+    if (libraries.includes("tailwind")) {
+        const tailwind = await tailwindFor(sourceCode);
+        const colours = VIEW_COLORS.join(", ");
+
+        css = tailwind.css;
+        warnings = tailwind.unknown.map(
+            (name) => `view.tsx: class "${name}" has no effect. Colours are ${colours}.`,
+        );
+    }
+
     const mountEntry = `
+const style = document.createElement("style");
+style.textContent = ${JSON.stringify(css)};
+document.head.append(style);
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import View from "./view.tsx";
@@ -677,10 +707,10 @@ if (rootEl) {
     try {
         const res = await esbuild.build({
             stdin: {
-                contents: externalReact ? sourceCode : mountEntry,
+                contents: mountEntry,
                 loader: "tsx",
                 resolveDir: DAEMON_PKG_ROOT,
-                sourcefile: externalReact ? "view.tsx" : "_wyco_view_mount.tsx",
+                sourcefile: "_wyco_view_mount.tsx",
             },
             bundle: true,
             format: "esm",
@@ -689,7 +719,9 @@ if (rootEl) {
             define: {
                 "process.env.NODE_ENV": '"production"',
             },
-            external: externalReact ? ["react", "react/jsx-runtime", "react-dom", "react-dom/client"] : [],
+            // Names are kept, so an error the render check reports still makes sense
+            minifyWhitespace: true,
+            minifySyntax: true,
             write: false,
             plugins: [plugin],
         });
@@ -698,7 +730,7 @@ if (rootEl) {
         if (!output) {
             return { ok: false, diagnostics: ["esbuild produced no view bundle"] };
         }
-        return { ok: true, code: output, diagnostics: [] };
+        return { ok: true, code: output, diagnostics: [], warnings };
     } catch (err) {
         return {
             ok: false,

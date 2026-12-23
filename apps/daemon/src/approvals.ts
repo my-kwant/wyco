@@ -132,7 +132,11 @@ export class ApprovalBroker {
     list(): ApprovalRequest[] {
         this.sweep();
         return [...this.requests.values()]
-            .filter((r) => ["awaiting_confirmation", "awaiting_release", "running", "failed"].includes(r.status))
+            .filter((r) =>
+                ["awaiting_confirmation", "awaiting_release", "running", "failed"].includes(
+                    r.status,
+                ),
+            )
             .map((r) => ({
                 id: r.id,
                 kind: r.kind,
@@ -163,7 +167,12 @@ export class ApprovalBroker {
         stage: ApprovalStage,
         decision: ApprovalDecision,
         typed?: string,
-    ): Readonly<Pick<StoredRequest, "id" | "kind" | "status" | "target" | "tierId" | "channel" | "actorId" | "purpose">> & {
+    ): Readonly<
+        Pick<
+            StoredRequest,
+            "id" | "kind" | "status" | "target" | "tierId" | "channel" | "actorId" | "purpose"
+        >
+    > & {
         input: unknown;
     } {
         const req = this.mustGet(id);
@@ -217,7 +226,8 @@ export class ApprovalBroker {
         if (!req || req.kind === "app_call") return undefined;
         if (req.status !== "released") return { status: req.status };
 
-        const payload = req.payloadJson === undefined ? undefined : (JSON.parse(req.payloadJson) as unknown);
+        const payload =
+            req.payloadJson === undefined ? undefined : (JSON.parse(req.payloadJson) as unknown);
         this.finish(req, "collected");
         return { status: "released", payload };
     }
@@ -226,7 +236,12 @@ export class ApprovalBroker {
     consumeAppConfirmation(id: string | undefined, binding: string): boolean {
         this.sweep();
         const req = id ? this.requests.get(id) : undefined;
-        if (!req || req.kind !== "app_call" || req.status !== "running" || req.binding !== binding) {
+        if (
+            !req ||
+            req.kind !== "app_call" ||
+            req.status !== "running" ||
+            req.binding !== binding
+        ) {
             return false;
         }
         this.requests.delete(req.id);

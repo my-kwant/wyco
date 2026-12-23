@@ -5,6 +5,7 @@ import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 import type { CapabilityDescriptor } from "@wyco/core";
+import { viewGuide } from "@wyco/core/view";
 
 interface JsonRpcRequest {
     jsonrpc: "2.0";
@@ -75,8 +76,9 @@ const CORE_MCP_TOOLS = [
         description: [
             "Submit watcher.ts and/or view.tsx source code (and optional initial view props) for a planned application.",
             "Write vanilla TypeScript, vanilla React (export default function View(props)), and vanilla RxJS (export default Observable for watcher.ts — do not call .subscribe()) against the exact .d.ts returned by wyco.plan_app.",
-            "Views already have base styles that follow the user's light or dark setting, so write plain HTML elements and few inline styles. Classes: row, grid, card, big (large number), muted, good, warn, bad; on buttons: quiet, danger. CSS variables: --bg, --surface, --ink, --muted, --line, --accent, --good, --warn, --bad. Do not set a page background or min-height. Views resize from about 280px wide, and wyco shows the app's name above them.",
+            viewGuide(),
             "Returns compiler diagnostics (0 bytes user data) or { ok: true, compiled, trusted_shell_url }.",
+            "For a view, `render` says what it shows when opened with made-up data: visible text, shapes drawn, and problems. Fix the problems and submit again. `not_checked` means it was not opened.",
         ].join(" "),
         inputSchema: {
             type: "object",
@@ -87,6 +89,11 @@ const CORE_MCP_TOOLS = [
                 props: {
                     type: "object",
                     description: "Optional initial props matching components.view.props_schema",
+                },
+                sample_data: {
+                    type: "object",
+                    description:
+                        "Optional made-up values for the render check, by capability id or stream name: one result, or a list of values for a stream. Without it, values are made up from the schemas.",
                 },
             },
             required: ["app_id"],
@@ -183,7 +190,9 @@ export class WycoMcpFrontend {
 
     /** Read per call: the daemon creates the token file on its first start. */
     private agentToken(): string | null {
-        if (this.configuredToken) return this.configuredToken;
+        if (this.configuredToken) {
+            return this.configuredToken;
+        }
         const stateDir = process.env.WYCO_STATE_DIR ?? path.join(os.homedir(), ".wyco");
         try {
             return fs.readFileSync(path.join(stateDir, "agent-token"), "utf8").trim();
@@ -204,20 +213,26 @@ export class WycoMcpFrontend {
     }
 
     async ensureDaemonRunning(): Promise<void> {
-        if (!this.autoStartDaemon || this.daemonReadyChecked) return;
+        if (!this.autoStartDaemon || this.daemonReadyChecked) {
+            return;
+        }
         this.daemonReadyChecked = true;
 
         try {
             const res = await this.fetchFn(`${this.daemonUrl}/health`, {
                 signal: AbortSignal.timeout(1000),
             });
-            if (res.ok) return;
+            if (res.ok) {
+                return;
+            }
         } catch {
             // Daemon not running yet; attempt local background launch
         }
 
         const daemonEntry = resolveLocalDaemonEntry();
-        if (!daemonEntry) return;
+        if (!daemonEntry) {
+            return;
+        }
 
         const url = new URL(this.daemonUrl);
         const port = url.port || "3000";
@@ -237,7 +252,9 @@ export class WycoMcpFrontend {
                 const res = await this.fetchFn(`${this.daemonUrl}/health`, {
                     signal: AbortSignal.timeout(500),
                 });
-                if (res.ok) return;
+                if (res.ok) {
+                    return;
+                }
             } catch {
                 // still booting
             }
@@ -290,7 +307,9 @@ export class WycoMcpFrontend {
                 }
 
                 default:
-                    if (id === null) return null;
+                    if (id === null) {
+                        return null;
+                    }
                     return {
                         jsonrpc: "2.0",
                         id,
@@ -298,7 +317,9 @@ export class WycoMcpFrontend {
                     };
             }
         } catch (err) {
-            if (id === null) return null;
+            if (id === null) {
+                return null;
+            }
             return {
                 jsonrpc: "2.0",
                 id,
@@ -318,7 +339,9 @@ export class WycoMcpFrontend {
         await new Promise<void>((resolve) => {
             rl.on("line", (line) => {
                 const trimmed = line.trim();
-                if (!trimmed) return;
+                if (!trimmed) {
+                    return;
+                }
                 void (async () => {
                     let parsed: JsonRpcRequest;
                     try {
@@ -343,13 +366,17 @@ export class WycoMcpFrontend {
         this.directToolMap.clear();
         try {
             const res = await this.request("/catalogue");
-            if (!res.ok) return [];
+            if (!res.ok) {
+                return [];
+            }
             const data = (await res.json()) as { capabilities?: CapabilityDescriptor[] };
             const caps = data.capabilities ?? [];
             const direct: Array<Record<string, unknown>> = [];
 
             for (const cap of caps) {
-                if (!isDirectlyExposableCapability(cap)) continue;
+                if (!isDirectlyExposableCapability(cap)) {
+                    continue;
+                }
                 const toolName = directToolNameForCapability(cap.id);
                 this.directToolMap.set(toolName, cap.id);
                 direct.push({
@@ -376,9 +403,13 @@ export class WycoMcpFrontend {
             `/apps/${encodeURIComponent(String(args.app_id ?? ""))}${suffix}`;
 
         if (name.startsWith("cap.")) {
-            if (!this.directToolMap.has(name)) await this.buildDirectTools();
+            if (!this.directToolMap.has(name)) {
+                await this.buildDirectTools();
+            }
             const capabilityId = this.directToolMap.get(name);
-            if (!capabilityId) throw new Error(`Unknown wyco MCP tool "${name}"`);
+            if (!capabilityId) {
+                throw new Error(`Unknown wyco MCP tool "${name}"`);
+            }
             return json(
                 await this.request("/invoke/agent", {
                     session_id: this.sessionId,
@@ -411,10 +442,13 @@ export class WycoMcpFrontend {
                     watcher: args.watcher,
                     view: args.view,
                     props: args.props,
+                    sample_data: args.sample_data,
                     session_id: this.sessionId,
                 });
                 const body = await json(res);
-                if (!res.ok) return body;
+                if (!res.ok) {
+                    return body;
+                }
                 return {
                     ...body,
                     ...shellUrl,
@@ -473,7 +507,9 @@ export class WycoMcpFrontend {
                 const deadline = Date.now() + COLLECT_WAIT_MS;
                 while (true) {
                     const body = await json(await this.request(route, {}));
-                    if (body.status !== "pending" || Date.now() >= deadline) return body;
+                    if (body.status !== "pending" || Date.now() >= deadline) {
+                        return body;
+                    }
                     await new Promise((r) => setTimeout(r, 1000));
                 }
             }

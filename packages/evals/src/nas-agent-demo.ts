@@ -1,3 +1,4 @@
+import { viewGuide } from "@wyco/core/view";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -203,13 +204,14 @@ async function main() {
                 "You are authoring `view.tsx` for a wyco sandboxed React 19 iframe using standard React and RxJS 7.",
                 "Output ONLY valid TSX code inside a ```tsx code block.",
                 "Rules:",
-                "- Only import from 'react', 'rxjs', '@wyco/nas', '@wyco/app', and '@wyco/core'.",
+                "- Only import from 'react', 'rxjs', 'recharts', '@wyco/nas', '@wyco/app', and '@wyco/core'.",
                 "- Do NOT use explicit `: JSX.Element` return type annotations (React 19; let TypeScript infer the return type).",
                 "- `@wyco/app` exports `watcher$` as a live Observable constant — subscribe directly, NEVER call `watcher$()`.",
                 "- `fanSetTargetTemp` and `serviceRestart` return Promises — await them in button handlers.",
                 "- Respect all JSDoc @minimum/@maximum/@default constraints in the `.d.ts`.",
                 "- Clean up every RxJS subscription with `.unsubscribe()` in `useEffect`.",
-                "- Base styles already cover plain HTML elements in light and dark. Use few inline styles, no page background, and the classes row, grid, card, big, muted, good, warn, bad; quiet and danger on buttons. Keep it under ~120 lines.",
+                `- ${viewGuide()}`,
+                "- Keep it under ~120 lines.",
             ].join("\n"),
         },
         {

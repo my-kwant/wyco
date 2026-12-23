@@ -1,6 +1,6 @@
 # wyco
 
-> *"with your consent, obviously"* — a local-first consent boundary and persistent software layer for AI agents.
+> _"with your consent, obviously"_ — a local-first consent boundary and persistent software layer for AI agents.
 
 See [docs/design.md](docs/design.md) for the locked v1 architecture specification: the consent boundary, disclosure tiers, input constraints, two-layer `Signal<T>` / vanilla RxJS+React runtime, agent release policy, application DIFC, and NAS Demo roadmap.
 
@@ -30,6 +30,7 @@ All packages are ESM (`"type": "module"`), compiled with `tsc` to `dist/`, and c
 - **Node.js ≥ 22.6** (native TypeScript type-stripping and built-in `node --test`)
 - **pnpm 12.30.1** (pinned via `packageManager` in root `package.json`)
 - **Deno** (required for M4 `--deny-all` watcher workers)
+- **Chrome or Chromium** (optional — lets agents see whether a view they wrote works. Set `WYCO_BROWSER` if it is not on your `PATH`)
 - **[Task](https://taskfile.dev)** (optional — root `package.json` scripts mirror every task with plain `pnpm`)
 
 ## Commands
@@ -55,6 +56,12 @@ WYCO_EVAL_BASE_URL=http://127.0.0.1:8080/v1 WYCO_EVAL_TASKS=plan-nas-dashboard,w
 
 JSON reports are written to `packages/evals/results/` (gitignored).
 
+To compare views written with and without Recharts and Tailwind, using wyco's own compiler and render check:
+
+```sh
+WYCO_EVAL_RUNS=4 pnpm --filter @wyco/evals eval:views
+```
+
 ## Running the Demo
 
 ```sh
@@ -74,28 +81,28 @@ Then try the **Desk** example (live weather and this computer's load) or the **H
 Every source is an MCP server listed in `wyco.yaml`. `@wyco/sdk` adds labels, effects and disclosure tiers:
 
 ```ts
-import { capability, createServer } from "@wyco/sdk";
-import { z } from "zod";
+import { capability, createServer } from '@wyco/sdk'
+import { z } from 'zod'
 
-const mail = createServer("mail", { description: "My mail" });
+const mail = createServer('mail', { description: 'My mail' })
 
 mail.register(
-    capability("inbox", {
-        description: "Messages in the inbox, newest first",
-        labels: ["sensitive", "untrusted"], // private, and written by others
-        input: z.object({}),
-        output: z.array(z.object({ from: z.string(), subject: z.string(), body: z.string() })),
-        tiers: { count: { reduce: "count" }, headers: { fields: ["from", "subject"] }, full: "*" },
-        handler: async () => readInbox(),
-    }),
-);
+  capability('inbox', {
+    description: 'Messages in the inbox, newest first',
+    labels: ['sensitive', 'untrusted'], // private, and written by others
+    input: z.object({}),
+    output: z.array(z.object({ from: z.string(), subject: z.string(), body: z.string() })),
+    tiers: { count: { reduce: 'count' }, headers: { fields: ['from', 'subject'] }, full: '*' },
+    handler: async () => readInbox(),
+  })
+)
 
-await mail.serve();
+await mail.serve()
 ```
 
 Labels are yours to get right: `sensitive` for private output, `external` if the input leaves this computer, `untrusted` if others wrote the output, and `effect` for anything that changes something. An unlabelled capability is treated as harmless. For a narrower view that tiers can't express, register a second capability.
 
-Third-party MCP servers work too, and default to `untrusted` and `external`. See `examples/servers/` for weather, host and Brave Search.
+Third-party MCP servers work too, and default to `untrusted` and `external`. See `examples/servers/` for weather, host and Brave Search. `examples/servers/offloadr/board` is a view for [offloadr](examples/servers/offloadr/design.md), a separate MCP server that hands coding tasks to a local model.
 
 ### Keys
 
@@ -103,7 +110,7 @@ Never write a key in `wyco.yaml`. List its name under the source that needs it:
 
 ```yaml
 finnhub:
-  command: ["node", "dist/finnhub.js"]
+  command: ['node', 'dist/finnhub.js']
   secrets: [FINNHUB_API_KEY]
 ```
 
@@ -123,6 +130,16 @@ pnpm secret FINNHUB_API_KEY
 - When an agent starts wyco in the background, wyco only gets the variables that agent's app passes on, so an exported key may be missing.
 
 Either way, a source receives only the keys it lists, plus basics such as `PATH`. Put any other settings it needs under `env`.
+
+## Writing Views
+
+Agents get these rules from `wyco.submit_source`. The source of truth is [`packages/core/src/view.ts`](packages/core/src/view.ts).
+
+- Plain HTML elements are already styled, in light and dark.
+- **Recharts** draws charts: `import { LineChart } from "recharts"`. Only views that use it carry it.
+- **Tailwind** classes work in `className`, but its colours are only wyco's own: `bg-surface`, `text-muted`, `border-line`, `text-good`. A class with no effect is reported as a warning.
+
+When an agent submits a view, wyco opens it in a hidden browser with made-up data and tells the agent what it shows: visible text, how much is drawn, and any problems, such as errors, a blank view, a chart without data, ignored props or unreadable text. Sources are never called and your data is never read. The report is advice and does not block the view. Without a browser it says `not_checked`.
 
 ### Developing the Trusted Shell
 
@@ -148,7 +165,7 @@ To change the default for a tool, set `agent_access` in `wyco.yaml`:
 ```yaml
 overrides:
   list_issues:
-    agent_access: { allow_tiers: ["full"] } # no prompt or preview
+    agent_access: { allow_tiers: ['full'] } # no prompt or preview
   delete_repo:
     agent_access: deny
 ```
@@ -166,3 +183,4 @@ An agent with shell access running as your OS user may still be able to read wyc
 - **M5 (React Trusted Shell, Strict-CSP `MessageChannel` Iframe Host, `/view/json`, `@wyco/mcp-server`):** Done (14 daemon tests + MCP front-end test + Vite production build)
 - **M6.5 (Shell/Agent Roles, Pairing, Daemon-Issued Confirmations, Release Requests):** Done
 - **M6.6 (Shell Workspace, Inbox, Disclosure Views, Weather/Host/Brave Sources):** Done
+- **M6.7 (View Toolkit — Recharts, Tailwind, Render Check):** Done

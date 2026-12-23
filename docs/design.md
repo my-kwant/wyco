@@ -1,6 +1,6 @@
 # wyco — v1 Design Specification
 
-> **Status:** Locked v1 baseline with the agent release policy in §4 (M6.5) and a planned M7 extension in §7. Items marked **[OPEN]** are explicitly deferred beyond v1.
+> **Status:** Locked v1 baseline with the agent release policy in §4 (M6.5) and planned milestones M7–M10 in §7. Items marked **[OPEN]** are explicitly deferred beyond v1.
 > **Date:** 2026-12-21
 
 ---
@@ -142,7 +142,7 @@ wyco does **not** require a big-bang migration of existing MCP configs:
 
 1. **Additive Day-1 Wedge (`@wyco/sdk`):** Users add `wyco` as one MCP server for sensitive local capabilities (e.g., home NAS, personal files/metrics) where schema-only local dashboards & watchers deliver immediate value with 0 bytes sent to the LLM.
 2. **Read-Only Boundary Attestation + Atomic `wyco wrap` / `unwrap`:** Instead of weakly shadowing un-enriched direct tools or expecting users to remember to delete old MCP entries, wyco inspects standard client configs (`claude_desktop_config.json`, `.cursor/mcp.json`, `~/.claude.json`) read-only to report ungoverned servers in the Trusted Shell, and provides an atomic `wyco wrap <server>` (with backup + `wyco unwrap`) to move selected servers into `wyco.yaml` and remove direct duplicates.
-3. **Auto-Mapped MCP Metadata + Just-in-Time Enrichment:** Wrapped brownfield servers automatically map standard MCP `ToolAnnotations` (`readOnlyHint` → `effect: "none"`, `destructiveHint` → `effect: "destructive"`, `openWorldHint` → `labels: ["untrusted", "external"]`) and MCP `outputSchema` when present, defaulting unannotated tools fail-closed to `["untrusted", "external"]` + `mutating`. Users can refine tiers, labels, or `input_constraints` directly from Trusted Shell approval modals (persisted back to `wyco.yaml`).
+3. **Auto-Mapped MCP Metadata + Just-in-Time Enrichment:** Wrapped brownfield servers automatically map standard MCP `ToolAnnotations` (`readOnlyHint` → `effect: "none"`, `destructiveHint` → `effect: "destructive"`, `openWorldHint` → `labels: ["untrusted", "external"]`) and MCP `outputSchema` when present, defaulting unannotated tools fail-closed to `["untrusted", "external"]` + `mutating`. Users can refine tiers, labels, or `input_constraints` directly from Trusted Shell approval modals (persisted back to `wyco.yaml`). Local `$ref`s in their schemas are inlined on arrival, so types, disclosure and sample data see the real shape. A tool that replies with `isError` fails the call; its text never reaches a view as data.
 
 ```yaml
 servers:
@@ -241,7 +241,7 @@ export default merge(tempAlerts$, shareAlerts$).pipe(
   3. **Author & Verify:** Agent writes `watcher.ts` and `view.tsx`. Daemon typechecks (inputs + output harness) and bundles `view.tsx` and `watcher.ts` (`esbuild`). Compiler errors return to agent cleanly.
   4. **Consent (`planned → approved`):** Trusted Shell renders the manifest diff/summary for approval and freezes it.
   5. **Run (`approved → running`):** Daemon spawns `--deny-all` worker and serves bundled iframe.
-* **Modification Escalation (v1 baseline, superseded for M7 by §7):** Any edit adding a capability, widening a disclosure tier, expanding a component's `allowed_capabilities`, raising rate limits, changing `output_schema`, or touching `mutating`/`destructive` calls requires re-approval.
+* **Modification Escalation (v1 baseline, refined by M7 in §7):** Any edit adding a capability, widening a disclosure tier, expanding a component's `allowed_capabilities`, raising rate limits, changing `output_schema`, or touching `mutating`/`destructive` calls requires re-approval.
 * **Error-Log Gating:** Runtime errors and `console` output from `view.tsx` / `watcher.ts` surface only in the Trusted Shell—never auto-forwarded raw to the LLM (preventing sensitive data leakage via stack traces).
 
 ---
@@ -294,7 +294,7 @@ Release is final. Once an agent has a payload, wyco cannot recall it or govern w
 ### Application-Level DIFC & Sandbox Controls
 
 * **Application DIFC:** If an approved app's `wyco.json` combines any `sensitive` capability with any `external` capability, the daemon forces `confirm: "per_invocation"` on the `external` capability and highlights the combination in the approval modal. If the app also holds any `untrusted` capability, its `external` and `destructive` calls require `typed_confirm`.
-* **No Declassification:** Users cannot clear an application's `sensitive` or `untrusted` labels.
+* **No Declassification:** Users cannot clear an application's `sensitive` or `untrusted` labels. From M8, a user decides whether what they enter themselves is private. That choice never clears a label inherited from a source.
 * **Props Updates:** An agent may freely update `props` on a view whose app holds no privileged capability. Updating `props` on an app that holds a `sensitive`, `external`, `mutating` or `destructive` capability always requires `per_invocation` approval showing the new values, so an injected agent cannot silently steer privileged inputs.
 * **Purpose:** A human-readable reason shown at approval and recorded in the audit log. It is the agent's claim, not a security boundary.
 * **Iframe Isolation:** `sandbox="allow-scripts"` (no `allow-same-origin`, `allow-popups`, `allow-top-navigation`) + CSP `default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline'; img-src data: blob:; form-action 'none';` + dedicated `MessageChannel`.
@@ -409,7 +409,7 @@ M1 and M2 record what was built, including the agent-session exposure model that
 
 ### Consent Boundary & Agent Release Policy (M6.5)
 
-**Status — implemented.** M6.5 makes approval something only the user can give, and replaces agent-session exposure tracking with the policy in §4. M7 stores private values behind this boundary, so it must hold first.
+**Status — implemented.** M6.5 makes approval something only the user can give, and replaces agent-session exposure tracking with the policy in §4. M8 stores private values behind this boundary, so it must hold first.
 
 #### Must-do — separate the shell from everything else
 
@@ -456,32 +456,125 @@ M1 and M2 record what was built, including the agent-session exposure model that
 * **Sources.** Every source is an MCP server listed in `wyco.yaml`, with its own process. There is no second authoring format. A narrower view that a FieldMask cannot express, such as an unread count, is registered as its own capability with its own labels. A source that fails to start is reported in the shell and does not stop the daemon.
 * **Keys.** `wyco.yaml` lists the names of the keys a source needs under `secrets`, never their values. Values are kept in `<stateDir>/secrets.json`, readable only by the OS user and not encrypted, or taken from the daemon's environment. A source receives only the keys it lists and a short list of basic variables. The daemon replaces key values in source errors and logs. No route returns key values. Invariant 1 still applies: a process running as the same OS user can read the file.
 
-### Versioned Manifests, Traceability & Private Persistent State (M7)
+### What Comes Next (M7–M10)
 
-**Status — planned.** M7 extends the v1 lifecycle and M6 recall contract. An agent can build and later revise a useful application without seeing the information its user accumulates. The manifest defines the application's authority, including what it may retain. The user approves that contract, and is asked again when it changes. Private values belong to the installation and survive changes of revision, daemon restart, and change of authoring agent.
+The original M7 grew to cover several projects. It is now split so that each milestone can ship, and be used, on its own.
 
-#### Must-do — version and approve the whole application
+| Milestone | What the user gains | Needs |
+| --- | --- | --- |
+| **M6.7: View Toolkit** (done) | Better-looking views, and agents that can tell when a view is broken | Nothing new |
+| **M7: Application Revisions & Trace** | Safe updates, with a record of what changed and who allowed it | M6.5 |
+| **M8: Private State** | Apps that remember what the user enters, without agents seeing it | M7 |
+| **M8.5: Building Blocks** | One app made of several tiles that share information | M8 |
+| **M9: Saved Copies** | One approved template used for many sets of data | M8 |
+| **M10: Send to Agent** | A way to hand an app's data back to an agent, on purpose | M8 |
 
-Keep the existing discover → plan → author → verify → approve workflow. Extend `diffManifestEscalation()`, `DecisionRecord`, and the frozen manifest rather than creating a second permission system. **The manifest diff decides when to ask.** An update whose manifest adds or widens a dependency (a capability, tier, limit, stream, state document or component) requires Trusted Shell approval. A source-only update, or one that only reduces access, activates without asking. It is still a new revision, recorded in the trace and shown in the shell. The remaining risk is accepted: new code can use existing access differently. Existing per-invocation confirmations still apply after installation.
+M8.5, M9 and M10 do not depend on each other. Blocks that belong together are views of one application (M8.5). Connecting separate applications stays an open question (M8).
+
+Three decisions belong to an earlier milestone than the feature they serve, because changing them later would mean migrating stored records or private data:
+
+* M7 identifies every component by name, although an application has at most one view and one program until M8.5.
+* M8 stores every document under an installation **and a copy**, although only one copy exists until M9.
+* M8 records, from the first write, which sources an application's saved data may have come from. This cannot be reconstructed afterwards.
+
+### View Toolkit (M6.7)
+
+**Status — implemented.** Before M6.7, views could import only React and RxJS, and an agent learned whether its code compiled but not whether it worked.
+
+* **Charts.** Views may import `recharts`. It is bundled only when it is used, since the frame loads nothing from the network. Series colours are the shared variables `--series-1` to `--series-6`, checked for contrast and colour blindness in light and dark.
+* **Render check.** After a view compiles, the daemon opens it in a headless browser under the same document, sandbox and CSP as the shell. It returns the visible text, the number of lines and shapes drawn, what the view called, and problems: errors, a blank view, a chart without data, text that is hard to read in light or dark, sideways scrolling, an attempt to open another page, and props that are ignored when they arrive late.
+    * Every capability, stream and prop value is made up from its schema at the granted tier, or supplied by the agent as `sample_data`. The check never calls a source and never reads runtime data or saved props, so its report holds nothing private.
+    * The report is advice. It does not block a submission, because made-up data can look wrong where real data would not.
+    * wyco uses an installed Chrome or Chromium and never downloads one. Without one, the report says `not_checked`, never a pass.
+* **Tailwind.** The classes a view uses are compiled into its bundle. The theme contains only the shared CSS variables, such as `bg-surface` and `text-muted`, and no default palette, so every view follows light, dark and later user styling (§8). A class name that produces no style is reported as a warning.
+* **One source for the rules.** The base styles, the sandbox document and the guide agents receive are all in `@wyco/core/view`.
+
+#### M6.7 measurements
+
+Three views, each written four times with no library, with each one, and with both, by a local model (`qwen4-35b-a3b`, 3-bit). Every view went through the daemon's compiler and render check. "Tokens" is the median first attempt for the view that asks for one chart, where the difference is largest. Run it again with `pnpm --filter @wyco/evals eval:views`.
+
+| Libraries | Works first time | After one correction | Tokens, chart view | Bundle | Compile |
+| --- | --- | --- | --- | --- | --- |
+| None | 11 of 12 | 12 of 12 | 7,292 | 478 KB | 385 ms |
+| Recharts | 10 of 12 | 11 of 12 | 1,685 | 1,211 KB | 503 ms |
+| Tailwind | 11 of 12 | 12 of 12 | 8,969 | 481 KB | 388 ms |
+| Both | 11 of 12 | 11 of 12 | 1,236 | 1,212 KB | 494 ms |
+
+* **Success rates do not separate the setups.** Nearly every view works in all four, and 12 trials each cannot show a small difference.
+* **Recharts is worth keeping.** A view that is mostly a chart takes less than a third of the tokens, for about 730 KB more in the views that use it. A view that mixes charts with other content saves much less.
+* **Tailwind changes how views are written, not how well.** Inline styles fell from a median of 12 per view to almost none, but there was no consistent saving in tokens. It stays because it costs about 3 KB and no compile time, and keeps styling on the shared colours. Appearance was not measured.
+* **The guide matters.** In a first run the model was told that Tailwind was available and never used it. The last two rows are from a second run, after the guide said to use it instead of inline styles.
+* A larger model may behave differently.
+
+#### M6.7 verification gates
+
+| Scenario | Required result |
+| --- | --- |
+| Broken view | A view that compiles but throws, or stays blank, is reported to the agent with the reason. |
+| Late data | The check also delivers props after the first render, and shows whether the view picked them up. |
+| No real data | With a source returning distinctive values, a render check makes no call to it and none of its values appear in the report. |
+| Theme | A chart and a Tailwind view are readable in light and dark, and change when a shared variable changes. |
+
+### Application Revisions & Trace (M7)
+
+**Status — planned.** An agent can revise a working application without disturbing it, and the user can see what changed. M7 stores no private values.
+
+Keep the existing discover → plan → author → verify → approve workflow. Extend `diffManifestEscalation()`, `DecisionRecord`, and the frozen manifest rather than creating a second permission system.
+
+**The manifest diff decides when to ask.** An update whose manifest adds or widens a dependency (a capability, tier, limit, stream or component) requires Trusted Shell approval. A source-only update, or one that only reduces access, activates without asking. It is still a new revision, recorded in the trace and shown in the shell. The remaining risk is accepted: new code can use existing access differently. Existing per-invocation confirmations still apply after installation.
 
 | Identity | Meaning |
 | --- | --- |
 | Manifest `id` and `version` | Agent-facing name and release label. Neither grants access to an installation. |
-| Installation ID | Stable daemon-issued identity for one user's installed application, active revision and private storage. A fresh install with the same manifest ID starts empty. |
+| Installation ID | Stable daemon-issued identity for one user's installed application and its active revision. |
 | Revision ID | Immutable daemon-issued identity for a verified candidate, bound to its installation, parent revision, complete normalized manifest, sources and executable artifacts by digest. |
-| Document revision | Daemon-managed counter for concurrent writes to one state document, independent of application versions. |
 
 1. **Propose.** Target an installation and its current revision explicitly for updates. Keep draft manifests, generated environments, sources and bundles separate from the active revision. An approved program may continue running during review. Runtime grants, props checks and component dispatch use only the active revision.
-2. **Verify and compare.** Compile and validate the complete candidate. Show the parent and proposed versions, purpose, changed components and source diff, capability grants, tiers, constraints, confirmations, rates, streams, output and props schemas, state schemas and access changes. Highlight new readers of existing data, new writers and new egress paths. Distinguish daemon-computed changes from the agent's description. Show first-install authority in full.
-3. **Decide, when the diff requires it.** Bind the user's decision to the exact candidate and parent. Editing a candidate invalidates its pending approval. Reject stale approvals if another update has activated. Declining an update leaves active code, grants and values untouched. Ordinary props updates and document writes follow runtime policy without creating software revisions.
-4. **Activate.** Quiesce old writers, recheck the parent, artifact digests and current state compatibility, then atomically switch the active revision and record activation. Revoke old component sessions and subscriptions. On failure, preserve the previous revision and values and resume prior service where possible. Recovery after interruption must select one complete revision. Restoring an installation does not implicitly start a stopped program.
-5. **Trace.** Preserve immutable manifests, sources and artifact identities. Link approval or denial, activation outcome, component starts, capability decisions and committed state changes to installation, revision, component where applicable, timestamp and decision ID. Record document name and revision for writes. Keep values and raw diagnostics out of audit records. The shell must be able to answer which change granted access and which implementation last wrote a document.
+2. **Verify and compare.** Compile and validate the complete candidate. Show the parent and proposed versions, purpose, changed components and source diff, capability grants, tiers, constraints, confirmations, rates, streams, and output and props schemas. Highlight new egress paths. Distinguish daemon-computed changes from the agent's description. Show first-install authority in full.
+3. **Decide, when the diff requires it.** Bind the user's decision to the exact candidate and parent. Editing a candidate invalidates its pending approval. Reject stale approvals if another update has activated. Declining an update leaves active code and grants untouched. Ordinary props updates follow runtime policy without creating revisions.
+4. **Activate.** Stop old components, recheck the parent and artifact digests, then atomically switch the active revision and record activation. Revoke old component sessions and subscriptions. On failure, preserve the previous revision and resume prior service where possible. Recovery after interruption must select one complete revision. Restoring an installation does not implicitly start a stopped program.
+5. **Trace.** Preserve immutable manifests, sources and artifact identities. Link approval or denial, activation outcome, component starts and capability decisions to installation, revision, component where applicable, timestamp and decision ID. Keep values and raw diagnostics out of audit records. The shell must be able to answer which change granted access.
 
-Keep approval status separate from execution status. For legacy M6 records without proof that stored source matches an approval, retain the files and props and require review before running them with M7 authority.
+* **Bind callers at the daemon.** Build on the shell and agent roles from M6.5. Bind iframe and worker requests to host-issued installation, revision and component sessions. Caller-supplied IDs or confirmation flags alone carry no authority. Restrict browser origins and apply the same checks to subscriptions and capability calls.
+* **Existing apps.** Import each approved app as the first revision of a new installation, without asking again: its approval already covers the manifest and not the source. An app that was never approved stays a candidate.
+* **One list of components.** `components` becomes a map from a name to a component, and `runtime` says whether it is a view (`browser_iframe`) or a program (`deno_worker`). Revisions, sessions, sources and the trace use the name. Existing manifests are already valid: their entries are named `view` and `watcher`. Until M8.5, a manifest may hold at most one of each.
+* Keep approval status separate from execution status.
 
-#### Must-do — typed private state for views and programs
+#### M7 verification gates
 
-Add optional top-level `state` and per-component `allowed_state` to `ApplicationManifestSchema`. A program uses the existing `components.watcher` contract. Each named document has a JSON Schema. Access defaults to none. Reject undeclared references, unknown modes and names that cannot be mapped unambiguously to generated exports. The manifest contains schemas only. Agent-authored `props` remain recallable and separate from private values.
+| Scenario | Required result |
+| --- | --- |
+| Update that widens access | It cannot change running behavior before approval. |
+| Source-only update | It activates as a complete, recorded revision without asking. |
+| Failure and interruption | Decline, stale approval, failed compilation and interrupted activation each leave the previous revision working. |
+| Old and forged sessions | A component from a replaced revision, or one naming another installation, is refused. |
+| Existing apps | After the upgrade, approved apps open with the same props and no new approval. |
+
+#### M7 follow-ups and open questions
+
+* Shell history with side-by-side source comparison.
+* Restore a prior revision, asking only if its manifest needs more access than the active one.
+* **[OPEN]** Release-label ordering and retention periods for historical artifacts.
+* **[OPEN]** Scheduling and automatic restart policy for programs.
+
+### Private State (M8)
+
+**Status — planned.** An application can remember what its user enters. An agent can build and later revise it without seeing that information. The manifest defines what the application may retain. Private values belong to the installation and survive changes of revision, daemon restart, and change of authoring agent.
+
+#### Must-do — typed documents for views and programs
+
+Add optional top-level `state` and per-component `allowed_state` to `ApplicationManifestSchema`. Each named document has a JSON Schema. Access defaults to none. Reject undeclared references, unknown modes and names that cannot be mapped unambiguously to generated exports. The manifest declares documents but never holds their values.
+
+All of an application's data is held in documents. The only difference is who writes them:
+
+| `writer` | Written by | Agents can read it |
+| --- | --- | --- |
+| `app` (default) | The app's views and programs, for the user | No, except through a release the user approves (M10) |
+| `agent` | The agent. Views and programs can only read it | Yes |
+
+**An app can never write a document that agents can read.** The daemon rejects a manifest that grants it, and refuses the write at runtime. Otherwise a view could hand private data to an agent.
+
+A document is saved by default. With `"keep": "memory"` only its latest value is held, until the daemon stops, for values that change quickly.
 
 A view can edit a monthly budget while a background program observes it and records the latest check. This works without an MCP server.
 
@@ -515,14 +608,13 @@ A view can edit a monthly budget while a background program observes it and reco
     "watcher": {
       "entry": "watcher.ts",
       "runtime": "deno_worker",
-      "allowed_state": { "budget": "read", "lastChecked": "read_write" },
-      "output_schema": { "type": "number" }
+      "allowed_state": { "budget": "read", "lastChecked": "read_write" }
     }
   }
 }
 ```
 
-Generate a component-specific `@wyco/state` module using ordinary TypeScript and RxJS. For example, the program can derive its output with `budget.changes$.pipe(map(b => (b?.limit ?? 0) - (b?.spent ?? 0)))`. Only the view gets a writable budget. The following API illustrates the required semantics. Exact names remain open.
+Generate a component-specific `@wyco/state` module using ordinary TypeScript and RxJS. For example, a view can derive what is left with `budget.changes$.pipe(map(b => (b?.limit ?? 0) - (b?.spent ?? 0)))`. Only the view gets a writable budget. The following API illustrates the required semantics. Exact names remain open.
 
 ```ts
 interface ReadableState<T> {
@@ -535,39 +627,180 @@ interface WritableState<T> extends ReadableState<T> {
 }
 ```
 
+* **Props are an agent document.** `props_schema` stays as the short form: it declares one document with `writer: "agent"`, which the view receives as its React props. Agent updates follow the props rule in §4. The view follows changes like any other document, so data that arrives late needs no special handling.
+* **Programs write documents.** A program gives views its results through state, so new programs need no `output_schema` and new views no `allowed_streams`. Both keep working in existing apps, including the replay of recent output. A program that needs a history, such as a list of alerts, saves a list.
+* **Address.** Store each document under its installation, copy and name. Issue one default copy per installation and bind component sessions to it. Nothing in the generated API mentions copies. A fresh install with the same manifest ID starts empty.
 * **Read and observe.** A subscription emits the current committed value, then subsequent commits in order without a gap. An absent value is `undefined` in TypeScript, distinct from JSON `null`. Use an explicit absence marker on the wire. Unsubscribe on unmount, stop or revocation.
-* **Commit.** The daemon checks the active component grant, schema, size limits and expected revision on every write. Commit the value, incremented revision, provenance and trace metadata together before publishing. Reject stale writes with a conflict so the caller can reread. Never silently overwrite a concurrent edit. A write grant permits replacement of the whole document. Explain this scope at approval.
-* **Evolve.** Preserve compatible values across updates. Reject activation if retained values fail a proposed schema, including when a removed document is declared again. Removing a declaration revokes access and retains the data. Permanent deletion of retained storage requires a separate explicit user decision in the shell. M7 can ship without automatic migrations.
+* **Commit.** Each document has its own revision counter, managed by the daemon and independent of application revisions; a write never creates an application revision. The daemon checks the active component grant, schema, size limits and expected revision on every write. Commit the value, incremented revision, provenance and trace metadata together before publishing. Reject stale writes with a conflict so the caller can reread. Never silently overwrite a concurrent edit. A write grant permits replacement of the whole document. Explain this scope at approval.
+* **Evolve.** Preserve compatible values across updates. Reject activation if retained values fail a proposed schema, including when a removed document is declared again. Removing a declaration revokes access and retains the data. Permanent deletion of retained storage requires a separate explicit user decision in the shell. M8 can ship without automatic migrations.
+* **Extend M7.** Declaring a document, or widening a component's access to one, counts as widening the manifest and asks the user. Comparison shows state schemas and highlights new readers of existing data and new writers. Activation waits for old writers to finish and checks compatibility with current values. The trace records the document name and revision of each write, so the shell can answer which implementation last wrote a document. Declining an update or failing to activate it leaves values untouched. Restoring a prior revision checks compatibility with current values and never brings back old ones.
 
-#### Must-do — enforce the privacy boundary across revisions
+#### Must-do — enforce the privacy boundary
 
-* **Bind callers at the daemon.** Build on the shell and agent roles from M6.5. Bind iframe and worker requests to host-issued installation, revision and component sessions. Caller-supplied IDs or confirmation flags alone carry no authority. Restrict browser origins and apply the same checks to subscriptions, reads, writes and capability calls.
-* **Separate storage and recall.** Use a daemon-owned private store outside the recallable application record. Agents may retrieve declarations, generated types, implementation and agent-authored props. Exclude private values, value-derived previews, runtime emissions and raw validation errors from MCP, list/open responses, agent events and diagnostics. Keep state activity out of agent-visible app timestamps. The v1 ambient-access limitation still applies.
-* **Preserve information flow.** Treat state access as privileged even with zero capabilities. Treat an app with private state as privileged for props updates (§4). Treat every private document as sensitive. Persist conservative source labels from possible component inputs, including upstream streams and other documents, with writes. Preserve prior untrusted provenance across edits, restarts and upgrades. Include state sources in daemon-minted signals and application DIFC checks. If provenance is incomplete, assume sensitive and untrusted. Removing the original capability must never make retained information safe to send externally.
+These ship with the first stored value. None can be added later.
 
-#### M7 verification gates
+* **Separate storage and recall.** Use a daemon-owned private store outside the recallable application record. Agents may retrieve declarations, generated types, implementation and agent-written documents. Exclude private values, value-derived previews, runtime emissions and raw validation errors from MCP, list/open responses, agent events and diagnostics. Keep state activity out of agent-visible app timestamps. The v1 ambient-access limitation still applies.
+* **Check every access.** Apply M7's component sessions to state reads, writes and subscriptions.
+* **Preserve information flow.** Privacy applies to the application as a whole, like the rules in §4: any private data makes every external call ask. Treat state access as privileged even with zero capabilities, and an app with saved state as privileged for props updates (§4). Keep one record for the app's saved data of every source its components could read while it was written, with their labels. Keep that record across edits, restarts and upgrades, and include it in daemon-minted signals and application DIFC checks. If the record is incomplete, assume sensitive and untrusted. Removing the original capability must never make retained information safe to send externally.
+
+#### Must-do — let the user label what they enter
+
+Without this, an app that keeps a watchlist and calls Finnhub would ask before every quote, because the watchlist counts as private (§4). The user knows whether a list of tickers is private. wyco does not.
+
+For each app that writes state and makes external calls, the shell offers one choice about what the user enters: **Private**, the default, or **Not private**: this app may send it to online services without asking. The user can choose at approval and change it later in the app's settings.
+
+It is one choice for each app because one private document is enough to make every external call ask. A choice for each document would have no effect until all of them agreed.
+
+* **It covers what the user enters.** If the app can read a sensitive source, such as mail, or its saved data may have come from one, it keeps asking whatever the user chose, and the shell names the source. `untrusted` labels always stay.
+* **Only the user chooses.** The manifest may suggest an answer, which the shell shows as the agent's suggestion. The choice is stored outside the manifest. No agent-facing route sets it or reports it.
+* **It resets when the saved data changes.** An update that adds a document written by the app, or changes the schema of one, makes the app private again, and its approval offers the choice again.
+* **A new destination is shown.** When an update adds an external capability to an app marked not private, its approval says that what the user enters can be sent there without asking.
+* **It never gives agents access.** Handing a value to an agent goes through M10.
+* **It is not retroactive.** Choosing private again applies to later calls. What was already sent cannot be recalled.
+* **No setting for all apps.** It would cover apps that do not exist yet.
+* **Offer it where it matters.** When a call asks only because of what the user entered, the prompt says so and links to the setting. It never changes the setting itself.
+
+#### M8 verification gates
 
 | Scenario | Required result |
 | --- | --- |
 | Cross-agent journal | Create a zero-capability journal, enter a distinctive private value, restart, then have another agent add a calendar view. The shell displays the original entry. No agent-visible response, diagnostic or audit payload contains it. |
-| Revision isolation | An update that widens access cannot change running behavior before approval. A source-only update activates as a complete, recorded revision without asking. Decline, stale approval, failed compilation and interrupted activation leave a coherent installation. Trace a successful write back to the revision that made it. |
+| Watchlist | The Markets ticker list survives a reload and a source-only update, and no agent can read it. |
+| Not private | With the app private, a quote asks and the prompt says why. Marked not private, quotes run without asking, and an agent still cannot read the watchlist. |
+| Real private source | An app marked not private asks again as soon as it gains a sensitive source, and still asks after that source is removed. The shell names it. |
+| Reset | An update that adds a field to a saved document makes the app private until the user chooses again. An agent cannot make or see the choice. |
+| Agent documents | A view or program cannot write a document that agents can read, by declaration or by a forged request. |
+| Existing apps | An app that uses `props_schema`, `output_schema` and `allowed_streams` works unchanged. |
 | Access and concurrency | Exercise view-only, program-only and shared documents. Deny forged callers, old sessions, cross-installation reads and read-only writes at runtime. Two writers using the same revision produce one commit and one conflict. |
+| Trace | A successful write traces back to the revision that made it. |
 | Retention and DIFC | Remove a data source, restart and add an external sink. Retained sensitive and untrusted data still triggers typed confirmation. An incompatible schema cannot destroy the original values. |
 
-#### Nice-to-have — follow after the required gates
+#### M8 follow-ups and open questions
 
-* Shell history with side-by-side source comparison, private storage inspection, export and user-controlled backups.
+* Private storage inspection, export and user-controlled backups in the shell. Keep backups separate from the code history that agents can recall.
 * Isolated, capability-free migrations authored against old and new schemas. Preview the change locally, bind migration code to approval, validate results transactionally and report only sanitized failures to the agent.
-* Restore a prior implementation, asking if its manifest needs more access, after checking state compatibility. Keep historical code recall separate from private snapshots.
 * Extend the NAS demo with editable thresholds, persisted alert acknowledgements and notification deduplication across restarts.
+* **[OPEN]** Storage engine, physical layout, encryption at rest and key recovery, quota defaults, and retention periods for orphaned documents.
+* **[OPEN]** Exact generated state API, fine-grained collection updates and multi-document transactions.
+* **[OPEN]** Connecting separate applications. A privacy choice for each document would be useful here, and only here. M8 isolates installations, and M8.5 covers blocks that belong together. If two apps must stay separate, such as mail and news, the starting point is: the reading app asks for a kind of value and the user picks which app supplies it, only the owner writes, labels travel with the value, and a change to the supplying app is checked against its readers. Prefer documents to broadcasts, since a component that was closed misses a broadcast.
 
-#### Undecided — keep out of the initial contract
+### Building Blocks (M8.5)
 
-* Storage engine, physical layout, encryption at rest and key recovery, quota defaults, and retention periods for orphaned documents and historical artifacts.
-* Release-label ordering, exact generated state API, fine-grained collection updates and multi-document transactions.
-* Renaming `watcher` to `program`, multiple named programs, scheduling and automatic restart policy. M7 retains the existing component names and cardinality.
-* Composing applications from one another. This follows M7.
-* Whether applications should ever share state directly or expose selected outputs through governed capabilities. M7 isolates installations.
+**Status — planned.** An application can have several views and programs. Each view is its own tile, and they share information through the application's state. A finance dashboard can show watched tickers, incoming trades and charts as three blocks that follow the same list.
+
+The application is the group. All its blocks share one manifest, approval, revision history and privacy boundary, so nothing crosses between applications.
+
+```json
+{
+  "state": {
+    "watchlist": { "schema": { "type": "array", "items": { "type": "string" } } },
+    "selected": { "schema": { "type": "string" } }
+  },
+  "components": {
+    "tickers": {
+      "title": "Tickers",
+      "entry": "tickers.tsx",
+      "runtime": "browser_iframe",
+      "allowed_capabilities": ["finnhub.quote"],
+      "allowed_state": { "watchlist": "read_write", "selected": "read_write" }
+    },
+    "trades": {
+      "title": "Trades",
+      "entry": "trades.tsx",
+      "runtime": "browser_iframe",
+      "allowed_capabilities": ["finnhub.trades"],
+      "allowed_state": { "watchlist": "read" }
+    },
+    "charts": {
+      "title": "Charts",
+      "entry": "charts.tsx",
+      "runtime": "browser_iframe",
+      "allowed_capabilities": ["finnhub.trades"],
+      "allowed_state": { "watchlist": "read", "selected": "read" }
+    }
+  }
+}
+```
+
+* **Declare.** Lift the M7 limit of one view and one program. A view may have a `title`. It is the agent's text, so the shell always shows it with the application's name.
+* **Share through state only.** Blocks have no direct channel to each other. A block that opens late reads the current value and then follows changes, as M8 defines, so blocks can open and close in any order.
+* **Least access.** Each view has its own capabilities, state access and `props_schema`, and the daemon checks them for each view. Privacy rules still apply to the application as a whole: two blocks can pass data through state, so a block that reads private data affects every block that makes external calls.
+* **One tile each.** The user opens, closes, resizes and arranges views separately. The first time, all of them open. After that, the shell restores the ones that were open. An error in one block does not affect the others. Programs have no tile and are started and stopped by name. Agents cannot tell which blocks are open.
+* **Change one block.** An agent can submit source for one view and leave the others as they are. The result is one new revision of the application. Adding a view asks the user, as M7 requires for any new component, and shows only what changed.
+* **Check each block.** Compile and render-check the views that changed. Values read from state are made up from their schemas, like all other data in the check.
+
+#### M8.5 verification gates
+
+| Scenario | Required result |
+| --- | --- |
+| Finance dashboard | Add a ticker in one block. The trades and charts blocks follow without being reopened. With the app marked not private, no call asks. |
+| Late block | Change the selected ticker while the charts block is closed. When opened, it shows the current one. |
+| Broken block | A block that throws shows its error in its own tile. The others keep working. |
+| Least access | The trades block cannot call `finnhub.quote` or write the watchlist, although another block can. |
+| Combined privacy | One block reads a sensitive source and another calls an external one. Approval shows the combination, and the external call is confirmed as if one view did both. |
+| Change one block | A source-only update to one block leaves the code of the others, and all state, unchanged. |
+| Existing apps | An app with a single `view` opens as before, without a new approval. |
+
+#### M8.5 open questions
+
+* **[OPEN]** Two blocks that open the same stream, such as trades, each start their own subscription and share the app's rate limit. Sharing one subscription would be cheaper.
+* **[OPEN]** Reusing a block in another application. Until then, an agent copies its source.
+
+### Saved Copies (M9)
+
+**Status — planned.** A template is approved once and used many times: one comparison table for laptops and another for flights. Today new props replace the old ones.
+
+A **copy** is a named set of an application's documents, including the agent's. Code, manifest, revision and approval belong to the installation and are shared, so a fix reaches every copy. Each copy has its own values, privacy choice, record of sources and running programs.
+
+* **Isolation.** Bind each open view and running program to one copy. A component cannot list, read or switch copies. Two copies can be open side by side, each with its own tiles.
+* **From the shell.** The user can create, name, duplicate, open and delete copies. A new copy starts with empty state. A duplicate keeps the record of sources. Every new copy, including a duplicate, starts private. Deleting a copy permanently deletes its values and needs a separate confirmation.
+* **From an agent.** An agent can create a copy by supplying props and a name, and later update the copies it created. It cannot overwrite any other copy. The props rule in §4 applies unchanged.
+* **Names are private.** Agents see an opaque ID for each copy they created, and nothing about copies the user made, including how many exist. A name the user gives or changes is never sent to an agent.
+* **Updates fit every copy.** Before activation, check the new schemas against the props and state of every copy, not only the open one. The shell names the copies that do not fit. The agent learns only that the update could not be activated.
+* **Programs run for each copy.** The user starts and stops a program for one copy at a time. All copies share the app's rate limits. The shell shows the copy's name with its notifications.
+
+#### M9 verification gates
+
+| Scenario | Required result |
+| --- | --- |
+| Two data sets | Fill one template with laptops, then flights. Both remain, open side by side, after a single approval. |
+| Shared fix | A source-only update changes the code in both copies and the values in neither. |
+| Private names | Create and rename copies in the shell. No agent-visible response, error or audit payload reveals their names, number or existence. |
+| Incompatible copy | One copy that does not fit a new schema blocks activation, and every copy keeps its values. |
+| Isolation | A view or program bound to one copy cannot read or write another. |
+| Separate choices | Marking one copy not private leaves the others asking. Stopping the program of one copy leaves the others running. |
+
+#### M9 open questions
+
+* **[OPEN]** Every agent props update to an app with private state asks the user (§4), including filling a new, empty copy. A new copy of an app with no capabilities may be safe to exempt.
+
+### Send to Agent (M10)
+
+**Status — planned.** The user can hand an app's data back to an agent, such as a chosen row or an edited plan. This extends the release requests in §4 to state documents.
+
+1. **Ask.** When an agent opens an app, it may name the state documents it would like back. It receives a request ID and nothing else.
+2. **Choose.** The shell shows a "Send to agent" button in wyco's own frame around the view. A view cannot draw, press or imitate it.
+3. **Preview.** Pressing it shows the exact values, their labels and the agent's stated purpose. The daemon holds that payload, so later edits do not change it.
+4. **Collect.** After the user confirms, the agent collects the payload once with `wyco.collect`.
+
+* Always preview. `agent_access` settings do not apply to state.
+* Sending covers one copy and one moment. It never gives an agent continuing access.
+* Until the user sends something, the agent cannot tell whether they have opened the app or changed anything.
+* Labels travel with the payload. Text that came from an `untrusted` source is still marked `untrusted`.
+
+#### M10 verification gates
+
+| Scenario | Required result |
+| --- | --- |
+| Round trip | An agent fills in a table and the user picks a row and sends it. The agent receives exactly the previewed value, once. |
+| Nothing sent | Closing, declining or ignoring the request returns no value and no hint of what was entered. |
+| Edit after preview | Changing the value after the preview does not change what is sent. |
+| View cannot send | A view that imitates the button, or posts messages to the shell, releases nothing. |
+
+#### M10 open questions
+
+* **[OPEN]** Request lifetime. Release requests expire after 10 minutes and are lost on restart, which is too short for a form the user returns to later.
+* **[OPEN]** Sending when no agent asked, and which agent should receive it.
 
 ---
 
@@ -579,3 +812,4 @@ interface WritableState<T> extends ReadableState<T> {
 4. **[OPEN]** Networked capability registry vs. local-only federation (v1 is local-only).
 5. **[OPEN]** Parameterized/callable program components (`input_schema` → `export default (input) => Observable<Output>`).
 6. **[OPEN]** Porting `apps/daemon` to a standalone Go binary if idle memory footprint or zero-runtime distribution becomes a priority.
+7. **[OPEN]** User styling for views, in two parts. *Tokens*: the user sets values for the CSS variables views already use (colours, corner radius, font, density), and the shell applies them to every view, including existing ones, without regenerating code. The Tailwind theme in M6.7 uses the same variables. Accept validated values only, never raw CSS, and never expose the colour reserved for wyco's own questions. *Guidelines*: short text about layout and tone that `wyco.plan_app` returns to agents. It only affects newly written code, and agents can read it, so the shell must say so.

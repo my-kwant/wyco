@@ -6,6 +6,7 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { CapabilityRegistry, DaemonAuth, McpServerManager, SecretStore, createDaemonApp } from "../dist/index.js";
+import { mcpToolToDescriptor } from "../dist/mcp-client.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 
@@ -91,6 +92,63 @@ describe("source keys", () => {
             assert.deepEqual(manager.sources(), [{ id: "a" }, { id: "b", missing_secrets: ["B_KEY"] }]);
         } finally {
             delete process.env.WYCO_TEST_UNRELATED;
+            await manager.shutdown();
+        }
+    });
+
+    it("follows references in a source's schemas", () => {
+        const count = { type: "integer", minimum: 0 };
+        const tree = { type: "object", properties: { label: {}, child: { $ref: "#/$defs/Tree" } } };
+        const cap = mcpToolToDescriptor("s", {
+            name: "get",
+            inputSchema: { type: "object", properties: { a: count, b: { $ref: "#/properties/a", description: "B" } } },
+            outputSchema: {
+                type: "object",
+                properties: { "x/y": count, z: { $ref: "#/properties/x~1y" }, tree: { $ref: "#/$defs/Tree" }, lost: { $ref: "#/$defs/None" } },
+                $defs: { Tree: tree },
+            },
+        });
+        assert.deepEqual(cap.input_schema.properties, { a: count, b: { ...count, description: "B" } });
+        const same = { type: "object", properties: { label: {}, child: {} } };
+        assert.deepEqual(cap.output_schema, {
+            type: "object",
+            properties: { "x/y": count, z: count, tree: same, lost: {} },
+        });
+
+        const defs: Record<string, object> = { d0: count };
+        for (let i = 1; i < 40; i++) {
+            const $ref = `#/$defs/d${i - 1}`;
+            defs[`d${i}`] = { type: "object", properties: { a: { $ref }, b: { $ref } } };
+        }
+        const outputSchema = { $ref: "#/$defs/d39", $defs: defs };
+        const huge = mcpToolToDescriptor("s", { name: "huge", outputSchema }).output_schema;
+        assert.ok(JSON.stringify(huge).length < 3_000_000);
+    });
+
+    it("treats a tool that reports an error as a failure, not as a value", async () => {
+        const registry = new CapabilityRegistry();
+        const failing = `
+            require("readline").createInterface({ input: process.stdin }).on("line", (l) => {
+                const m = JSON.parse(l);
+                if (!m.id) {
+                    return;
+                }
+
+                let result = { tools: [{ name: "get" }] };
+                if (m.method === "tools/call") {
+                    const text = "No such project " + process.env.F_KEY;
+                    result = { isError: true, content: [{ type: "text", text }] };
+                }
+                console.log(JSON.stringify({ jsonrpc: "2.0", id: m.id, result }));
+            });`;
+        registry.loadConfig({ servers: { f: { command: ["node", "-e", failing], secrets: ["F_KEY"] } } });
+        const manager = new McpServerManager();
+        try {
+            await manager.connectAll(registry, undefined, () => "value-of-f");
+            await assert.rejects(registry.get("f.get")!.invoker!({}) as Promise<unknown>, {
+                message: "No such project [key]",
+            });
+        } finally {
             await manager.shutdown();
         }
     });

@@ -1,14 +1,56 @@
+/** Libraries a view may use besides React and RxJS. */
+export type ViewLibrary = "recharts" | "tailwind";
+export const VIEW_LIBRARIES: readonly ViewLibrary[] = ["recharts", "tailwind"];
+
+/** Names of the colours a view can use: each is a CSS variable and, with Tailwind, a class. */
+export const VIEW_COLORS = [
+    "bg", "surface", "ink", "muted", "line", "accent", "accent-ink", "good", "warn", "bad",
+    "series-1", "series-2", "series-3", "series-4", "series-5", "series-6",
+] as const;
+
+/** Classes defined by the base styles below. */
+export const VIEW_CLASSES = [
+    "row", "grid", "card", "big", "muted", "good", "warn", "bad", "quiet", "danger",
+] as const;
+
+/** How to write a view, for agents. Describes the base styles and libraries in this file. */
+export function viewGuide(libraries: readonly ViewLibrary[] = VIEW_LIBRARIES): string {
+    const rules = [
+        "Views already have base styles that follow the user's light or dark setting, so write plain HTML elements and few inline styles. Classes: row, grid, card, big (large number), muted, good, warn, bad; on buttons: quiet, danger.",
+        `Colours are CSS variables: ${VIEW_COLORS.map((c) => `--${c}`).join(", ")}. Use only these, so the view is readable in light and dark.`,
+        "Do not set a page background or min-height. Views resize from about 280px wide, and wyco shows the app's name above them.",
+        "Forms cannot be submitted in the sandbox: use onClick and onKeyDown.",
+        "Props can arrive or change after the view opens. Handle missing props, and do not copy props into useState.",
+    ];
+    if (libraries.includes("tailwind")) {
+        rules.push(
+            "For layout, spacing and type beyond those classes, use Tailwind in className instead of inline styles, such as className=\"flex justify-between gap-2 mb-3\". Its colours are only the names above, such as bg-surface, text-muted, border-line, text-good; there is no slate, gray, blue or white, and dark: is not needed.",
+        );
+    }
+    if (libraries.includes("recharts")) {
+        rules.push(
+            'Draw charts with "recharts" (LineChart, BarChart, AreaChart, PieChart). Wrap each in <ResponsiveContainer width="100%" height={220}> and colour series with var(--series-1) to var(--series-6). Axes, grid and tooltip are already styled.',
+        );
+    }
+    return rules.join(" ");
+}
+
 /**
  * Base styles for every sandboxed view. Views get a consistent look from plain HTML elements,
- * and follow the system's light or dark setting. Agents are told about these in the MCP
- * server's `wyco.submit_source` description; keep the two in step.
+ * and follow the system's light or dark setting. `viewGuide` above tells agents about them.
+ * They sit in a cascade layer below Tailwind's utilities, so a utility class always wins.
+ * The chart rules replace only Recharts' default greys, so a colour set by the view still wins.
  */
 const VIEW_CSS = `
+@layer theme,base,utilities;
+@layer base{
 :root{color-scheme:light dark;
 --bg:light-dark(#fff,#1e1e1f);--surface:light-dark(#f3f3f2,#29292b);--ink:light-dark(#161616,#efefee);
 --muted:light-dark(#5f5f62,#a5a5a8);--line:light-dark(#dcdcda,#3b3b3e);--accent:light-dark(#2447c5,#9db2ff);
---accent-ink:light-dark(#fff,#10163a);--good:light-dark(#1c7344,#7fd6a3);--warn:light-dark(#99580a,#f0b465);--bad:light-dark(#b3261e,#ff9d94)}
-*,*::before,*::after{box-sizing:border-box}
+--accent-ink:light-dark(#fff,#10163a);--good:light-dark(#1c7344,#7fd6a3);--warn:light-dark(#99580a,#f0b465);--bad:light-dark(#b3261e,#ff9d94);
+--series-1:light-dark(#2447c5,#338ced);--series-2:light-dark(#d9560f,#e76624);--series-3:light-dark(#009478,#00a888);
+--series-4:light-dark(#b07c00,#d28e05);--series-5:light-dark(#d9508c,#e24d8b);--series-6:light-dark(#00780f,#0aac23)}
+*,*::before,*::after{box-sizing:border-box;border-color:var(--line)}
 html{background:var(--bg)}
 body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
 #root{padding:18px;overflow-wrap:break-word}
@@ -23,14 +65,23 @@ input[type=checkbox],input[type=radio],input[type=range]{accent-color:var(--acce
 label{display:inline-flex;align-items:center;gap:8px}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 table{width:100%;border-collapse:collapse;margin:0 0 12px}th{text-align:start;font-weight:500;color:var(--muted)}th,td{padding:7px 12px 7px 0;border-bottom:1px solid var(--line);vertical-align:top}
-meter,progress{width:100%;height:8px;accent-color:var(--accent)}
+meter,progress{width:100%;height:8px}
+progress{appearance:none;border:0;border-radius:4px;overflow:hidden;background:var(--line)}
+progress::-webkit-progress-bar{background:var(--line)}progress::-webkit-progress-value{background:var(--accent)}progress::-moz-progress-bar{background:var(--accent)}
 pre{background:var(--surface);border-radius:8px;padding:12px;overflow-x:auto;font-size:13px}
 ul,ol{padding-inline-start:20px;margin:0 0 12px}
 .row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}.grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(170px,1fr))}
 .card{background:var(--surface);border-radius:10px;padding:14px}
 .big{font-size:32px;line-height:1.1;font-weight:600;letter-spacing:-.02em}
 .muted{color:var(--muted)}.good{color:var(--good)}.warn{color:var(--warn)}.bad{color:var(--bad)}
+.recharts-text{font-size:12px}
+.recharts-wrapper [fill="#666"],.recharts-wrapper [fill="#808080"]{fill:var(--muted)!important}
+.recharts-wrapper [stroke="#666"],.recharts-wrapper [stroke="#ccc"]{stroke:var(--line)!important}
+.recharts-rectangle.recharts-tooltip-cursor{fill:var(--surface)!important}
+.recharts-default-tooltip{background:var(--bg)!important;border-color:var(--line)!important;border-radius:8px}
+.recharts-default-legend{color:var(--muted)}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+}
 `;
 
 /**
