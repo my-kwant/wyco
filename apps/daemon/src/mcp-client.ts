@@ -98,7 +98,9 @@ export class StdioMcpConnection {
         const rl = readline.createInterface({ input: this.proc.stdout, crlfDelay: Infinity });
         rl.on("line", (line) => {
             const trimmed = line.trim();
-            if (!trimmed) return;
+            if (!trimmed) {
+                return;
+            }
             this.handleMessage(trimmed);
         });
 
@@ -250,7 +252,9 @@ export class StdioMcpConnection {
     }
 
     async close(): Promise<void> {
-        if (this.closed) return;
+        if (this.closed) {
+            return;
+        }
         this.closed = true;
         this.proc.stdin.end();
         this.proc.kill("SIGTERM");
@@ -279,7 +283,9 @@ export class StdioMcpConnection {
     }
 
     private notify(method: string, params: Record<string, unknown>): void {
-        if (this.closed) return;
+        if (this.closed) {
+            return;
+        }
         const msg = JSON.stringify({ jsonrpc: "2.0", method, params });
         this.proc.stdin.write(`${msg}\n`);
     }
@@ -294,7 +300,9 @@ export class StdioMcpConnection {
 
         if (typeof msg.id === "number") {
             const pending = this.pending.get(msg.id);
-            if (!pending) return;
+            if (!pending) {
+                return;
+            }
             this.pending.delete(msg.id);
             if (msg.error && typeof msg.error === "object") {
                 const errObj = msg.error as { message?: string };
@@ -309,7 +317,9 @@ export class StdioMcpConnection {
             const params = (msg.params ?? {}) as Record<string, unknown>;
             const streamId = typeof params.stream_id === "string" ? params.stream_id : "";
             const queue = this.streams.get(streamId);
-            if (!queue) return;
+            if (!queue) {
+                return;
+            }
 
             if (msg.method === "wyco/stream.emit") {
                 queue.items.push(params.value);
@@ -330,38 +340,74 @@ export class StdioMcpConnection {
     }
 }
 
+function isObject(value: unknown): value is Record<string, unknown> {
+    return typeof value === "object" && value !== null;
+}
+
+/** Finds what a reference within a schema points to, such as `#/$defs/User`. */
+function resolvePointer(root: JsonSchema, ref: string): unknown {
+    const keys = ref
+        .split("/")
+        .slice(1)
+        .map((part) => decodeURIComponent(part).replaceAll("~1", "/").replaceAll("~0", "~"));
+
+    let node: unknown = root;
+    for (const key of keys) {
+        if (!isObject(node) || !Object.hasOwn(node, key)) {
+            return undefined;
+        }
+        node = node[key];
+    }
+    return node;
+}
+
 /**
  * Replaces references such as `{ "$ref": "#/$defs/User" }` with the schema they point to. Many MCP
  * servers write repeated shapes that way, and nothing after this point would follow them.
  */
 export function inlineRefs(root: JsonSchema): JsonSchema {
-    const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
-    const find = (ref: string): unknown =>
-        ref
-            .split("/")
-            .slice(1)
-            .map((part) => decodeURIComponent(part).replaceAll("~1", "/").replaceAll("~0", "~"))
-            .reduce<unknown>(
-                (node, key) => (isObject(node) && Object.hasOwn(node, key) ? node[key] : undefined),
-                root,
-            );
     // Every use becomes a copy, so nested references could otherwise grow without end
     let budget = 20_000;
+
+    /** `open` lists the references being followed, to notice a shape that contains itself. */
     const copy = (node: unknown, open: readonly string[]): unknown => {
-        if (!isObject(node)) return node;
-        if (--budget < 0) return {};
-        if (Array.isArray(node)) return node.map((item) => copy(item, open));
-        const ref = typeof node.$ref === "string" ? node.$ref : undefined;
-        const own = Object.fromEntries(
-            Object.entries(node)
-                .filter(([key]) => ref === undefined || key !== "$ref")
-                .map(([key, value]) => [key, copy(value, open)]),
-        );
-        if (ref === undefined) return own;
+        if (!isObject(node)) {
+            return node;
+        }
+
+        budget--;
+        if (budget < 0) {
+            return {};
+        }
+
+        if (Array.isArray(node)) {
+            return node.map((item) => copy(item, open));
+        }
+        if (typeof node.$ref !== "string") {
+            return copyFields(node, open);
+        }
+
+        const { $ref: ref, ...siblings } = node;
+        const own = copyFields(siblings, open);
+
         // A shape that contains itself is left open at the point where it repeats
-        const target = ref.startsWith("#/") && !open.includes(ref) ? copy(find(ref), [...open, ref]) : {};
-        return { ...(isObject(target) ? target : {}), ...own };
+        const canFollow = ref.startsWith("#/") && !open.includes(ref);
+        if (!canFollow) {
+            return own;
+        }
+
+        const target = copy(resolvePointer(root, ref), [...open, ref]);
+        if (!isObject(target)) {
+            return own;
+        }
+        return { ...target, ...own };
     };
+
+    const copyFields = (node: Record<string, unknown>, open: readonly string[]) => {
+        const fields = Object.entries(node).map(([key, value]) => [key, copy(value, open)]);
+        return Object.fromEntries(fields) as Record<string, unknown>;
+    };
+
     const { $defs: _defs, definitions: _definitions, ...schema } = root;
     return copy(schema, []) as JsonSchema;
 }
@@ -395,11 +441,13 @@ export function mcpToolToDescriptor(
 
     // Brownfield MCP server: map standard MCP ToolAnnotations with fail-closed defaults
     const ann = tool.annotations;
-    const effect: CapabilityEffect = ann?.destructiveHint
-        ? "destructive"
-        : ann?.readOnlyHint
-          ? "none"
-          : "mutating";
+    let effect: CapabilityEffect = "mutating";
+    if (ann?.destructiveHint) {
+        effect = "destructive";
+    } else if (ann?.readOnlyHint) {
+        effect = "none";
+    }
+
     const labels: CapabilityLabel[] =
         ann?.openWorldHint === false ? ["untrusted"] : ["untrusted", "external"];
 
@@ -440,13 +488,20 @@ export class McpServerManager {
 
     /** Every configured source, for the Trusted Shell, in the order of `wyco.yaml`. */
     sources(): SourceStatus[] {
-        return [
+        const sources: SourceStatus[] = [
             ...[...this.connections.keys()].map((id) => ({ id })),
             ...[...this.failures].map(([id, error]) => ({ id, error })),
-        ].map((source) => {
+        ];
+
+        for (const source of sources) {
             const missing = this.missing.get(source.id);
-            return missing ? { ...source, missing_secrets: missing } : source;
-        }).sort((a, b) => this.configured.indexOf(a.id) - this.configured.indexOf(b.id));
+            if (missing) {
+                source.missing_secrets = missing;
+            }
+        }
+
+        const position = (source: SourceStatus) => this.configured.indexOf(source.id);
+        return sources.sort((a, b) => position(a) - position(b));
     }
 
     /** Each source receives only the keys its own `secrets` list names. */
@@ -459,8 +514,11 @@ export class McpServerManager {
         const missing: string[] = [];
         for (const name of config.secrets ?? []) {
             const value = lookup(name);
-            if (value) found[name] = value;
-            else missing.push(name);
+            if (value) {
+                found[name] = value;
+            } else {
+                missing.push(name);
+            }
         }
         if (missing.length > 0) {
             this.missing.set(serverId, missing);
@@ -521,7 +579,9 @@ export class McpServerManager {
 
         // Configuration mistakes, such as an unknown tier in agent_access, still stop the daemon
         return found.flatMap((source) => {
-            if (!source) return [];
+            if (!source) {
+                return [];
+            }
             const { serverId, conn, tools } = source;
             return tools.map((tool) => {
                 const rawDesc = mcpToolToDescriptor(serverId, tool);

@@ -51,7 +51,9 @@ export function SandboxedViewHost({
 
     useEffect(() => {
         const iframe = iframeRef.current;
-        if (!iframe) return;
+        if (!iframe) {
+            return;
+        }
 
         const channel = new MessageChannel();
         const port = channel.port1;
@@ -163,7 +165,9 @@ export function SandboxedViewHost({
 
         port.onmessage = (ev: MessageEvent<ClientFrame | { type: "wyco:size"; height: unknown }>) => {
             const frame = ev.data;
-            if (!frame || typeof frame !== "object") return;
+            if (!frame || typeof frame !== "object") {
+                return;
+            }
 
             if (frame.type === "wyco:size") {
                 if (typeof frame.height === "number" && Number.isFinite(frame.height)) {
@@ -206,15 +210,21 @@ export function SandboxedViewHost({
 
         return () => {
             iframe.removeEventListener("load", onLoad);
-            for (const ctrl of activeAborts.values()) ctrl.abort();
-            for (const es of activeEventSources.values()) es.close();
+            for (const ctrl of activeAborts.values()) {
+                ctrl.abort();
+            }
+            for (const es of activeEventSources.values()) {
+                es.close();
+            }
             port.close();
         };
     }, [appId, bundleCode]);
 
     // Live-update agent-authored props inside the running iframe without reloading
     useEffect(() => {
-        if (viewProps === undefined) return;
+        if (viewProps === undefined) {
+            return;
+        }
         iframeRef.current?.contentWindow?.postMessage({ type: "wyco:props", props: viewProps }, "*");
     }, [viewProps]);
 

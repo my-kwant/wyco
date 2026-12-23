@@ -8,3 +8,4 @@ packages/evals/results/*.json
 .env.*
 .DS_Store
 .csm_setup_*
+.zed

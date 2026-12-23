@@ -36,14 +36,18 @@ function allowedImportsForComponent(
     libraries: readonly ViewLibrary[] = VIEW_LIBRARIES,
 ): Set<string> {
     const allowed = new Set<string>(["rxjs", "rxjs/operators", "@wyco/core"]);
+
     if (componentName === "view") {
         allowed.add("react");
         allowed.add("react/jsx-runtime");
-        if (libraries.includes("recharts")) allowed.add("recharts");
-        if (
-            (manifest.components.view?.allowed_streams?.length ?? 0) > 0 ||
-            manifest.components.view?.props_schema !== undefined
-        ) {
+
+        if (libraries.includes("recharts")) {
+            allowed.add("recharts");
+        }
+
+        const view = manifest.components.view;
+        const hasStreams = (view?.allowed_streams?.length ?? 0) > 0;
+        if (hasStreams || view?.props_schema !== undefined) {
             allowed.add("@wyco/app");
         }
     }
@@ -388,7 +392,9 @@ function buildVirtualModules(
     const byServer = new Map<string, CapabilityDescriptor[]>();
     for (const capId of comp?.allowed_capabilities ?? []) {
         const cap = registry.get(capId);
-        if (!cap) continue;
+        if (!cap) {
+            continue;
+        }
         const list = byServer.get(cap.server_id) ?? [];
         list.push(cap);
         byServer.set(cap.server_id, list);
@@ -398,20 +404,21 @@ function buildVirtualModules(
         modules.set(`@wyco/${serverId}`, buildServerShimSource(caps, bridgeId));
     }
 
-    if (
-        componentName === "view" &&
-        ((manifest.components.view?.allowed_streams?.length ?? 0) > 0 ||
-            manifest.components.view?.props_schema !== undefined)
-    ) {
-        const streamLines = (manifest.components.view?.allowed_streams?.length ?? 0) > 0
-            ? [
-                  `import { __wycoSubscribeStream } from "${bridgeId}";`,
-                  ...manifest.components.view!.allowed_streams!.map(
-                      (s) => `export const ${s}$ = __wycoSubscribeStream(${JSON.stringify(s)});`,
-                  ),
-              ]
-            : [`export {};`];
-        modules.set("@wyco/app", streamLines.join("\n"));
+    if (componentName === "view") {
+        const streams = manifest.components.view?.allowed_streams ?? [];
+        const hasProps = manifest.components.view?.props_schema !== undefined;
+
+        if (streams.length > 0) {
+            const lines = [
+                `import { __wycoSubscribeStream } from "${bridgeId}";`,
+                ...streams.map(
+                    (s) => `export const ${s}$ = __wycoSubscribeStream(${JSON.stringify(s)});`,
+                ),
+            ];
+            modules.set("@wyco/app", lines.join("\n"));
+        } else if (hasProps) {
+            modules.set("@wyco/app", `export {};`);
+        }
     }
 
     return modules;
@@ -555,23 +562,22 @@ export function typecheckView(
         const harnessPath = path.join(runDir, "_harness.tsx");
 
         const propsSchema = manifest.components.view.props_schema;
-        const harnessLines = propsSchema
-            ? [
-                  `import React from "react";`,
-                  `import View from "./view";`,
-                  `type ExpectedProps = ${jsonSchemaToTsType(propsSchema, "")};`,
-                  // Not createElement: it rejects `props?: ViewProps` and `Partial<ViewProps>`,
-                  // which is how a view says that its props may arrive late
-                  `type Accepted = ((props: ExpectedProps) => React.ReactNode) | React.ComponentClass<ExpectedProps>;`,
-                  `const _view: Accepted = View;`,
-                  `void _view;`,
-              ]
-            : [
-                  `import React from "react";`,
-                  `import View from "./view";`,
-                  `const _el: React.ReactElement = React.createElement(View);`,
-                  `void _el;`,
-              ];
+        const harnessLines = [`import React from "react";`, `import View from "./view";`];
+        if (propsSchema) {
+            // Not createElement: it rejects `props?: ViewProps` and `Partial<ViewProps>`,
+            // which is how a view says that its props may arrive late
+            harnessLines.push(
+                `type ExpectedProps = ${jsonSchemaToTsType(propsSchema, "")};`,
+                `type Accepted = ((props: ExpectedProps) => React.ReactNode) | React.ComponentClass<ExpectedProps>;`,
+                `const _view: Accepted = View;`,
+                `void _view;`,
+            );
+        } else {
+            harnessLines.push(
+                `const _el: React.ReactElement = React.createElement(View);`,
+                `void _el;`,
+            );
+        }
 
         fs.writeFileSync(viewPath, sourceCode, "utf8");
         fs.writeFileSync(envPath, env.dts, "utf8");
@@ -628,15 +634,21 @@ export async function bundleViewComponent(
         BROWSER_BRIDGE_SOURCE,
     );
 
-    const tailwind = libraries.includes("tailwind") ? await tailwindFor(sourceCode) : null;
-    const warnings = (tailwind?.unknown ?? []).map(
-        (name) =>
-            `view.tsx: class "${name}" has no effect. Colours are ${VIEW_COLORS.join(", ")}.`,
-    );
+    let css = "";
+    let warnings: string[] = [];
+    if (libraries.includes("tailwind")) {
+        const tailwind = await tailwindFor(sourceCode);
+        const colours = VIEW_COLORS.join(", ");
+
+        css = tailwind.css;
+        warnings = tailwind.unknown.map(
+            (name) => `view.tsx: class "${name}" has no effect. Colours are ${colours}.`,
+        );
+    }
 
     const mountEntry = `
 const style = document.createElement("style");
-style.textContent = ${JSON.stringify(tailwind?.css ?? "")};
+style.textContent = ${JSON.stringify(css)};
 document.head.append(style);
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";

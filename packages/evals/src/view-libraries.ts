@@ -27,7 +27,9 @@ const object = (properties: Record<string, JsonSchema>): JsonSchema => ({
     required: Object.keys(properties),
     additionalProperties: false,
 });
+
 const list = (items: JsonSchema): JsonSchema => ({ type: "array", items });
+
 const text: JsonSchema = { type: "string" };
 const number: JsonSchema = { type: "number", minimum: 0, maximum: 100 };
 
@@ -102,105 +104,193 @@ interface Trial {
 
 const checker = new RenderChecker();
 
-async function trial(task: ViewTask, setup: string, run: number, llm: { baseUrl: string; model: string }) {
-    const libraries = SETUPS[setup];
+function manifestFor(task: ViewTask): ApplicationManifest {
+    const capabilities = task.capabilities ?? [];
     const manifest: ApplicationManifest = {
         id: `app_${task.id.replace(/-/g, "_")}`,
         name: task.id,
         version: "1.0.0",
         purpose: task.id,
-        capabilities: (task.capabilities ?? []).map((id) => ({ id, tier: "full" })),
+        capabilities: capabilities.map((id) => ({ id, tier: "full" })),
         components: {
             view: {
                 entry: "view.tsx",
                 runtime: "browser_iframe",
-                allowed_capabilities: task.capabilities ?? [],
-                ...(task.props ? { props_schema: task.props } : {}),
+                allowed_capabilities: capabilities,
             },
         },
     };
+
+    if (task.props) {
+        manifest.components.view!.props_schema = task.props;
+    }
+    return manifest;
+}
+
+function systemPrompt(libraries: ViewLibrary[]): string {
+    let imports =
+        "Import only from react, rxjs, @wyco/app, the @wyco modules declared. There is no other library, so draw charts as inline SVG.";
+    if (libraries.includes("recharts")) {
+        imports =
+            "Import only from react, rxjs, @wyco/app, the @wyco modules declared, and recharts. There is no other library.";
+    }
+
+    return [
+        "You write `view.tsx`, a React 19 component that runs in a sandboxed iframe, against the declarations you are given.",
+        "Reply with only the code, in one ```tsx block. Default-export the component. Unsubscribe from every Observable in the useEffect cleanup.",
+        imports,
+        viewGuide(libraries),
+    ].join("\n");
+}
+
+/** Opens a compiled view, and compares what it shows with what the task asked for. */
+async function findRenderProblems(
+    task: ViewTask,
+    manifest: ApplicationManifest,
+    bundle: string,
+): Promise<string[]> {
+    const report = await checker.check({ manifest, registry: REGISTRY, bundle });
+    if (report.status === "not_checked") {
+        throw new Error(`Not checked: ${report.reason}`);
+    }
+
+    const problems = [...(report.problems ?? [])];
+
+    const text = report.text ?? "";
+    if (!task.shows.every((part) => part.test(text))) {
+        problems.push(`Expected data is missing. The view shows: ${text.slice(0, 200)}`);
+    }
+
+    const drawn = report.drawn?.lines ?? 0;
+    const expected = task.lines ?? 0;
+    if (drawn < expected) {
+        problems.push(`The line chart is incomplete: ${drawn} of ${expected} lines drawn.`);
+    }
+
+    return problems;
+}
+
+/** The model writes one view, and gets one chance to fix what the checks report. */
+async function runTrial(
+    task: ViewTask,
+    setup: string,
+    run: number,
+    llm: { baseUrl: string; model: string },
+): Promise<Trial> {
+    const libraries = SETUPS[setup];
+    const manifest = manifestFor(task);
     const env = generateComponentEnvironment(manifest, "view", REGISTRY);
+
     const messages: ChatMessage[] = [
-        {
-            role: "system",
-            content: [
-                "You write `view.tsx`, a React 19 component that runs in a sandboxed iframe, against the declarations you are given.",
-                "Reply with only the code, in one ```tsx block. Default-export the component. Unsubscribe from every Observable in the useEffect cleanup.",
-                `Import only from react, rxjs, @wyco/app, the @wyco modules declared${libraries.includes("recharts") ? ", and recharts" : ""}. There is no other library${libraries.includes("recharts") ? "" : ", so draw charts as inline SVG"}.`,
-                viewGuide(libraries),
-            ].join("\n"),
-        },
+        { role: "system", content: systemPrompt(libraries) },
         { role: "user", content: `\`\`\`ts\n${env.dts}\n\`\`\`\n\n${task.prompt}` },
     ];
-    const result: Trial = { setup, task: task.id, run, attempts: [] };
+    const trial: Trial = { setup, task: task.id, run, attempts: [] };
 
     for (let attempt = 0; attempt < 2; attempt++) {
         const reply = await chatCompletion({ ...llm, messages, timeoutMs: 240_000 });
         const code = extractCodeBlock(reply.content, ["tsx", "ts", "typescript"]);
+
         const start = performance.now();
         const built = await bundleViewComponent(manifest, REGISTRY, code, libraries);
         const compileMs = Math.round(performance.now() - start);
+
         const problems = [...built.diagnostics, ...(built.warnings ?? [])];
         if (built.code) {
-            const report = await checker.check({ manifest, registry: REGISTRY, bundle: built.code });
-            if (report.status === "not_checked") throw new Error(`Not checked: ${report.reason}`);
-            problems.push(...(report.problems ?? []));
-            if (!task.shows.every((part) => part.test(report.text ?? ""))) {
-                problems.push(`Expected data is missing. The view shows: ${report.text?.slice(0, 200)}`);
-            }
-            const lines = report.drawn?.lines ?? 0;
-            if (lines < (task.lines ?? 0)) {
-                problems.push(`The line chart is incomplete: ${lines} of ${task.lines} lines drawn.`);
-            }
+            problems.push(...(await findRenderProblems(task, manifest, built.code)));
         }
-        result.attempts.push({ problems, code, tokens: reply.completionTokens ?? 0, ms: reply.latencyMs });
+
+        trial.attempts.push({
+            problems,
+            code,
+            tokens: reply.completionTokens ?? 0,
+            ms: reply.latencyMs,
+        });
+
         if (problems.length === 0) {
-            result.bundleKb = Math.round(built.code!.length / 1024);
-            result.compileMs = compileMs;
+            trial.bundleKb = Math.round(built.code!.length / 1024);
+            trial.compileMs = compileMs;
             break;
         }
+
         messages.push(
             { role: "assistant", content: reply.content },
-            { role: "user", content: `Fix these problems and reply with the whole file:\n${problems.join("\n")}` },
+            {
+                role: "user",
+                content: `Fix these problems and reply with the whole file:\n${problems.join("\n")}`,
+            },
         );
     }
-    return result;
+
+    return trial;
 }
 
-const median = (values: number[]) => values.sort((a, b) => a - b)[Math.floor(values.length / 2)];
+function median(values: number[]): number {
+    const sorted = [...values].sort((a, b) => a - b);
+    return sorted[Math.floor(sorted.length / 2)];
+}
+
+/** How many trials passed within the first `attempts` attempts. */
+function countPassed(trials: Trial[], attempts: number): number {
+    const passed = trials.filter((trial) =>
+        trial.attempts.slice(0, attempts).some((a) => a.problems.length === 0),
+    );
+    return passed.length;
+}
+
+function tableRow(setup: string, trials: Trial[]): string {
+    const first = trials.map((trial) => trial.attempts[0]);
+    const built = trials.filter((trial) => trial.bundleKb);
+
+    let bundleKb = "-";
+    let compileMs = "-";
+    if (built.length > 0) {
+        bundleKb = String(median(built.map((trial) => trial.bundleKb!)));
+        compileMs = String(median(built.map((trial) => trial.compileMs!)));
+    }
+
+    return [
+        setup.padEnd(9),
+        `${countPassed(trials, 1)}/${trials.length}`.padEnd(10),
+        `${countPassed(trials, 2)}/${trials.length}`.padEnd(10),
+        String(median(first.map((a) => a.code.length))).padEnd(11),
+        String(median(first.map((a) => a.tokens))).padEnd(7),
+        (median(first.map((a) => a.ms)) / 1000).toFixed(0).padEnd(8),
+        bundleKb.padEnd(10),
+        compileMs,
+    ].join(" ");
+}
 
 function table(trials: Trial[]): string {
-    const lines = ["setup     first try  after fix  code chars  tokens  seconds  bundle KB  compile ms"];
+    const lines = [
+        "setup     first try  after fix  code chars  tokens  seconds  bundle KB  compile ms",
+    ];
     for (const setup of Object.keys(SETUPS)) {
-        const own = trials.filter((t) => t.setup === setup);
-        if (own.length === 0) continue;
-        const passed = (n: number) =>
-            own.filter((t) => t.attempts.slice(0, n).some((a) => a.problems.length === 0)).length;
-        const first = own.map((t) => t.attempts[0]);
-        const built = own.filter((t) => t.bundleKb);
-        lines.push(
-            [
-                setup.padEnd(9),
-                `${passed(1)}/${own.length}`.padEnd(10),
-                `${passed(2)}/${own.length}`.padEnd(10),
-                String(median(first.map((a) => a.code.length))).padEnd(11),
-                String(median(first.map((a) => a.tokens))).padEnd(7),
-                (median(first.map((a) => a.ms)) / 1000).toFixed(0).padEnd(8),
-                String(built.length ? median(built.map((t) => t.bundleKb!)) : "-").padEnd(10),
-                String(built.length ? median(built.map((t) => t.compileMs!)) : "-"),
-            ].join(" "),
-        );
+        const own = trials.filter((trial) => trial.setup === setup);
+        if (own.length > 0) {
+            lines.push(tableRow(setup, own));
+        }
     }
     return lines.join("\n");
+}
+
+/** Such as `ok`, or `Nothing is visible. -> ok` when the second attempt passed. */
+function outcomeOf(trial: Trial): string {
+    const outcomes = trial.attempts.map(({ problems }) => problems[0]?.slice(0, 140) ?? "ok");
+    return outcomes.join(" -> ");
 }
 
 async function main() {
     const baseUrl = process.env.WYCO_EVAL_BASE_URL ?? "http://127.0.0.1:8080/v1";
     const model = await resolveModel(baseUrl, process.env.WYCO_EVAL_MODEL);
     const runs = Number(process.env.WYCO_EVAL_RUNS ?? 1);
+
     const setups = process.env.WYCO_EVAL_SETUPS?.split(",") ?? Object.keys(SETUPS);
     const unknown = setups.filter((setup) => !SETUPS[setup]);
-    if (unknown.length > 0) throw new Error(`Unknown setup: ${unknown.join(", ")}`);
+    if (unknown.length > 0) {
+        throw new Error(`Unknown setup: ${unknown.join(", ")}`);
+    }
+
     const resultsDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "../results");
     fs.mkdirSync(resultsDir, { recursive: true });
     const file = path.join(resultsDir, `views-${new Date().toISOString().replace(/[:.]/g, "-")}.json`);
@@ -210,14 +300,15 @@ async function main() {
     for (let run = 1; run <= runs; run++) {
         for (const task of TASKS) {
             for (const setup of setups) {
-                const t = await trial(task, setup, run, { baseUrl, model });
-                trials.push(t);
+                const trial = await runTrial(task, setup, run, { baseUrl, model });
+                trials.push(trial);
+
                 fs.writeFileSync(file, `${JSON.stringify({ model, trials }, null, 2)}\n`);
-                const outcome = t.attempts.map((a) => (a.problems.length === 0 ? "ok" : a.problems[0].slice(0, 140)));
-                console.log(`${run} ${task.id} ${setup}: ${outcome.join(" -> ")}`);
+                console.log(`${run} ${task.id} ${setup}: ${outcomeOf(trial)}`);
             }
         }
     }
+
     await checker.close();
     console.log(`\n${table(trials)}\n\n${file}`);
 }

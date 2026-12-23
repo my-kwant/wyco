@@ -28,74 +28,119 @@ async function loadStylesheet(id: string, base: string) {
         content = fs.readFile(file, "utf8");
         stylesheets.set(file, content);
     }
+
     return { path: file, base: path.dirname(file), content: await content };
 }
 
-/** Whole class names written as text inside `className`, leaving out pieces such as `text-${x}`. */
-function classNamesIn(source: string): Set<string> {
-    const file = ts.createSourceFile("view.tsx", source, ts.ScriptTarget.ES2023, true, ts.ScriptKind.TSX);
-    const found = new Set<string>();
-    const add = (text: string, cutStart = false, cutEnd = false) => {
+/** Collects whole class names, leaving out pieces of one such as the `text-` in `text-${x}`. */
+class ClassNames {
+    readonly found = new Set<string>();
+
+    add(text: string, { cutStart = false, cutEnd = false } = {}): void {
         const words = text.split(/\s+/);
-        if (cutStart) words.shift();
-        if (cutEnd) words.pop();
-        for (const word of words) if (word) found.add(word);
-    };
-    const collect = (node: ts.Node): void => {
-        if (ts.isStringLiteralLike(node)) return add(node.text);
-        if (ts.isTemplateExpression(node)) {
-            add(node.head.text, false, true);
-            node.templateSpans.forEach((span, i) => {
-                collect(span.expression);
-                add(span.literal.text, true, i < node.templateSpans.length - 1);
-            });
-            return;
+        if (cutStart) {
+            words.shift();
         }
-        // Text in a condition or an argument is data, not a class
-        if (ts.isConditionalExpression(node)) {
-            collect(node.whenTrue);
-            collect(node.whenFalse);
-            return;
+        if (cutEnd) {
+            words.pop();
         }
-        if (ts.isBinaryExpression(node)) {
-            const op = node.operatorToken.kind;
-            if (op === ts.SyntaxKind.AmpersandAmpersandToken) return collect(node.right);
-            if (op === ts.SyntaxKind.BarBarToken || op === ts.SyntaxKind.QuestionQuestionToken) {
-                collect(node.left);
-                collect(node.right);
+
+        for (const word of words) {
+            if (word) {
+                this.found.add(word);
             }
-            return;
         }
-        if (ts.isJsxExpression(node) || ts.isParenthesizedExpression(node)) {
-            if (node.expression) collect(node.expression);
+    }
+
+    /** Text in a condition or an argument is data, not a class, so it is not collected. */
+    collect(node: ts.Node): void {
+        if (ts.isStringLiteralLike(node)) {
+            this.add(node.text);
+        } else if (ts.isTemplateExpression(node)) {
+            this.collectTemplate(node);
+        } else if (ts.isConditionalExpression(node)) {
+            this.collect(node.whenTrue);
+            this.collect(node.whenFalse);
+        } else if (ts.isBinaryExpression(node)) {
+            this.collectBinary(node);
+        } else if (ts.isJsxExpression(node) || ts.isParenthesizedExpression(node)) {
+            if (node.expression) {
+                this.collect(node.expression);
+            }
         }
-    };
+    }
+
+    private collectTemplate(node: ts.TemplateExpression): void {
+        this.add(node.head.text, { cutEnd: true });
+
+        node.templateSpans.forEach((span, i) => {
+            const isLast = i === node.templateSpans.length - 1;
+            this.collect(span.expression);
+            this.add(span.literal.text, { cutStart: true, cutEnd: !isLast });
+        });
+    }
+
+    private collectBinary(node: ts.BinaryExpression): void {
+        switch (node.operatorToken.kind) {
+            case ts.SyntaxKind.AmpersandAmpersandToken:
+                this.collect(node.right);
+                break;
+            case ts.SyntaxKind.BarBarToken:
+            case ts.SyntaxKind.QuestionQuestionToken:
+                this.collect(node.left);
+                this.collect(node.right);
+                break;
+        }
+    }
+}
+
+/** Class names written as text inside `className`. */
+function classNamesIn(source: string): Set<string> {
+    const file = ts.createSourceFile(
+        "view.tsx",
+        source,
+        ts.ScriptTarget.ES2023,
+        true,
+        ts.ScriptKind.TSX,
+    );
+    const names = new ClassNames();
+
     const visit = (node: ts.Node): void => {
-        if (ts.isJsxAttribute(node) && node.name.getText(file) === "className" && node.initializer) {
-            collect(node.initializer);
+        const isClassName = ts.isJsxAttribute(node) && node.name.getText(file) === "className";
+        if (isClassName && node.initializer) {
+            names.collect(node.initializer);
         }
         ts.forEachChild(node, visit);
     };
     visit(file);
-    return found;
+
+    return names.found;
+}
+
+/** Classes that need no rule of Tailwind's: wyco's own, markers, and any the view styles itself. */
+function isDefinedElsewhere(name: string, source: string): boolean {
+    const ownClasses: readonly string[] = VIEW_CLASSES;
+    const isMarker = /^(group|peer)(\/|$)|^recharts-/.test(name);
+    return ownClasses.includes(name) || isMarker || source.includes(`.${name}`);
 }
 
 /** CSS for the Tailwind classes a view uses, and the class names that have no effect. */
 export async function tailwindFor(source: string): Promise<{ css: string; unknown: string[] }> {
     // A compiler keeps every class it has seen, so each view gets its own
     const { build } = await compile(THEME, { base: import.meta.dirname, loadStylesheet });
-    const own = new Set<string>(VIEW_CLASSES);
+
     const unknown: string[] = [];
     let css = build([]);
     for (const name of classNamesIn(source)) {
         const next = build([name]);
-        const defined =
-            next !== css || own.has(name) || /^(group|peer)(\/|$)|^recharts-/.test(name) ||
-            source.includes(`.${name}`);
-        if (!defined) unknown.push(name);
+        const addsNoRule = next === css;
+        if (addsNoRule && !isDefinedElsewhere(name, source)) {
+            unknown.push(name);
+        }
         css = next;
     }
+
     // Classes can also sit in variables, so offer every other word; unused rules are harmless
-    css = build(source.split(/[\s"'`{}(),;<>=]+/).filter(Boolean));
-    return { css, unknown };
+    const words = source.split(/[\s"'`{}(),;<>=]+/).filter(Boolean);
+    return { css: build(words), unknown };
 }

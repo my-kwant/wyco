@@ -14,7 +14,7 @@ import {
 } from "../dist/index.js";
 import { sampleFor } from "../dist/sample.js";
 
-const needsBrowser = { skip: findBrowser() ? false : "Chrome is not installed", concurrency: 3 };
+const needsBrowser = { skip: !findBrowser() && "Chrome is not installed", concurrency: 3 };
 
 const ROWS = {
     type: "object",
@@ -45,6 +45,7 @@ async function render(source: string, view: object = {}): Promise<RenderReport> 
     const m = manifest(view);
     const built = await bundleViewComponent(m, new Map(), source);
     assert.ok(built.ok && built.code, built.diagnostics.join("\n"));
+
     const checker = new RenderChecker();
     const report = await checker.check({ manifest: m, registry: new Map(), bundle: built.code });
     await checker.close();
@@ -72,7 +73,11 @@ export default function View() {
 describe("M6.7: broken views are reported with a reason", needsBrowser, () => {
     it("reports a view that throws", async () => {
         const r = await render(
-            `export default function V() { const a: any = undefined; return <p>{a.map(String)}</p>; }`,
+            `
+export default function V() {
+    const a: any = undefined;
+    return <p>{a.map(String)}</p>;
+}`,
         );
         assert.equal(r.status, "problems");
         assert.match(r.problems!.join(), /reading 'map'/);
@@ -90,7 +95,13 @@ describe("M6.7: broken views are reported with a reason", needsBrowser, () => {
     it("reports a view that never stops", async () => {
         const r = await render(`
 import { useEffect } from "react";
-export default function V() { useEffect(() => { while (true) {} }, []); return <p>x</p>; }`);
+
+export default function V() {
+    useEffect(() => {
+        while (true) {}
+    }, []);
+    return <p>x</p>;
+}`);
         assert.match(r.problems!.join(), /stopped responding/);
     });
 });
@@ -100,8 +111,13 @@ describe("M6.7: props that arrive late", needsBrowser, () => {
 
     it("passes a view that reads its props", async () => {
         const r = await render(
-            `import type { ViewProps } from "@wyco/app";
-export default function V(p: ViewProps) { return <div><h2>Rows</h2>{(p.rows ?? []).map((r) => <p key={r.name}>{r.name}</p>)}</div>; }`,
+            `
+import type { ViewProps } from "@wyco/app";
+
+export default function V(p: ViewProps) {
+    const rows = p.rows ?? [];
+    return <div><h2>Rows</h2>{rows.map((r) => <p key={r.name}>{r.name}</p>)}</div>;
+}`,
             view,
         );
         assert.equal(r.status, "ok", JSON.stringify(r));
@@ -110,8 +126,14 @@ export default function V(p: ViewProps) { return <div><h2>Rows</h2>{(p.rows ?? [
 
     it("reports a view that copies them into state", async () => {
         const r = await render(
-            `import { useState } from "react"; import type { ViewProps } from "@wyco/app";
-export default function V(p: ViewProps) { const [rows] = useState(p.rows ?? []); return <div><h2>Rows</h2>{rows.map((r) => <p key={r.name}>{r.name}</p>)}</div>; }`,
+            `
+import { useState } from "react";
+import type { ViewProps } from "@wyco/app";
+
+export default function V(p: ViewProps) {
+    const [rows] = useState(p.rows ?? []);
+    return <div><h2>Rows</h2>{rows.map((r) => <p key={r.name}>{r.name}</p>)}</div>;
+}`,
             view,
         );
         assert.match(r.problems!.join(), /arrive after the view opens are ignored/);
@@ -119,8 +141,12 @@ export default function V(p: ViewProps) { const [rows] = useState(p.rows ?? []);
 
     it("reports a view that cannot open without them", async () => {
         const r = await render(
-            `import type { ViewProps } from "@wyco/app";
-export default function V(p: ViewProps) { return <div>{p.rows.map((r) => <p key={r.name}>{r.name}</p>)}</div>; }`,
+            `
+import type { ViewProps } from "@wyco/app";
+
+export default function V(p: ViewProps) {
+    return <div>{p.rows.map((r) => <p key={r.name}>{r.name}</p>)}</div>;
+}`,
             view,
         );
         assert.match(r.problems!.join(), /before its props arrive/);
@@ -152,7 +178,8 @@ describe("M6.7: compiling views", () => {
             manifest(),
             new Map(),
             `export default function V() {
-    const kind = "slate-900", on = kind.length > 3;
+    const kind = "slate-900";
+    const on = kind.length > 3;
     return <div className={\`card flex text-\${kind} \${on ? "text-good" : "bg-slate-800"}\`}>
         <p className="muted hover:underline dark:text-white" title="bg-red-500">x</p>
     </div>;
@@ -170,6 +197,7 @@ describe("M6.7: compiling views", () => {
                 new Map(),
                 `import { memo } from "react"; import type { ViewProps } from "@wyco/app"; void memo;\n${declaration}`,
             );
+
         for (const accepted of [
             `export default function V(p: ViewProps) { return <p>{p.rows.length}</p>; }`,
             `export default function V(p?: ViewProps) { return <p>{p?.rows.length}</p>; }`,
@@ -180,6 +208,7 @@ describe("M6.7: compiling views", () => {
             const res = await compile(accepted);
             assert.ok(res.ok, `${accepted}\n${res.diagnostics.join("\n")}`);
         }
+
         for (const rejected of [
             `export default function V(p: { rows: number[] }) { return <p>{p.rows.length}</p>; }`,
             `export default function V(p: { other: string }) { return <p>{p.other}</p>; }`,
@@ -219,8 +248,9 @@ describe("M6.7: no real data", () => {
 
     function setup(checker: RenderChecker) {
         checkers.push(checker);
-        let calls = 0;
+
         const gate = new WycoGate();
+        let calls = 0;
         for (const [id, shape] of [["t.read", "request"], ["t.feed", "stream"]] as const) {
             gate.registry.register(
                 {
@@ -246,8 +276,10 @@ describe("M6.7: no real data", () => {
                 },
             );
         }
+
         const auth = new DaemonAuth();
         const app = createDaemonApp(gate, undefined, { auth, renderChecker: checker });
+
         const post = async (route: string, body: object, token = auth.agentToken) => {
             const res = await app.request(route, {
                 method: "POST",
@@ -256,6 +288,7 @@ describe("M6.7: no real data", () => {
             });
             return { status: res.status, body: (await res.json()) as Record<string, any> };
         };
+
         return { post, shellToken: auth.shellToken, calls: () => calls };
     }
 
@@ -267,19 +300,28 @@ describe("M6.7: no real data", () => {
 import { useEffect, useState } from "react";
 import { feed, read } from "@wyco/t";
 import type { ViewProps } from "@wyco/app";
+
 export default function V(p: ViewProps) {
-    const [a, setA] = useState(""), [b, setB] = useState("");
+    const [a, setA] = useState("");
+    const [b, setB] = useState("");
+
     useEffect(() => {
-        const one = read({}).subscribe((r) => setA(JSON.stringify(r)));
-        const two = feed({}).subscribe((r) => setB(r.title));
-        return () => { one.unsubscribe(); two.unsubscribe(); };
+        const reading = read({}).subscribe((r) => setA(JSON.stringify(r)));
+        const feeding = feed({}).subscribe((r) => setB(r.title));
+        return () => {
+            reading.unsubscribe();
+            feeding.unsubscribe();
+        };
     }, []);
-    return <div><p>{a}</p><p>{b}</p>{(p.rows ?? []).map((r) => <p key={r.name}>{r.name}</p>)}</div>;
+
+    const rows = p.rows ?? [];
+    return <div><p>{a}</p><p>{b}</p>{rows.map((r) => <p key={r.name}>{r.name}</p>)}</div>;
 }`;
 
     it("checks a submitted view without calling a source or using saved props", needsBrowser, async () => {
         const { post, shellToken, calls } = setup(new RenderChecker());
         assert.equal((await post("/apps/plan", plan)).status, 200);
+
         const saved = await post("/apps/app_t/props", { props: { rows: [{ name: SECRET }] } }, shellToken);
         assert.equal(saved.status, 200, JSON.stringify(saved.body));
 
@@ -319,6 +361,7 @@ export default function V(p: ViewProps) {
         ] as const) {
             const { post } = setup(new RenderChecker(() => browser));
             await post("/apps/plan", plan);
+
             const { body } = await post("/apps/app_t/source", { view });
             assert.equal(body.ok, true);
             assert.equal(body.render.status, "not_checked");
@@ -330,9 +373,11 @@ export default function V(p: ViewProps) {
         const checker = new RenderChecker();
         const { post } = setup(checker);
         await post("/apps/plan", plan);
+
         for (let i = 0; i < 2; i++) {
             const { body } = await post("/apps/app_t/source", { view });
             assert.equal(body.render.status, "ok", JSON.stringify(body.render));
+
             const { browser } = checker as unknown as { browser: Promise<{ kill(): Promise<void> }> };
             await (await browser).kill();
         }
@@ -340,12 +385,17 @@ export default function V(p: ViewProps) {
 
     it("lets nothing out of the view", needsBrowser, async () => {
         const hits: string[] = [];
-        const server = http.createServer((req, res) => (hits.push(req.url ?? ""), res.end()));
+        const server = http.createServer((req, res) => {
+            hits.push(req.url ?? "");
+            res.end();
+        });
         await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
         const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
         const trying = (code: string) =>
             render(`
 import { useEffect } from "react";
+
 export default function V() {
     useEffect(() => {
         const w = window as any;
@@ -353,14 +403,17 @@ export default function V() {
     }, []);
     return <p>hello</p>;
 }`);
+
         try {
             const sent = await trying(`
         w["fet" + "ch"]("${url}/fetch").catch(() => {});
         new Image().src = "${url}/image";
         try { new w["Web" + "Socket"]("${url.replace("http", "ws")}/socket"); } catch {}`);
             assert.equal(sent.text, "hello", JSON.stringify(sent));
+
             const left = await trying(`location.href = "${url}/navigate";`);
             assert.match(left.problems!.join(), /tried to open another page/);
+
             assert.deepEqual(hits, []);
         } finally {
             server.close();

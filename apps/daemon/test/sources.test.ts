@@ -130,10 +130,15 @@ describe("source keys", () => {
         const failing = `
             require("readline").createInterface({ input: process.stdin }).on("line", (l) => {
                 const m = JSON.parse(l);
-                if (!m.id) return;
-                const result = m.method === "tools/call"
-                    ? { isError: true, content: [{ type: "text", text: "No such project " + process.env.F_KEY }] }
-                    : { tools: [{ name: "get" }] };
+                if (!m.id) {
+                    return;
+                }
+
+                let result = { tools: [{ name: "get" }] };
+                if (m.method === "tools/call") {
+                    const text = "No such project " + process.env.F_KEY;
+                    result = { isError: true, content: [{ type: "text", text }] };
+                }
                 console.log(JSON.stringify({ jsonrpc: "2.0", id: m.id, result }));
             });`;
         registry.loadConfig({ servers: { f: { command: ["node", "-e", failing], secrets: ["F_KEY"] } } });
