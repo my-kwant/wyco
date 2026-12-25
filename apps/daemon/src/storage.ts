@@ -27,8 +27,10 @@ export interface PersistedAppRecord {
     updated_at: number;
 }
 
-function safeAppDirName(appId: string): string {
-    return appId.replace(/[^a-zA-Z0-9._-]+/g, "_");
+export function safeAppDirName(appId: string): string {
+    const name = appId.replace(/[^a-zA-Z0-9._-]+/g, "_");
+    // "." and ".." would name a folder outside this app's own
+    return /^\.+$/.test(name) ? "_" : name;
 }
 
 /**

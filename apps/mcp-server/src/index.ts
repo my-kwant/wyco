@@ -77,8 +77,9 @@ const CORE_MCP_TOOLS = [
             "Submit watcher.ts and/or view.tsx source code (and optional initial view props) for a planned application.",
             "Write vanilla TypeScript, vanilla React (export default function View(props)), and vanilla RxJS (export default Observable for watcher.ts — do not call .subscribe()) against the exact .d.ts returned by wyco.plan_app.",
             viewGuide(),
-            "Returns compiler diagnostics (0 bytes user data) or { ok: true, compiled, trusted_shell_url }.",
-            "For a view, `render` says what it shows when opened with made-up data: visible text, shapes drawn, and problems. Fix the problems and submit again. `not_checked` means it was not opened.",
+            "Returns compiler diagnostics (0 bytes user data) or { ok: true, compiled, update, next_step }. `update` is `active` when the change is already live, `awaiting_approval` when the user has to allow more access, or `unfinished` when other components still need source.",
+            "If wyco.list_apps shows `last_update_declined`, the user turned the last update down, and an app they already use has its draft set back to the version in use. Ask what they want before submitting it again.",
+            "For a view, `render` says what it shows when opened with made-up data: visible text, shapes drawn, and problems. Fix the problems and submit again. A `broken` view shows nothing, stops responding or leaves its page: the submission is refused and nothing changes for the user. If a view only shows something for particular values, supply them in sample_data. `not_checked` means it was not opened.",
         ].join(" "),
         inputSchema: {
             type: "object",
@@ -161,6 +162,18 @@ function resolveLocalDaemonEntry(): string | null {
         "../../daemon/dist/index.js",
     );
     return fs.existsSync(candidate) ? candidate : null;
+}
+
+/** What the agent should do after submitting source, by what became of the update. */
+function nextStepFor(appId: string, body: Record<string, unknown>, daemonUrl: string): string {
+    switch (body.update) {
+        case "active":
+            return `"${appId}" is updated and needs no approval. If the user has it open, they should close and reopen it.`;
+        case "unfinished":
+            return "Nothing has changed for the user yet. Submit working source for every component listed in `unfinished`.";
+        default:
+            return `Ask the user to review and approve "${appId}" in the Trusted Shell at ${daemonUrl}/`;
+    }
 }
 
 /**
@@ -449,11 +462,7 @@ export class WycoMcpFrontend {
                 if (!res.ok) {
                     return body;
                 }
-                return {
-                    ...body,
-                    ...shellUrl,
-                    next_step: `Ask the user to review and approve "${String(args.app_id)}" in the Trusted Shell at ${this.daemonUrl}/`,
-                };
+                return { ...body, ...shellUrl, next_step: nextStepFor(String(args.app_id), body, this.daemonUrl) };
             }
 
             case "wyco.open_app":

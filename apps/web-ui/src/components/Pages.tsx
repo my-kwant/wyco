@@ -1,9 +1,10 @@
 import type { BoundaryAttestation, CapabilityDescriptor, DecisionRecord } from "@wyco/core";
 import { useEffect, useState } from "react";
-import { fetchAudit, type PendingRequests, type SourceStatus } from "../api.js";
+import { fetchAudit, type AppSummary, type PendingRequests, type SourceStatus } from "../api.js";
 import { REACH_TITLE, factsOf, reachOf } from "../describe.js";
 import { Fields } from "./Disclosure.js";
 import { Time } from "./Icon.js";
+import { Updates } from "./Updates.js";
 
 function CapabilityRow({
     cap,
@@ -94,7 +95,15 @@ export function SourcesPage({
     );
 }
 
-export function HistoryPage({ nameOf }: { nameOf: (appId: string) => string }) {
+export function HistoryPage({
+    apps,
+    caps,
+    nameOf,
+}: {
+    apps: AppSummary[];
+    caps: ReadonlyMap<string, CapabilityDescriptor>;
+    nameOf: (appId: string) => string;
+}) {
     const [records, setRecords] = useState<DecisionRecord[] | null>(null);
     const [error, setError] = useState(false);
     useEffect(() => {
@@ -113,6 +122,8 @@ export function HistoryPage({ nameOf }: { nameOf: (appId: string) => string }) {
     return (
         <div className="page">
             <h1>History</h1>
+            <Updates apps={apps} caps={caps} />
+            <h2>Decisions</h2>
             <p>The latest 200 decisions. Values are never recorded.</p>
             {error && <p className="bad">Couldn't load the history. Trying again.</p>}
             {records?.length === 0 && <p className="faint">Nothing has happened yet.</p>}

@@ -484,7 +484,7 @@ Three decisions belong to an earlier milestone than the feature they serve, beca
 * **Charts.** Views may import `recharts`. It is bundled only when it is used, since the frame loads nothing from the network. Series colours are the shared variables `--series-1` to `--series-6`, checked for contrast and colour blindness in light and dark.
 * **Render check.** After a view compiles, the daemon opens it in a headless browser under the same document, sandbox and CSP as the shell. It returns the visible text, the number of lines and shapes drawn, what the view called, and problems: errors, a blank view, a chart without data, text that is hard to read in light or dark, sideways scrolling, an attempt to open another page, and props that are ignored when they arrive late.
     * Every capability, stream and prop value is made up from its schema at the granted tier, or supplied by the agent as `sample_data`. The check never calls a source and never reads runtime data or saved props, so its report holds nothing private.
-    * The report is advice. It does not block a submission, because made-up data can look wrong where real data would not.
+    * The report is mostly advice, because made-up data can look wrong where real data would not. Since M7, one result refuses a submission: a view that shows nothing, stops responding or leaves its page is `broken`. An agent whose view only shows something for particular values supplies them as `sample_data`. Before calling a view broken for being blank or not responding, the check opens a plain view: if the computer is too busy to show even that, the result is `not_checked`, and the submission goes ahead.
     * wyco uses an installed Chrome or Chromium and never downloads one. Without one, the report says `not_checked`, never a pass.
 * **Tailwind.** The classes a view uses are compiled into its bundle. The theme contains only the shared CSS variables, such as `bg-surface` and `text-muted`, and no default palette, so every view follows light, dark and later user styling (§8). A class name that produces no style is reported as a warning.
 * **One source for the rules.** The base styles, the sandbox document and the guide agents receive are all in `@wyco/core/view`.
@@ -517,7 +517,7 @@ Three views, each written four times with no library, with each one, and with bo
 
 ### Application Revisions & Trace (M7)
 
-**Status — planned.** An agent can revise a working application without disturbing it, and the user can see what changed. M7 stores no private values.
+**Status — in progress.** An agent can revise a working application without disturbing it, and the user can see what changed. M7 stores no private values. Revisions are stored, only the active one runs, and an update waits when it widens access. A view that is broken in the render check is refused. The user can decline an update, and the shell lists the latest updates of each app: what changed, who allowed it, and whether the view could be tested. Restoring a revision, source comparison, the full trace and sessions bound to a revision are still to do.
 
 Keep the existing discover → plan → author → verify → approve workflow. Extend `diffManifestEscalation()`, `DecisionRecord`, and the frozen manifest rather than creating a second permission system.
 
@@ -531,7 +531,7 @@ Keep the existing discover → plan → author → verify → approve workflow. 
 
 1. **Propose.** Target an installation and its current revision explicitly for updates. Keep draft manifests, generated environments, sources and bundles separate from the active revision. An approved program may continue running during review. Runtime grants, props checks and component dispatch use only the active revision.
 2. **Verify and compare.** Compile and validate the complete candidate. Show the parent and proposed versions, purpose, changed components and source diff, capability grants, tiers, constraints, confirmations, rates, streams, and output and props schemas. Highlight new egress paths. Distinguish daemon-computed changes from the agent's description. Show first-install authority in full.
-3. **Decide, when the diff requires it.** Bind the user's decision to the exact candidate and parent. Editing a candidate invalidates its pending approval. Reject stale approvals if another update has activated. Declining an update leaves active code and grants untouched. Ordinary props updates follow runtime policy without creating revisions.
+3. **Decide, when the diff requires it.** Bind the user's decision to the exact candidate and parent. Editing a candidate invalidates its pending approval. Reject stale approvals if another update has activated. Declining an update leaves active code and grants untouched, and returns the draft to the active revision, so that a later small fix does not ask for the declined access again. A newer draft is kept. Agents can see that the last update was declined. Ordinary props updates follow runtime policy without creating revisions.
 4. **Activate.** Stop old components, recheck the parent and artifact digests, then atomically switch the active revision and record activation. Revoke old component sessions and subscriptions. On failure, preserve the previous revision and resume prior service where possible. Recovery after interruption must select one complete revision. Restoring an installation does not implicitly start a stopped program.
 5. **Trace.** Preserve immutable manifests, sources and artifact identities. Link approval or denial, activation outcome, component starts and capability decisions to installation, revision, component where applicable, timestamp and decision ID. Keep values and raw diagnostics out of audit records. The shell must be able to answer which change granted access.
 
@@ -546,13 +546,14 @@ Keep the existing discover → plan → author → verify → approve workflow. 
 | --- | --- |
 | Update that widens access | It cannot change running behavior before approval. |
 | Source-only update | It activates as a complete, recorded revision without asking. |
-| Failure and interruption | Decline, stale approval, failed compilation and interrupted activation each leave the previous revision working. |
+| Failure and interruption | Decline, stale approval, failed compilation, a broken view and interrupted activation each leave the previous revision working. |
 | Old and forged sessions | A component from a replaced revision, or one naming another installation, is refused. |
 | Existing apps | After the upgrade, approved apps open with the same props and no new approval. |
 
 #### M7 follow-ups and open questions
 
 * Shell history with side-by-side source comparison.
+* Before and after previews. Open the active and proposed views side by side on the same made-up data, reusing the M6.7 render check, so the user can see an update as well as read its changes. Label the data as made up. The previews make no real calls.
 * Restore a prior revision, asking only if its manifest needs more access than the active one.
 * **[OPEN]** Release-label ordering and retention periods for historical artifacts.
 * **[OPEN]** Scheduling and automatic restart policy for programs.

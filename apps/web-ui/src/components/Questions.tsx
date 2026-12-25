@@ -1,6 +1,6 @@
 import type { ApprovalDecision, ApprovalRequest, CapabilityDescriptor } from "@wyco/core";
 import { useState, type ReactNode } from "react";
-import { approveApp, decideRequest, startApp, type AppSummary } from "../api.js";
+import { approveApp, decideRequest, declineUpdate, startApp, type AppSummary } from "../api.js";
 import { reveal } from "../describe.js";
 import { Access, Fields } from "./Disclosure.js";
 import { Value } from "./Value.js";
@@ -165,6 +165,18 @@ export function ReviewCard({
         }
     };
 
+    const decline = async () => {
+        setBusy(true);
+        setError(null);
+        try {
+            await declineUpdate(app.id, app.approval_digest);
+            await onDone(false);
+        } catch (err) {
+            setError(message(err));
+            setBusy(false);
+        }
+    };
+
     return (
         <Ask title={approved ? `${manifest.name} wants different access` : `Allow ${manifest.name}?`}>
             <p>{manifest.purpose}</p>
@@ -184,6 +196,9 @@ export function ReviewCard({
                 </ul>
             )}
             <Access manifest={manifest} approved={approved} confirmations={app.confirmations} caps={caps} />
+            {app.view_check === "not_checked" && (
+                <p>wyco couldn't test this view before showing it to you, so it may not work.</p>
+            )}
             {Object.keys(app.props).length > 0 && (
                 <details>
                     <summary>Starting values the agent gave it</summary>
@@ -202,6 +217,9 @@ export function ReviewCard({
             <div className="ask-actions">
                 <button type="button" className="secondary" onClick={onLater}>
                     Not now
+                </button>
+                <button type="button" className="secondary" disabled={busy} onClick={() => void decline()}>
+                    Decline
                 </button>
                 {ready && background && !app.watcher_running && (
                     <button type="button" className="secondary" disabled={busy} onClick={() => void approve(false)}>

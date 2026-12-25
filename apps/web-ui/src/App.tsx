@@ -264,7 +264,7 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
     });
 
     // --- Inbox and notifications ---------------------------------------------------------------
-    const reviews = (apps ?? []).filter((a) => !a.frozen || a.requires_reapproval);
+    const reviews = (apps ?? []).filter((a) => a.requires_reapproval);
     const reviewApp = reviews.find((a) => a.id === reviewing);
     const notifications = daemon.notifications.filter((n) => n.at > (clearedAt[n.app_id] ?? 0));
     const unread = notifications.filter((n) => n.at > readAt && !muted.includes(n.app_id));
@@ -327,10 +327,16 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
 
     // --- Actions -------------------------------------------------------------------------------
     const openApp = (app: AppSummary) => {
-        if (!app.frozen || (app.requires_reapproval && reviewing !== app.id)) {
+        if (app.requires_reapproval && (!app.frozen || reviewing !== app.id)) {
             setPage("workspace");
             setReviewing(app.id);
             requestAnimationFrame(() => document.querySelector(".main")?.scrollTo({ top: 0 }));
+        } else if (!app.frozen) {
+            setError(
+                app.last_update_declined
+                    ? `You declined ${app.manifest.name}. Its agent can send you a new version.`
+                    : `${app.manifest.name} isn't finished yet. Its agent still has to submit working code.`,
+            );
         } else if (app.has_view_bundle) {
             void openView(app.id, views[app.id]?.props ?? app.props);
         }
@@ -358,7 +364,7 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
                 <div className="brand">wyco</div>
                 <ul className="apps">
                     {(apps ?? []).map((app) => {
-                        const review = !app.frozen || app.requires_reapproval;
+                        const review = app.requires_reapproval;
                         const count = unread.filter((n) => n.app_id === app.id).length;
                         return (
                             <li key={app.id}>
@@ -429,7 +435,7 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
                 {page === "sources" && (
                     <SourcesPage sources={daemon.sources} caps={caps} access={pending.agent_access} attestation={daemon.attestation} />
                 )}
-                {page === "history" && <HistoryPage nameOf={nameOf} />}
+                {page === "history" && <HistoryPage apps={apps ?? []} caps={caps} nameOf={nameOf} />}
 
                 {/* Hidden rather than removed, so views keep running while another page is shown */}
                 <div className="workspace" hidden={page !== "workspace"}>

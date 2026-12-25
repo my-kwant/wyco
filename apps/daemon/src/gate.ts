@@ -22,24 +22,83 @@ import {
     mergeConstraintSchemas,
     type GeneratedComponentEnvironment,
 } from "./codegen.js";
-import { agentCallPolicy, requiredConfirmationForApp } from "./difc.js";
+import { agentCallPolicy, maxConfirmation, requiredConfirmationForApp } from "./difc.js";
 import { projectValue } from "./projector.js";
 import { SlidingWindowRateLimiter } from "./ratelimit.js";
 import { CapabilityRegistry, type RegisteredCapability } from "./registry.js";
-import type { DiskAppStore } from "./storage.js";
+import {
+    RevisionError,
+    RevisionStore,
+    canonicalJson,
+    type Revision,
+    type RevisionDecision,
+    type RevisionListing,
+    type RevisionProposal,
+    type RevisionStatus,
+} from "./revisions.js";
+import type { DiskAppStore, PersistedAppRecord } from "./storage.js";
 import { SchemaValidator } from "./validator.js";
 
+/** The parts of a revision needed to run it. */
+export type RunnableRevision = Pick<Revision, "id" | "manifest" | "files" | "view_check">;
+
+export interface WaitingUpdate {
+    revision: RunnableRevision;
+    /** How it widens access compared with the active revision. */
+    reasons: string[];
+}
+
+/**
+ * An application in three separate parts. The agent works on the draft. A draft that is complete
+ * and builds becomes an update, and waits if the user has to decide. Only `active` ever runs.
+ */
 export interface AppRecord {
     id: string;
     lifecycle: ApplicationLifecycle;
+
+    /** The draft: the agent's latest manifest and source, which may be unfinished. */
     plannedManifest: ApplicationManifest;
-    frozenManifest: ApplicationManifest | null;
     environments: Partial<Record<"view" | "watcher", GeneratedComponentEnvironment>>;
     sources: { watcher?: string; view?: string };
+
+    waiting: WaitingUpdate | null;
+    active: RunnableRevision | null;
+    /** The user turned down the latest update, and the agent has not sent another. */
+    lastUpdateDeclined: boolean;
+
     props: Record<string, unknown>;
-    requiresReapproval: boolean;
-    escalationReasons: string[];
     updatedAt: number;
+}
+
+/** One entry in an app's list of updates. Trusted Shell only. */
+export interface RevisionSummary {
+    id: string;
+    number: number;
+    created_at: number;
+    origin: Revision["origin"];
+    /** `unfinished` was saved before all its code was written, so it can never be approved. */
+    status: RevisionStatus | "unfinished";
+    decision: RevisionDecision | null;
+    view_check: Revision["view_check"] | null;
+    /** Missing when the saved files are damaged. */
+    version: string | null;
+    /** Compared with the revision it was made from, or null when there is none to compare. */
+    changes: RevisionChanges | null;
+}
+
+export interface RevisionChanges {
+    /** Why it needed a decision. Empty when it asks for no more access. */
+    reasons: string[];
+    /** Capabilities it no longer uses. */
+    removed: string[];
+    /** Components whose source was added, changed or removed. */
+    components: string[];
+}
+
+export interface SubmitUpdateResult {
+    status: "active" | "awaiting_approval";
+    revision: RunnableRevision;
+    reasons: string[];
 }
 
 export interface ViewJsonEntry {
@@ -109,6 +168,12 @@ export function diffManifestEscalation(
             }
         }
 
+        const prevConfirm = prevCap.confirm ?? "none";
+        const nextConfirm = nextCap.confirm ?? "none";
+        if (maxConfirmation(nextConfirm, prevConfirm) !== nextConfirm) {
+            reasons.push(`Asks you less often before using "${nextCap.id}"`);
+        }
+
         if (
             nextCap.max_calls_per_minute !== prevCap.max_calls_per_minute &&
             (nextCap.max_calls_per_minute === undefined ||
@@ -143,9 +208,24 @@ export function diffManifestEscalation(
         }
     }
 
+    const prevView = previous.components.view;
+    const nextView = next.components.view;
+    if (prevView && nextView) {
+        const prevStreams = new Set(prevView.allowed_streams);
+        for (const streamId of nextView.allowed_streams ?? []) {
+            if (!prevStreams.has(streamId)) {
+                reasons.push(`Expanded view.allowed_streams with "${streamId}"`);
+            }
+        }
+    }
+
+    // Removing the program, or adding one, is not a change to what an existing one may output
+    const prevWatcher = previous.components.watcher;
+    const nextWatcher = next.components.watcher;
     if (
-        JSON.stringify(previous.components.watcher?.output_schema ?? null) !==
-        JSON.stringify(next.components.watcher?.output_schema ?? null)
+        prevWatcher &&
+        nextWatcher &&
+        JSON.stringify(prevWatcher.output_schema) !== JSON.stringify(nextWatcher.output_schema)
     ) {
         reasons.push("Changed watcher.output_schema");
     }
@@ -202,6 +282,7 @@ export class WycoGate {
     readonly rateLimiter: SlidingWindowRateLimiter;
     readonly audit: AuditLog;
     readonly store?: DiskAppStore;
+    private readonly revisions?: RevisionStore;
 
     private readonly apps = new Map<string, AppRecord>();
     private readonly viewJsonEntries: ViewJsonEntry[] = [];
@@ -218,6 +299,7 @@ export class WycoGate {
         this.rateLimiter = opts.rateLimiter ?? new SlidingWindowRateLimiter();
         this.audit = opts.audit ?? new AuditLog();
         this.store = opts.store;
+        this.revisions = opts.store && new RevisionStore(opts.store.rootDir);
         this.notifyRateLimitPerMinute = opts.notifyRateLimitPerMinute ?? 30;
     }
 
@@ -225,45 +307,32 @@ export class WycoGate {
     hydrateFromStore(): AppRecord[] {
         if (!this.store) return [];
         const persisted = this.store.loadAllApps();
-        const descriptors = this.effectiveDescriptors();
         const restored: AppRecord[] = [];
 
         for (const item of persisted) {
-            const environments: Partial<Record<"view" | "watcher", GeneratedComponentEnvironment>> = {};
+            let environments: AppRecord["environments"] = {};
             try {
-                if (item.plannedManifest.components.view) {
-                    environments.view = generateComponentEnvironment(
-                        item.plannedManifest,
-                        "view",
-                        descriptors,
-                    );
-                }
-                if (item.plannedManifest.components.watcher) {
-                    environments.watcher = generateComponentEnvironment(
-                        item.plannedManifest,
-                        "watcher",
-                        descriptors,
-                    );
-                }
+                environments = this.generateEnvironments(item.plannedManifest);
             } catch {
                 // Keep app recallable even if a referenced MCP server is currently offline
             }
 
-            // Re-derive pending escalations so a restart cannot hide one from the user
-            const escalationReasons = item.frozenManifest
-                ? diffManifestEscalation(item.frozenManifest, item.plannedManifest, descriptors)
-                : [];
+            const revisions = this.loadRevisions(item);
+            if (!revisions) {
+                continue;
+            }
 
+            const { active, waiting, lastUpdateDeclined } = revisions;
             const record: AppRecord = {
                 id: item.id,
-                lifecycle: item.lifecycle,
+                lifecycle: active && item.lifecycle === "planned" ? "approved" : item.lifecycle,
                 plannedManifest: item.plannedManifest,
-                frozenManifest: item.frozenManifest,
                 environments,
                 sources: item.sources,
+                waiting: waiting && this.waitingUpdate(active, waiting),
+                active,
+                lastUpdateDeclined,
                 props: item.props,
-                requiresReapproval: item.frozenManifest === null || escalationReasons.length > 0,
-                escalationReasons,
                 updatedAt: item.updated_at,
             };
             this.apps.set(record.id, record);
@@ -271,6 +340,51 @@ export class WycoGate {
         }
 
         return restored;
+    }
+
+    /**
+     * An app's saved revisions, importing it first if it has none yet. Returns null when they are
+     * damaged: running a different version than the user approved would be worse than not running.
+     */
+    private loadRevisions(item: PersistedAppRecord): {
+        active: RunnableRevision | null;
+        waiting: RunnableRevision | null;
+        lastUpdateDeclined: boolean;
+    } | null {
+        if (!this.revisions) {
+            return { active: null, waiting: null, lastUpdateDeclined: false };
+        }
+
+        try {
+            this.revisions.importApp(item);
+            const active = this.revisions.active(item.id);
+            const waiting = this.revisions.waiting(item.id);
+
+            // An imported plan may have been saved before all its code was written
+            const isComplete =
+                waiting !== null &&
+                Object.keys(waiting.manifest.components).every((name) => name in waiting.files);
+            const [latest] = this.revisions.list(item.id);
+            return {
+                active,
+                waiting: isComplete ? waiting : null,
+                lastUpdateDeclined: latest?.status === "declined",
+            };
+        } catch (err) {
+            if (!(err instanceof RevisionError)) {
+                throw err;
+            }
+            console.error(`wyco daemon could not load "${item.id}": ${err.message}`);
+            return null;
+        }
+    }
+
+    /** Works out the reasons each time, so a restart cannot hide one from the user. */
+    private waitingUpdate(active: RunnableRevision | null, revision: RunnableRevision): WaitingUpdate {
+        const reasons = active
+            ? diffManifestEscalation(active.manifest, revision.manifest, this.registry.descriptorsMap())
+            : [];
+        return { revision, reasons };
     }
 
     /** Returns true if an app declares any sensitive, mutating, or destructive capability. */
@@ -306,17 +420,26 @@ export class WycoGate {
      * capability-free manifest cannot unlock props on the approved app that is still running.
      */
     private isRecordPrivileged(record: AppRecord): boolean {
-        return (
-            this.isAppPrivileged(record.plannedManifest) ||
-            (record.frozenManifest !== null && this.isAppPrivileged(record.frozenManifest))
-        );
+        const manifests = [
+            record.plannedManifest,
+            record.waiting?.revision.manifest,
+            record.active?.manifest,
+        ];
+        return manifests.some((m) => m !== undefined && this.isAppPrivileged(m));
     }
 
-    /** Digest of exactly what the shell displays for approval. */
+    /** The manifest to show for an app: the one waiting for a decision, or else the one in force. */
+    shownManifest(record: AppRecord): ApplicationManifest {
+        const shown = record.waiting?.revision ?? record.active;
+        return shown?.manifest ?? record.plannedManifest;
+    }
+
+    /** Digest of exactly what the shell displays for approval, including which revision it is. */
     approvalDigest(record: AppRecord): string {
+        const revisionId = record.waiting?.revision.id ?? null;
         return crypto
             .createHash("sha256")
-            .update(JSON.stringify([record.plannedManifest, record.props]))
+            .update(JSON.stringify([revisionId, this.shownManifest(record), record.props]))
             .digest("hex");
     }
 
@@ -332,16 +455,88 @@ export class WycoGate {
         return this.shellErrors.map((e) => ({ ...e }));
     }
 
-    /** Saves compiled source files onto the app record and disk store. */
-    recordAppSource(appId: string, sources: { watcher?: string; view?: string }): AppRecord {
+    /** Keeps the agent's source in the draft. Nothing that runs reads it. */
+    saveDraft(appId: string, sources: { watcher?: string; view?: string }): AppRecord {
+        const record = this.mustGetApp(appId);
+        record.sources = { ...record.sources, ...sources };
+        record.updatedAt = Date.now();
+        this.persistApp(record);
+        return record;
+    }
+
+    /**
+     * Saves a complete, built update as a revision. It becomes active at once when it needs no more
+     * access than the active one. Otherwise it waits, in place of any update that waited before.
+     */
+    submitUpdate(appId: string, update: RevisionProposal & { actorId?: string }): SubmitUpdateResult {
+        const record = this.mustGetApp(appId);
+        const parent = record.active;
+        if (update.parentId !== (parent?.id ?? null)) {
+            throw new RevisionError("STALE_PARENT", `"${appId}" was updated since this change was made`);
+        }
+
+        const revision = this.saveRevision(appId, update);
+        const waiting = this.waitingUpdate(parent, revision);
+        record.waiting = waiting;
+        record.lastUpdateDeclined = false;
+
+        if (parent === null || waiting.reasons.length > 0) {
+            record.updatedAt = Date.now();
+            this.persistApp(record);
+            return { status: "awaiting_approval", revision, reasons: waiting.reasons };
+        }
+
+        this.activateWaiting(record, waiting, "policy");
+        this.audit.record({
+            actor: "agent",
+            actor_id: update.actorId ?? "agent",
+            purpose: revision.manifest.purpose,
+            action: `activate_revision:${appId}`,
+            outcome: "granted",
+            details: {
+                revision_id: revision.id,
+                parent_id: parent.id,
+                version: revision.manifest.version,
+            },
+        });
+        return { status: "active", revision, reasons: [] };
+    }
+
+    private saveRevision(appId: string, proposal: RevisionProposal): RunnableRevision {
+        if (this.revisions) {
+            return this.revisions.propose(appId, proposal);
+        }
+        return {
+            id: `rev_${crypto.randomUUID()}`,
+            manifest: structuredClone(proposal.manifest),
+            files: structuredClone(proposal.files),
+            view_check: proposal.viewCheck,
+        };
+    }
+
+    /** The only place that changes what runs. */
+    private activateWaiting(
+        record: AppRecord,
+        { revision }: WaitingUpdate,
+        by: RevisionDecision["by"],
+    ): void {
+        // First, because this fails if the saved revision was damaged or replaced
+        this.revisions?.activate(record.id, revision.id, by);
+
+        record.active = revision;
+        record.waiting = null;
+        if (record.lifecycle !== "running") {
+            record.lifecycle = "approved";
+        }
+        record.updatedAt = Date.now();
+        this.persistApp(record);
+    }
+
+    private mustGetApp(appId: string): AppRecord {
         const record = this.apps.get(appId);
         if (!record) {
             throw new Error(`Application "${appId}" not found`);
         }
-        if (sources.watcher !== undefined) record.sources.watcher = sources.watcher;
-        if (sources.view !== undefined) record.sources.view = sources.view;
-        record.updatedAt = Date.now();
-        this.persistApp(record);
         return record;
     }
 
@@ -368,7 +563,7 @@ export class WycoGate {
                 required: "per_invocation",
                 target: params.appId,
                 actorId: params.actorId ?? "agent",
-                purpose: check.record.plannedManifest.purpose,
+                purpose: this.shownManifest(check.record).purpose,
                 input: { props: params.props, open: params.open ?? false },
             });
             return { status: "awaiting_approval", required_confirmation: "per_invocation", request_id };
@@ -395,7 +590,9 @@ export class WycoGate {
         const record = this.apps.get(appId);
         if (!record) return fail("APP_NOT_FOUND", `Application "${appId}" not found`);
 
-        const view = record.plannedManifest.components.view;
+        // An update that is not running yet must not decide which values the running view accepts
+        const manifest = record.active?.manifest ?? this.shownManifest(record);
+        const view = manifest.components.view;
         if (!view) return fail("NO_VIEW", `Application "${appId}" has no view component`);
 
         if (view.props_schema) {
@@ -417,7 +614,7 @@ export class WycoGate {
         this.audit.record({
             actor: "agent",
             actor_id: actorId,
-            purpose: record.plannedManifest.purpose,
+            purpose: this.shownManifest(record).purpose,
             action: `update_props:${record.id}`,
             outcome: "granted",
             details: { privileged: this.isRecordPrivileged(record) },
@@ -431,7 +628,7 @@ export class WycoGate {
     /** Short listing for agents: enough to pick an app, without manifests or runtime state. */
     listAppsForAgent() {
         return [...this.apps.values()].map((record) => {
-            const { name, version, purpose, capabilities, components } = record.plannedManifest;
+            const { name, version, purpose, capabilities, components } = this.shownManifest(record);
             const propsSchema = components.view?.props_schema;
             return {
                 id: record.id,
@@ -443,7 +640,8 @@ export class WycoGate {
                 components: Object.keys(components),
                 ...(propsSchema ? { props_schema: structuredClone(propsSchema) } : {}),
                 // The listed access is only proposed until the user approves it
-                ...(record.requiresReapproval ? { awaiting_approval: true } : {}),
+                ...(record.waiting ? { awaiting_approval: true } : {}),
+                ...(record.lastUpdateDeclined ? { last_update_declined: true } : {}),
             };
         });
     }
@@ -458,7 +656,8 @@ export class WycoGate {
         return {
             id: record.id,
             lifecycle: record.lifecycle,
-            frozen: record.frozenManifest !== null,
+            frozen: record.active !== null,
+            last_update_declined: record.lastUpdateDeclined,
             privileged: this.isRecordPrivileged(record),
             manifest: structuredClone(record.plannedManifest),
             sources: structuredClone(record.sources),
@@ -474,11 +673,25 @@ export class WycoGate {
             id: record.id,
             lifecycle: record.lifecycle,
             plannedManifest: record.plannedManifest,
-            frozenManifest: record.frozenManifest,
+            frozenManifest: record.active?.manifest ?? null,
             props: record.props,
             sources: record.sources,
             updated_at: record.updatedAt,
         });
+    }
+
+    /** Type declarations for each component. Throws if a capability it uses is not available. */
+    private generateEnvironments(manifest: ApplicationManifest): AppRecord["environments"] {
+        const descriptors = this.effectiveDescriptors();
+
+        const environments: AppRecord["environments"] = {};
+        if (manifest.components.view) {
+            environments.view = generateComponentEnvironment(manifest, "view", descriptors);
+        }
+        if (manifest.components.watcher) {
+            environments.watcher = generateComponentEnvironment(manifest, "watcher", descriptors);
+        }
+        return environments;
     }
 
     private effectiveDescriptors(): Map<string, CapabilityDescriptor> {
@@ -534,40 +747,25 @@ export class WycoGate {
             }
         }
 
-        const effectiveDescriptors = this.effectiveDescriptors();
-
-        const environments: Partial<Record<"view" | "watcher", GeneratedComponentEnvironment>> = {};
-        if (manifest.components.view) {
-            environments.view = generateComponentEnvironment(
-                manifest,
-                "view",
-                effectiveDescriptors,
-            );
-        }
-        if (manifest.components.watcher) {
-            environments.watcher = generateComponentEnvironment(
-                manifest,
-                "watcher",
-                effectiveDescriptors,
-            );
-        }
-
+        const environments = this.generateEnvironments(manifest);
         const existing = this.apps.get(manifest.id);
-        const escalationReasons = existing?.frozenManifest
-            ? diffManifestEscalation(existing.frozenManifest, manifest, descriptors)
+        const active = existing?.active ?? null;
+        const escalationReasons = active
+            ? diffManifestEscalation(active.manifest, manifest, descriptors)
             : [];
-        const requiresReapproval = !existing?.frozenManifest || escalationReasons.length > 0;
+        const requiresReapproval = active === null || escalationReasons.length > 0;
 
+        // Only the draft changes: what runs, and what waits for the user, stay as they are
         const record: AppRecord = {
             id: manifest.id,
-            lifecycle: "planned",
+            lifecycle: existing?.lifecycle ?? "planned",
             plannedManifest: manifest,
-            frozenManifest: existing?.frozenManifest ?? null,
             environments,
             sources: existing?.sources ?? {},
+            waiting: existing?.waiting ?? null,
+            active,
+            lastUpdateDeclined: existing?.lastUpdateDeclined ?? false,
             props: existing?.props ?? {},
-            requiresReapproval,
-            escalationReasons,
             updatedAt: Date.now(),
         };
         this.apps.set(manifest.id, record);
@@ -575,7 +773,7 @@ export class WycoGate {
 
         return {
             manifest,
-            lifecycle: record.lifecycle,
+            lifecycle: "planned",
             environments,
             requires_reapproval: requiresReapproval,
             escalation_reasons: escalationReasons,
@@ -583,38 +781,157 @@ export class WycoGate {
     }
 
     /**
-     * Freezes the planned manifest. Pass the digest the user was shown so a plan swapped in
+     * Activates the waiting update. Pass the digest the user was shown so an update swapped in
      * between display and click is rejected.
      */
     approveApp(appId: string, expectedDigest?: string): { app: AppRecord; decision: DecisionRecord } {
-        const record = this.apps.get(appId);
-        if (!record) {
-            throw new Error(`Application "${appId}" not found`);
-        }
-        if (expectedDigest !== undefined && expectedDigest !== this.approvalDigest(record)) {
-            throw new ApprovalError("CONFLICT", "The application changed since it was displayed");
-        }
+        const record = this.mustGetApp(appId);
+        const waiting = this.updateToDecide(record, expectedDigest);
 
-        record.frozenManifest = structuredClone(record.plannedManifest);
-        record.lifecycle = "approved";
-        record.requiresReapproval = false;
-        record.escalationReasons = [];
+        this.activateWaiting(record, waiting, "user");
+        const { id: revisionId, manifest } = waiting.revision;
+
+        const decision = this.audit.record({
+            actor: "app",
+            actor_id: appId,
+            purpose: manifest.purpose,
+            action: "approve_manifest",
+            outcome: "granted",
+            details: {
+                revision_id: revisionId,
+                version: manifest.version,
+                capabilities: manifest.capabilities.map((c) => `${c.id}@${c.tier}`),
+            },
+        });
+
+        return { app: record, decision };
+    }
+
+    /**
+     * Turns down the waiting update, and leaves what runs as it is. The saved revision stays in the
+     * list of updates. Takes the digest the user was shown, like `approveApp`.
+     */
+    declineUpdate(appId: string, expectedDigest?: string): { app: AppRecord; decision: DecisionRecord } {
+        const record = this.mustGetApp(appId);
+        const { revision } = this.updateToDecide(record, expectedDigest);
+
+        this.revisions?.decline(appId, revision.id);
+        record.waiting = null;
+        record.lastUpdateDeclined = true;
+        this.dropDeclinedDraft(record, revision);
         record.updatedAt = Date.now();
         this.persistApp(record);
 
         const decision = this.audit.record({
             actor: "app",
             actor_id: appId,
-            purpose: record.frozenManifest.purpose,
-            action: "approve_manifest",
-            outcome: "granted",
-            details: {
-                version: record.frozenManifest.version,
-                capabilities: record.frozenManifest.capabilities.map((c) => `${c.id}@${c.tier}`),
-            },
+            purpose: revision.manifest.purpose,
+            action: "decline_update",
+            outcome: "denied",
+            details: { revision_id: revision.id, version: revision.manifest.version },
         });
-
         return { app: record, decision };
+    }
+
+    /**
+     * Without this, the agent's next small fix would be built on the declined manifest, and ask for
+     * the same access again. A newer plan is kept, and so is a new app, which has nothing to go
+     * back to.
+     */
+    private dropDeclinedDraft(record: AppRecord, declined: RunnableRevision): void {
+        const { active, plannedManifest } = record;
+        if (!active || canonicalJson(plannedManifest) !== canonicalJson(declined.manifest)) {
+            return;
+        }
+
+        record.plannedManifest = structuredClone(active.manifest);
+        record.sources = {
+            watcher: active.files.watcher?.source,
+            view: active.files.view?.source,
+        };
+        try {
+            record.environments = this.generateEnvironments(active.manifest);
+        } catch {
+            // Its source may be offline. The agent gets new declarations when it plans again
+            record.environments = {};
+        }
+    }
+
+    private updateToDecide(record: AppRecord, expectedDigest: string | undefined): WaitingUpdate {
+        if (expectedDigest !== undefined && expectedDigest !== this.approvalDigest(record)) {
+            throw new ApprovalError("CONFLICT", "The application changed since it was displayed");
+        }
+        if (!record.waiting) {
+            throw new ApprovalError("CONFLICT", "The application has no finished update to decide on");
+        }
+        return record.waiting;
+    }
+
+    /** The latest updates, newest first, with what each one changed. */
+    listRevisions(appId: string, limit = 10): RevisionSummary[] {
+        const record = this.mustGetApp(appId);
+        const { revisions } = this;
+        if (!revisions) {
+            return [];
+        }
+
+        const read = new Map<string, Revision | null>();
+        const contentsOf = (revisionId: string): Revision | null => {
+            let revision = read.get(revisionId);
+            if (revision === undefined) {
+                revision = this.readRevision(revisions, appId, revisionId);
+                read.set(revisionId, revision);
+            }
+            return revision;
+        };
+
+        return revisions.list(appId).slice(0, limit).map((listing) => {
+            const revision = contentsOf(listing.id);
+            const parent = listing.parent_id ? contentsOf(listing.parent_id) : null;
+            return {
+                id: listing.id,
+                number: listing.number,
+                created_at: listing.created_at,
+                origin: listing.origin,
+                status: this.shownStatus(record, listing),
+                decision: listing.decision,
+                view_check: listing.view_check ?? null,
+                version: revision?.manifest.version ?? null,
+                changes: revision && parent && this.changesBetween(parent, revision),
+            };
+        });
+    }
+
+    private readRevision(revisions: RevisionStore, appId: string, revisionId: string): Revision | null {
+        try {
+            return revisions.get(appId, revisionId);
+        } catch (err) {
+            if (err instanceof RevisionError) {
+                return null;
+            }
+            throw err;
+        }
+    }
+
+    private shownStatus(record: AppRecord, { id, status }: RevisionListing): RevisionSummary["status"] {
+        const canBeDecided = record.waiting?.revision.id === id;
+        return status === "waiting" && !canBeDecided ? "unfinished" : status;
+    }
+
+    private changesBetween(before: Revision, after: Revision): RevisionChanges {
+        const kept = new Set(after.manifest.capabilities.map((grant) => grant.id));
+        const removed = before.manifest.capabilities.filter((grant) => !kept.has(grant.id));
+
+        const names = new Set([...Object.keys(before.files), ...Object.keys(after.files)]);
+        const components = [...names].filter(
+            (name) => before.files[name]?.source !== after.files[name]?.source,
+        );
+
+        return {
+            reasons: this.waitingUpdate(before, after).reasons,
+            removed: removed.map((grant) => grant.id),
+            components,
+        };
     }
 
     /**
@@ -626,14 +943,14 @@ export class WycoGate {
         value: unknown,
     ): { ok: true; signal: Signal<unknown> } | { ok: false; code: string; errors: string[] } {
         const app = this.apps.get(appId);
-        if (!app?.frozenManifest) {
+        if (!app?.active) {
             return {
                 ok: false,
                 code: "APP_NOT_APPROVED",
                 errors: [`Application "${appId}" is not approved`],
             };
         }
-        const watcher = app.frozenManifest.components.watcher;
+        const watcher = app.active.manifest.components.watcher;
         if (!watcher) {
             return {
                 ok: false,
@@ -647,7 +964,7 @@ export class WycoGate {
             this.audit.record({
                 actor: "app",
                 actor_id: appId,
-                purpose: app.frozenManifest.purpose,
+                purpose: app.active.manifest.purpose,
                 action: "watcher_emit",
                 outcome: "denied",
                 details: { reason: "invalid_output", error_count: validation.errors.length },
@@ -659,7 +976,7 @@ export class WycoGate {
             };
         }
 
-        const grantsById = new Map(app.frozenManifest.capabilities.map((g) => [g.id, g]));
+        const grantsById = new Map(app.active.manifest.capabilities.map((g) => [g.id, g]));
         const sources: SignalSource[] = [];
         for (const capId of watcher.allowed_capabilities) {
             const cap = this.registry.get(capId)?.descriptor;
@@ -735,7 +1052,7 @@ export class WycoGate {
         nowMs?: number;
     }): Promise<GateInvokeResult> {
         const app = this.apps.get(params.appId);
-        if (!app?.frozenManifest) {
+        if (!app?.active) {
             return {
                 status: "error",
                 code: "APP_NOT_APPROVED",
@@ -743,7 +1060,7 @@ export class WycoGate {
             };
         }
 
-        const manifest = app.frozenManifest;
+        const manifest = app.active.manifest;
         const comp = manifest.components[params.component];
         if (!comp) {
             return {
@@ -898,7 +1215,7 @@ export class WycoGate {
         | { status: "error"; code: string; message: string }
     > {
         const app = this.apps.get(params.appId);
-        if (!app?.frozenManifest) {
+        if (!app?.active) {
             return {
                 status: "error",
                 code: "APP_NOT_APPROVED",
@@ -906,7 +1223,7 @@ export class WycoGate {
             };
         }
 
-        const manifest = app.frozenManifest;
+        const manifest = app.active.manifest;
         const comp = manifest.components[params.component];
         if (!comp) {
             return {

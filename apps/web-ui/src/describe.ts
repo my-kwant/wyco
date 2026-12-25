@@ -4,6 +4,7 @@ import type {
     JsonSchema,
     ManifestCapabilityGrant,
 } from "@wyco/core";
+import type { RevisionSummary } from "./api.js";
 
 /** Plain-language and field-level descriptions of what a capability discloses. */
 
@@ -150,4 +151,56 @@ const INVISIBLE =
 /** Makes characters that could hide or reorder text visible, so a preview shows what is there. */
 export function reveal(text: string): string {
     return text.replace(INVISIBLE, (c) => `⟨U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}⟩`);
+}
+
+/** What became of an update, in one line. */
+export function revisionOutcome({ status, decision, origin }: RevisionSummary): string {
+    const byUser = decision?.by === "user";
+    let allowed = byUser ? "You allowed it." : "It needed no more access, so you weren't asked.";
+    if (origin === "imported") {
+        allowed = "You allowed it before wyco kept a list of updates.";
+    }
+
+    switch (status) {
+        case "active":
+            return `In use now. ${allowed}`;
+        case "previous":
+            return `Used before. ${allowed}`;
+        case "waiting":
+            return "Waiting for you to decide.";
+        case "declined":
+            return "You declined it. It never ran.";
+        case "replaced":
+            return "A newer update took its place before you decided. It never ran.";
+        case "unfinished":
+            return "The agent never finished it. It never ran.";
+    }
+}
+
+const COMPONENT_NAMES: Record<string, string> = {
+    view: "what you see",
+    watcher: "its background program",
+};
+
+/** What an update changed, one line each. */
+export function changeLines(revision: RevisionSummary, labelOf: (capabilityId: string) => string): string[] {
+    const { changes, version, view_check: viewCheck } = revision;
+    const lines: string[] = [];
+
+    if (version === null) {
+        lines.push("Its saved files are damaged, so wyco won't run it.");
+    }
+    if (changes) {
+        lines.push(...changes.reasons);
+        lines.push(...changes.removed.map((id) => `No longer uses: ${labelOf(id)}`));
+
+        if (changes.components.length > 0) {
+            const names = changes.components.map((name) => COMPONENT_NAMES[name] ?? name);
+            lines.push(`New code for ${names.join(" and ")}`);
+        }
+    }
+    if (viewCheck === "not_checked") {
+        lines.push("wyco couldn't test its view");
+    }
+    return lines;
 }

@@ -9,6 +9,7 @@ import {
     WycoGate,
     createDaemonApp,
 } from "../dist/index.js";
+import { submitStub } from "./helpers.ts";
 
 describe("M6: Agent-seeded props views, DIFC props guard, disk persistence & cross-agent recall", () => {
     it("compiles a zero-capability agent-data view with ViewProps, persists across restart, and recalls cleanly", async () => {
@@ -198,6 +199,7 @@ export default function CompareView(props: ViewProps): JSX.Element {
                 },
             },
         });
+        submitStub(gate, "app_priv_viewer");
         gate.approveApp("app_priv_viewer");
 
         // The daemon needs no history: a fresh agent is held too

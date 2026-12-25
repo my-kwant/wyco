@@ -93,6 +93,11 @@ export class WorkerSupervisor {
         );
     }
 
+    /** Drops what an older version of a program sent, which a newer view may not understand. */
+    forgetEmissions(appId: string): void {
+        this.recentEmissions.delete(`${appId}:watcher`);
+    }
+
     subscribeStream(appId: string, streamId: string, listener: StreamListener): () => void {
         const key = `${appId}:${streamId}`;
         let set = this.streamListeners.get(key);
@@ -115,10 +120,10 @@ export class WorkerSupervisor {
 
     startWatcher(appId: string, bundledCode: string): void {
         const app = this.gate.getApp(appId);
-        if (!app?.frozenManifest) {
+        if (!app?.active) {
             throw new Error(`Application "${appId}" must be approved before starting watcher`);
         }
-        if (!app.frozenManifest.components.watcher) {
+        if (!app.active.manifest.components.watcher) {
             throw new Error(`Application "${appId}" has no watcher component`);
         }
         if (this.workers.has(appId)) {

@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
+import os from "node:os";
+import path from "node:path";
 import { after, describe, it } from "node:test";
 import type { ApplicationManifest } from "@wyco/core";
 import { bundleViewComponent, compileAndBundleWatcher } from "../dist/compiler.js";
@@ -79,17 +82,34 @@ export default function V() {
     return <p>{a.map(String)}</p>;
 }`,
         );
-        assert.equal(r.status, "problems");
+        assert.equal(r.status, "broken");
         assert.match(r.problems!.join(), /reading 'map'/);
     });
 
     it("reports a blank view", async () => {
         const r = await render(`export default function V() { return null; }`);
+        assert.equal(r.status, "broken");
         assert.deepEqual(r.problems, ["Nothing is visible."]);
     });
 
+    it("does not call a view broken while it still shows something", async () => {
+        const r = await render(`
+import { useEffect } from "react";
+
+export default function V() {
+    useEffect(() => {
+        void Promise.reject(new Error("one part failed"));
+    }, []);
+    return <p>The rest works</p>;
+}`);
+        assert.equal(r.status, "problems");
+        assert.match(r.problems!.join(), /one part failed/);
+    });
+
     it("reports a chart that draws no data", async () => {
-        assert.match((await render(chart("missing"))).problems!.join(), /1 chart\(s\) show no data/);
+        const r = await render(chart("missing"));
+        assert.equal(r.status, "problems");
+        assert.match(r.problems!.join(), /1 chart\(s\) show no data/);
     });
 
     it("reports a view that never stops", async () => {
@@ -102,6 +122,7 @@ export default function V() {
     }, []);
     return <p>x</p>;
 }`);
+        assert.equal(r.status, "broken");
         assert.match(r.problems!.join(), /stopped responding/);
     });
 });
@@ -369,6 +390,27 @@ export default function V(p: ViewProps) {
         }
     });
 
+    it("does not blame the view when the computer is too busy", needsBrowser, async (t) => {
+        // The view never finishes, and the browser that opens the plain view starts too late
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wyco-slow-"));
+        t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+        const slow = path.join(dir, "chrome");
+        fs.writeFileSync(
+            slow,
+            `#!/bin/sh\n[ -e "${dir}/used" ] && sleep 4\ntouch "${dir}/used"\nexec "${findBrowser()}" "$@"\n`,
+            { mode: 0o755 },
+        );
+
+        const { post } = setup(new RenderChecker(() => slow));
+        await post("/apps/plan", { ...manifest() });
+        const { status, body } = await post("/apps/app_t/source", {
+            view: `export default function V() { for (;;) {} return <p>x</p>; }`,
+        });
+        assert.equal(status, 200, JSON.stringify(body));
+        assert.equal(body.render.status, "not_checked");
+        assert.match(body.render.reason, /too busy/);
+    });
+
     it("starts a new browser when the last one has died", needsBrowser, async () => {
         const checker = new RenderChecker();
         const { post } = setup(checker);
@@ -412,6 +454,7 @@ export default function V() {
             assert.equal(sent.text, "hello", JSON.stringify(sent));
 
             const left = await trying(`location.href = "${url}/navigate";`);
+            assert.equal(left.status, "broken");
             assert.match(left.problems!.join(), /tried to open another page/);
 
             assert.deepEqual(hits, []);

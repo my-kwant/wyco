@@ -191,6 +191,14 @@ summary { cursor: pointer; }
 .tiers button { min-height: 30px; padding: 0 11px; border-radius: 7px; font-size: 14px; }
 .tiers button:hover { background: var(--hover); }
 .tiers button[aria-pressed="true"] { background: var(--ink); color: var(--panel); }
+.page section details { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 12px; }
+.page section summary { font-weight: 600; }
+.updates { display: grid; gap: 14px; margin-top: 12px; }
+.update { border-inline-start: 3px solid var(--line); padding-inline-start: 12px; display: grid; gap: 4px; font-size: 14px; }
+.update[data-status="active"] { border-color: var(--accent); }
+.update[data-status="waiting"] { border-color: var(--ask); }
+.update > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+.update time { color: var(--muted); font-size: 13px; }
 .history { width: 100%; border-collapse: collapse; background: var(--panel); border-radius: 12px; font-size: 14px; }
 .history th, .history td { padding: 8px 14px; border-bottom: 1px solid var(--line); white-space: nowrap; }
 

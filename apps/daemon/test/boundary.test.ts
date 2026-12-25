@@ -11,6 +11,7 @@ import {
     WycoGate,
     createDaemonApp,
 } from "../dist/index.js";
+import { submitStub } from "./helpers.ts";
 
 type Json = Record<string, any>;
 
@@ -107,6 +108,7 @@ describe("M6.5 forged approval", () => {
     it("requires the shell role for every route that decides or reads runtime data", async () => {
         const { agent, shell, client, gate } = setup();
         gate.planApp(manifest([]));
+        submitStub(gate, "app");
         const digest = gate.approvalDigest(gate.getApp("app")!);
         const anonymous = client(null);
         const wrong = client("not-a-token");
@@ -134,7 +136,7 @@ describe("M6.5 forged approval", () => {
             assert.equal((await wrong(method, route, body)).status, 401, route);
             assert.equal((await agent(method, route, body)).status, 403, route);
         }
-        assert.equal(gate.getApp("app")!.frozenManifest, null);
+        assert.equal(gate.getApp("app")!.active, null);
 
         assert.equal((await shell("POST", "/apps/app/approve", { digest })).status, 200);
     });
@@ -157,11 +159,13 @@ describe("M6.5 forged approval", () => {
     it("rejects an approval when the plan changed after it was displayed", async () => {
         const { shell, gate } = setup();
         gate.planApp(manifest([]));
+        submitStub(gate, "app");
         const seen = gate.approvalDigest(gate.getApp("app")!);
         gate.planApp(manifest(["t.read"]));
+        submitStub(gate, "app");
         assert.equal((await shell("POST", "/apps/app/approve", { digest: seen })).status, 409);
         assert.equal((await shell("POST", "/apps/app/approve", {})).status, 400);
-        assert.equal(gate.getApp("app")!.frozenManifest, null);
+        assert.equal(gate.getApp("app")!.active, null);
     });
 
     it("pairs a browser once per code and keeps it paired across restarts", async () => {
@@ -228,6 +232,7 @@ describe("M6.5 self-asserted confirmation", () => {
     it("binds a view confirmation to one exact call", async () => {
         const { shell, gate, calls } = setup();
         gate.planApp(manifest(["t.wipe"]));
+        submitStub(gate, "app");
         gate.approveApp("app");
         const invoke = (input: unknown, confirmation_id?: string) =>
             shell("POST", "/invoke/app", {
@@ -355,6 +360,7 @@ describe("M6.5 props steering and audit contents", () => {
         try {
             const { agent, shell, gate } = setup({ stateDir });
             gate.planApp(manifest(["t.read"]));
+            submitStub(gate, "app");
             gate.approveApp("app");
 
             const res = await agent("POST", "/apps/app/props", { props: { q: "PRIVATE_PROP" } });
@@ -389,12 +395,16 @@ describe("M6.5 props steering and audit contents", () => {
         try {
             const { gate } = setup({ stateDir });
             gate.planApp(manifest([]));
+            submitStub(gate, "app");
             gate.approveApp("app");
             gate.planApp(manifest(["t.read"]));
+            submitStub(gate, "app");
 
             const restarted = setup({ stateDir }).gate;
             restarted.hydrateFromStore();
-            assert.equal(restarted.getApp("app")!.requiresReapproval, true);
+            const app = restarted.getApp("app")!;
+            assert.deepEqual(app.active!.manifest.capabilities, []);
+            assert.ok(app.waiting!.reasons.some((r) => r.includes("t.read")));
         } finally {
             fs.rmSync(stateDir, { recursive: true, force: true });
         }
@@ -437,6 +447,7 @@ describe("app listing", () => {
                 },
             },
         });
+        submitStub(gate, "a1");
         const expected = {
             id: "a1",
             name: "Reader",

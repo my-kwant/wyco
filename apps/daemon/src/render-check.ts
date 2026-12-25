@@ -10,8 +10,12 @@ import { SchemaValidator } from "./validator.js";
 export { findBrowser } from "./browser.js";
 
 export interface RenderReport {
-    /** `not_checked` is never a pass: nothing is known about the view. */
-    status: "ok" | "problems" | "not_checked";
+    /**
+     * `broken` means the view is unusable: it shows nothing, stops responding or leaves its page.
+     * `problems` may only come from the made-up data, so they never stop an update.
+     * `not_checked` is never a pass: nothing is known about the view.
+     */
+    status: "ok" | "problems" | "broken" | "not_checked";
     /** Why the view was not checked. */
     reason?: string;
     problems?: string[];
@@ -39,6 +43,15 @@ const RUN_TIMEOUT_MS = 12_000;
 const IDLE_MS = 60_000;
 const SETTLE_MS = 600;
 const MAX_TEXT = 1500;
+
+/** The simplest view there is. It normally shows up in well under a second. */
+const PLAIN_VIEW = `document.getElementById("root").textContent = "ready";`;
+const PLAIN_VIEW_TIMEOUT_MS = 3000;
+
+const TOO_SLOW: RenderReport = {
+    status: "not_checked",
+    reason: "This computer is too busy to tell whether the view works. Submit it again later to check it.",
+};
 
 /** What a view can read: a capability, or a stream from the app's own program. */
 interface Source {
@@ -82,11 +95,21 @@ function valuesFor(source: Source, supplied: unknown): unknown[] {
     return Array.from({ length: count }, (_, n) => sampleFor(source.schema, n));
 }
 
+interface ViewSetup {
+    bundle: string;
+    props: Record<string, unknown>;
+    /** Made-up values, by capability id or stream name. */
+    data: Record<string, { stream: boolean; values: unknown[] }>;
+}
+
+/** The document the shell uses, with the probe added. */
+const CHECKED_DOC = VIEW_SRCDOC.replace("<body>", () => `<body><script>${PROBE}</script>`);
+
 /** One open copy of the view, answered with made-up data. */
 class OpenView {
     private constructor(private readonly page: Page) {}
 
-    static async open(browser: Browser, setup: object): Promise<OpenView> {
+    static async open(browser: Browser, setup: ViewSetup): Promise<OpenView> {
         const page = await browser.open();
         await page.setTheme("light");
 
@@ -97,7 +120,7 @@ class OpenView {
                 addEventListener("load", () => resolve());
             }
         })`);
-        await page.evaluate(`${HOST}(${JSON.stringify(setup)})`);
+        await page.evaluate(`${HOST}(${JSON.stringify({ doc: CHECKED_DOC, ...setup })})`);
 
         const view = new OpenView(page);
         await view.waitUntilSettled();
@@ -142,6 +165,17 @@ class OpenView {
 
 function isBlank({ text, other, shapes, lines }: Measured): boolean {
     return !text && !other && !shapes && !lines;
+}
+
+/** Tells a view that does not work from a computer too busy to show any view in time. */
+function showsPlainView(starting: Promise<Browser>): Promise<boolean> {
+    const open = async () => {
+        const view = await OpenView.open(await starting, { bundle: PLAIN_VIEW, props: {}, data: {} });
+        const shown = !isBlank(await view.measure());
+        await view.close();
+        return shown;
+    };
+    return withTimeout(open(), PLAIN_VIEW_TIMEOUT_MS).catch(() => false);
 }
 
 function findProblems({ light, dark, lateProps }: Observations): string[] {
@@ -296,6 +330,11 @@ export class RenderChecker {
         } catch (err) {
             void browser.kill();
             this.browser = null;
+
+            if (err instanceof TimeoutError && !(await showsPlainView(this.getBrowser(executable)))) {
+                await this.close();
+                return TOO_SLOW;
+            }
             return this.reportFailure(err);
         } finally {
             this.idle = setTimeout(() => void this.close(), IDLE_MS);
@@ -306,13 +345,13 @@ export class RenderChecker {
     private reportFailure(err: unknown): RenderReport {
         if (err instanceof TimeoutError) {
             return {
-                status: "problems",
+                status: "broken",
                 problems: ["The view stopped responding, perhaps in an endless loop."],
             };
         }
         if (err instanceof LeftError) {
             return {
-                status: "problems",
+                status: "broken",
                 problems: [
                     "The view tried to open another page. The sandbox blocks that, and the view goes blank.",
                 ],
@@ -358,11 +397,20 @@ export class RenderChecker {
             report.status = "problems";
             report.problems = problems;
         }
+
+        // React removes everything when a view throws, so a crash leaves nothing visible either
+        if (isBlank(observations.light)) {
+            const unexplained = observations.light.errors.length === 0;
+            if (unexplained && !(await showsPlainView(Promise.resolve(browser)))) {
+                return TOO_SLOW;
+            }
+            report.status = "broken";
+        }
         return report;
     }
 
     private async observe(browser: Browser, input: RenderInput): Promise<Observations> {
-        const data: Record<string, { stream: boolean; values: unknown[] }> = {};
+        const data: ViewSetup["data"] = {};
         for (const [id, source] of this.sourcesOf(input)) {
             data[id] = {
                 stream: source.stream,
@@ -376,9 +424,8 @@ export class RenderChecker {
             props = sampleFor(propsSchema) as Record<string, unknown>;
         }
 
-        const doc = VIEW_SRCDOC.replace("<body>", () => `<body><script>${PROBE}</script>`);
         const openWith = (firstProps: Record<string, unknown>) =>
-            OpenView.open(browser, { doc, bundle: input.bundle, props: firstProps, data });
+            OpenView.open(browser, { bundle: input.bundle, props: firstProps, data });
 
         const observeNormally = async () => {
             const view = await openWith(props);

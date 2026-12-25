@@ -11,6 +11,7 @@ import {
     parseWycoYaml,
     typecheckWatcher,
 } from "../dist/index.js";
+import { submitStub } from "./helpers.ts";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 
@@ -144,6 +145,7 @@ export default merge(tempAlerts$, shareAlerts$).pipe(
             assert.equal(compiled.ok, true, compiled.diagnostics.join("\n"));
             assert.ok(compiled.code && compiled.code.length > 0);
 
+            submitStub(gate, "app_nas_watcher_e2e");
             gate.approveApp("app_nas_watcher_e2e");
 
             const emissions: Signal<unknown>[] = [];
@@ -215,6 +217,7 @@ export default merge(tempAlerts$, shareAlerts$).pipe(
                     },
                 },
             });
+            submitStub(gate, "app_escape_test");
             gate.approveApp("app_escape_test");
 
             // Malicious JS attempting to read /etc/passwd inside Deno --deny-all

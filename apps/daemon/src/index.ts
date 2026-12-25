@@ -3,7 +3,12 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
-import { ApprovalDecisionSchema, ApprovalStageSchema, CallerChannelSchema } from "@wyco/core";
+import {
+    ApprovalDecisionSchema,
+    ApprovalStageSchema,
+    CallerChannelSchema,
+    type ApplicationManifest,
+} from "@wyco/core";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { getCookie, setCookie } from "hono/cookie";
@@ -21,9 +26,15 @@ import {
     type CallerRole,
 } from "./auth.js";
 import { bundleViewComponent, compileAndBundleWatcher } from "./compiler.js";
-import { WycoGate, type PropsAppliedEvent } from "./gate.js";
+import {
+    WycoGate,
+    type AppRecord,
+    type PropsAppliedEvent,
+    type RunnableRevision,
+} from "./gate.js";
 import { McpServerManager, type SourceStatus } from "./mcp-client.js";
 import { RenderChecker, type RenderReport } from "./render-check.js";
+import { RevisionError, type RevisionProposal } from "./revisions.js";
 import { SecretStore } from "./secrets.js";
 import { parseWycoYaml } from "./registry.js";
 import { DiskAppStore } from "./storage.js";
@@ -41,6 +52,7 @@ export * from "./projector.js";
 export * from "./ratelimit.js";
 export * from "./registry.js";
 export * from "./render-check.js";
+export * from "./revisions.js";
 export * from "./secrets.js";
 export * from "./storage.js";
 export * from "./supervisor.js";
@@ -63,6 +75,9 @@ const AppInvokeBodySchema = z.object({
     input: z.unknown().default({}),
     confirmation_id: z.string().min(1).optional(),
 });
+
+/** Says what the user was looking at when they decided. */
+const DisplayedAppSchema = z.object({ digest: z.string() });
 
 const DecideBodySchema = z
     .object({
@@ -101,6 +116,26 @@ function approvalErrorStatus(err: ApprovalError) {
     }
 }
 
+/** Tells the agent whose turn it is when an app has never been approved. */
+function whyNotInstalled(record: AppRecord): { status: string; message: string } {
+    if (record.waiting) {
+        return {
+            status: "awaiting_approval",
+            message: "The user has to approve the application in the Trusted Shell before it can open",
+        };
+    }
+    if (record.lastUpdateDeclined) {
+        return {
+            status: "declined",
+            message: "The user declined this application. Ask them what they would like changed",
+        };
+    }
+    return {
+        status: "unfinished",
+        message: "Submit working source for every component. The user can approve it after that",
+    };
+}
+
 /**
  * HTTP status for the outcome of a call. A call that waits for approval is accepted (202) when
  * the caller can collect it later, and refused (403) when it has to be made again.
@@ -116,6 +151,18 @@ function callStatus<Waiting extends 202 | 403>(outcome: string, whenWaiting: Wai
         default:
             return 400;
     }
+}
+
+const COMPONENT_KINDS = ["watcher", "view"] as const;
+type ComponentKind = (typeof COMPONENT_KINDS)[number];
+
+type ViewCheck = NonNullable<RevisionProposal["viewCheck"]>;
+
+/** Whether a running program has to restart: its code or access changed, or it was removed. */
+function programChanged(previous: RunnableRevision, next: RunnableRevision): boolean {
+    const programOf = ({ manifest, files }: RunnableRevision) =>
+        JSON.stringify([manifest.components.watcher, manifest.capabilities, files.watcher?.source]);
+    return programOf(previous) !== programOf(next);
 }
 
 const MIME_TYPES: Record<string, string> = {
@@ -149,7 +196,9 @@ export function createDaemonApp(
 ): Hono<{ Variables: { role: CallerRole } }> {
     const auth = opts.auth ?? new DaemonAuth();
     const app = new Hono<{ Variables: { role: CallerRole } }>();
-    const compiledBundles = new Map<string, { watcher?: string; view?: string }>();
+    const submissions = new Map<string, Promise<unknown>>();
+    /** The last view checked for each app, for updates that only change its other parts. */
+    const checkedViews = new Map<string, { bundle: string; status: ViewCheck }>();
     const openAppListeners = new Set<(payload: { app_id: string; props: Record<string, unknown> }) => void>();
     const appPropsListeners = new Set<(payload: { app_id: string; props: Record<string, unknown> }) => void>();
 
@@ -157,7 +206,7 @@ export function createDaemonApp(
         for (const cb of appPropsListeners) {
             cb({ app_id, props });
         }
-        if (open && gate.getApp(app_id)?.frozenManifest) {
+        if (open && gate.getApp(app_id)?.active) {
             for (const cb of openAppListeners) {
                 cb({ app_id, props });
             }
@@ -165,34 +214,65 @@ export function createDaemonApp(
     });
     const webUiDistDir = resolveWebUiDistDir();
 
-    const ensureBundleCompiled = async (
-        appId: string,
-        kind: "watcher" | "view",
-    ): Promise<string | null> => {
-        const existing = compiledBundles.get(appId)?.[kind];
-        if (existing) {
-            return existing;
-        }
+    const buildComponent = (kind: ComponentKind, manifest: ApplicationManifest, source: string) => {
+        const build = kind === "watcher" ? compileAndBundleWatcher : bundleViewComponent;
+        return build(manifest, gate.registry.descriptorsMap(), source);
+    };
 
-        const record = gate.getApp(appId);
-        const src = record?.sources[kind];
-        if (!record || !src) {
+    /** Built code of the active revision. Never the draft's, nor that of a waiting update. */
+    const activeBundle = async (appId: string, kind: ComponentKind): Promise<string | null> => {
+        const active = gate.getApp(appId)?.active;
+        const component = active?.files[kind];
+        if (!active || !component) {
             return null;
         }
 
-        const descriptors = gate.registry.descriptorsMap();
-        const res =
-            kind === "watcher"
-                ? await compileAndBundleWatcher(record.plannedManifest, descriptors, src)
-                : await bundleViewComponent(record.plannedManifest, descriptors, src);
-        if (!res.ok || !res.code) {
-            return null;
+        // Imported revisions were saved as source only, so they are built when first opened
+        if (component.bundle === undefined) {
+            const res = await buildComponent(kind, active.manifest, component.source);
+            if (!res.ok || !res.code) {
+                return null;
+            }
+            component.bundle = res.code;
+        }
+        return component.bundle;
+    };
+
+    /** Brings a running program in line with a revision that just became active. */
+    const updateProgram = async (appId: string, previous: RunnableRevision | null): Promise<void> => {
+        const active = gate.getApp(appId)?.active;
+        if (!previous || !active || !supervisor.isRunning(appId) || !programChanged(previous, active)) {
+            return;
         }
 
-        const bundles = compiledBundles.get(appId) ?? {};
-        bundles[kind] = res.code;
-        compiledBundles.set(appId, bundles);
-        return res.code;
+        await supervisor.stopWatcher(appId);
+        supervisor.forgetEmissions(appId);
+
+        const bundle = await activeBundle(appId, "watcher");
+        if (!bundle) {
+            return;
+        }
+        try {
+            supervisor.startWatcher(appId, bundle);
+        } catch (err) {
+            // The update itself went through; the shell shows that its program is not running
+            console.error(`wyco daemon could not restart the program of "${appId}":`, err);
+        }
+    };
+
+    /** Runs one submission at a time per app, so parts sent together end up in the same update. */
+    const inTurn = <T>(appId: string, task: () => Promise<T>): Promise<T> => {
+        const previous = submissions.get(appId) ?? Promise.resolve();
+        const run = previous.then(task, task);
+        submissions.set(appId, run);
+
+        const forget = () => {
+            if (submissions.get(appId) === run) {
+                submissions.delete(appId);
+            }
+        };
+        run.then(forget, forget);
+        return run;
     };
 
     // No CORS headers are ever sent: the shell is same-origin and nothing else may read responses.
@@ -221,6 +301,10 @@ export function createDaemonApp(
     app.onError((err, c) => {
         if (err instanceof ApprovalError) {
             return c.json({ code: err.code, error: err.message }, approvalErrorStatus(err));
+        }
+        if (err instanceof RevisionError) {
+            const status = err.code === "NOT_FOUND" ? 404 : 409;
+            return c.json({ code: err.code, error: err.message }, status);
         }
         if (err instanceof SyntaxError) {
             return c.json({ error: "Malformed JSON body" }, 400);
@@ -301,26 +385,28 @@ export function createDaemonApp(
         }
 
         const items = gate.listApps().map((a) => {
-            const bundles = compiledBundles.get(a.id);
+            const manifest = gate.shownManifest(a);
+            const shown = a.waiting?.revision ?? a.active;
             return {
                 id: a.id,
                 lifecycle: a.lifecycle,
-                manifest: a.plannedManifest,
-                /** What the user last approved, so the shell can show what an update changes. */
-                approved_manifest: a.frozenManifest,
-                frozen: a.frozenManifest !== null,
-                privileged: gate.isAppPrivileged(a.plannedManifest),
+                manifest,
+                /** What is in force now, so the shell can show what an update changes. */
+                approved_manifest: a.active?.manifest ?? null,
+                frozen: a.active !== null,
+                privileged: gate.isAppPrivileged(manifest),
                 /** The decision each granted capability needs before every call. */
-                confirmations: gate.confirmationsFor(a.plannedManifest),
-                approved_confirmations: a.frozenManifest
-                    ? gate.confirmationsFor(a.frozenManifest)
-                    : null,
+                confirmations: gate.confirmationsFor(manifest),
+                approved_confirmations: a.active ? gate.confirmationsFor(a.active.manifest) : null,
                 approval_digest: gate.approvalDigest(a),
                 props: a.props,
-                requires_reapproval: a.requiresReapproval,
-                escalation_reasons: a.escalationReasons,
-                has_watcher_bundle: Boolean(bundles?.watcher || a.sources.watcher),
-                has_view_bundle: Boolean(bundles?.view || a.sources.view),
+                requires_reapproval: a.waiting !== null,
+                last_update_declined: a.lastUpdateDeclined,
+                /** What the render check said about the shown view, or null if nothing was recorded. */
+                view_check: shown?.view_check ?? null,
+                escalation_reasons: a.waiting?.reasons ?? [],
+                has_watcher_bundle: shown?.files.watcher !== undefined,
+                has_view_bundle: shown?.files.view !== undefined,
                 watcher_running: supervisor.isRunning(a.id),
                 updated_at: a.updatedAt,
             };
@@ -348,21 +434,46 @@ export function createDaemonApp(
 
     app.post("/apps/:id/approve", async (c) => {
         const appId = c.req.param("id");
+        const app = gate.getApp(appId);
+        if (!app) {
+            return c.json({ error: `Application "${appId}" not found` }, 404);
+        }
+        const parsed = DisplayedAppSchema.safeParse(await c.req.json());
+        if (!parsed.success) {
+            return c.json({ error: "digest of the displayed application is required" }, 400);
+        }
+
+        const previous = app.active;
+        const { app: record, decision } = gate.approveApp(appId, parsed.data.digest);
+        await updateProgram(appId, previous);
+        return c.json({ id: record.id, lifecycle: record.lifecycle, decision });
+    });
+
+    app.post("/apps/:id/decline", async (c) => {
+        const appId = c.req.param("id");
         if (!gate.getApp(appId)) {
             return c.json({ error: `Application "${appId}" not found` }, 404);
         }
-        const body = (await c.req.json().catch(() => null)) as { digest?: unknown } | null;
-        if (typeof body?.digest !== "string") {
+        const parsed = DisplayedAppSchema.safeParse(await c.req.json());
+        if (!parsed.success) {
             return c.json({ error: "digest of the displayed application is required" }, 400);
         }
-        const { app: record, decision } = gate.approveApp(appId, body.digest);
+
+        const { app: record, decision } = gate.declineUpdate(appId, parsed.data.digest);
         return c.json({ id: record.id, lifecycle: record.lifecycle, decision });
+    });
+
+    app.get("/apps/:id/revisions", (c) => {
+        const appId = c.req.param("id");
+        if (!gate.getApp(appId)) {
+            return c.json({ error: `Application "${appId}" not found` }, 404);
+        }
+        return c.json({ revisions: gate.listRevisions(appId) });
     });
 
     app.post("/apps/:id/source", async (c) => {
         const appId = c.req.param("id");
-        const record = gate.getApp(appId);
-        if (!record) {
+        if (!gate.getApp(appId)) {
             return c.json({ error: `Application "${appId}" not found` }, 404);
         }
         const body = (await c.req.json()) as {
@@ -373,41 +484,86 @@ export function createDaemonApp(
             sample_data?: Record<string, unknown>;
             session_id?: string;
         };
-        const descriptors = gate.registry.descriptorsMap();
-        const bundles = compiledBundles.get(appId) ?? {};
-        const diagnostics: Record<string, string[]> = {};
-        let warnings: string[] = [];
 
-        if (typeof body.watcher === "string") {
-            const res = await compileAndBundleWatcher(
-                record.plannedManifest,
-                descriptors,
-                body.watcher,
-            );
-            if (!res.ok || !res.code) {
-                diagnostics.watcher = res.diagnostics;
-            } else {
-                bundles.watcher = res.code;
-            }
+        const { status, response } = await inTurn(appId, () =>
+            submitSource(appId, c.get("role"), body),
+        );
+        return c.json(response, status);
+    });
+
+    /** What is known about a built view, from its own check or from a revision that has the same one. */
+    const viewCheckOf = (record: AppRecord, bundle: string): ViewCheck => {
+        const last = checkedViews.get(record.id);
+        if (last?.bundle === bundle) {
+            return last.status;
         }
 
-        if (typeof body.view === "string") {
-            const res = await bundleViewComponent(
-                record.plannedManifest,
-                descriptors,
-                body.view,
-            );
-            if (!res.ok || !res.code) {
-                diagnostics.view = res.diagnostics;
+        const same = [record.waiting?.revision, record.active].find(
+            (revision) => revision?.files.view?.bundle === bundle,
+        );
+        return same?.view_check ?? "not_checked";
+    };
+
+    const submitSource = async (
+        appId: string,
+        role: CallerRole,
+        body: {
+            watcher?: unknown;
+            view?: unknown;
+            props?: Record<string, unknown>;
+            sample_data?: Record<string, unknown>;
+            session_id?: string;
+        },
+    ): Promise<{ status: 200 | 202 | 400; response: object }> => {
+        // Read once: the plan or the active revision may change while this builds
+        const record = gate.getApp(appId)!;
+        const manifest = record.plannedManifest;
+        const previous = record.active;
+
+        const submitted: Partial<Record<ComponentKind, string>> = {};
+        for (const kind of COMPONENT_KINDS) {
+            const source = body[kind];
+            if (typeof source === "string") {
+                submitted[kind] = source;
+            }
+        }
+        const sources = { ...record.sources, ...submitted };
+
+        const diagnostics: Record<string, string[]> = {};
+        const unfinished: Record<string, string[]> = {};
+        const files: RevisionProposal["files"] = {};
+        let warnings: string[] = [];
+
+        for (const kind of COMPONENT_KINDS) {
+            const isSubmitted = submitted[kind] !== undefined;
+            if (!isSubmitted && !manifest.components[kind]) {
+                continue;
+            }
+
+            const source = sources[kind];
+            if (source === undefined) {
+                unfinished[kind] = ["No source submitted yet"];
+                continue;
+            }
+
+            const res = await buildComponent(kind, manifest, source);
+            if (res.ok && res.code) {
+                files[kind] = { source, bundle: res.code };
+            } else if (isSubmitted) {
+                diagnostics[kind] = res.diagnostics;
             } else {
-                bundles.view = res.code;
+                // Sent earlier, and no longer fits the plan: the rest can still be worked on
+                unfinished[kind] = res.diagnostics;
+            }
+
+            if (kind === "view" && isSubmitted) {
                 warnings = res.warnings ?? [];
             }
         }
 
         const renderInput = {
-            manifest: record.plannedManifest,
-            registry: descriptors,
+            manifest,
+            registry: gate.registry.descriptorsMap(),
             // Not the saved props: those can come from the user
             props: body.props,
             sampleData: body.sample_data,
@@ -418,57 +574,84 @@ export function createDaemonApp(
         }
 
         if (Object.keys(diagnostics).length > 0) {
-            return c.json({ ok: false, diagnostics }, 400);
+            return { status: 400, response: { ok: false, diagnostics } };
         }
 
-        compiledBundles.set(appId, bundles);
-        gate.recordAppSource(appId, { watcher: body.watcher, view: body.view });
-
-        // Only reported, not enforced: made-up data can look wrong where real data would not
         const viewReport: { warnings?: string[]; render?: RenderReport } = {};
-        if (typeof body.view === "string" && bundles.view) {
+        if (submitted.view !== undefined && files.view) {
             if (warnings.length > 0) {
                 viewReport.warnings = warnings;
             }
             if (opts.renderChecker) {
                 viewReport.render = await opts.renderChecker.check({
                     ...renderInput,
-                    bundle: bundles.view,
+                    bundle: files.view.bundle,
                 });
             }
         }
 
-        if (body.props && typeof body.props === "object" && !Array.isArray(body.props)) {
-            const propsRes = gate.updateAppProps({
-                appId,
-                props: body.props,
-                actor: c.get("role"),
+        // Other problems are only reported: made-up data can look wrong where real data would not
+        if (viewReport.render?.status === "broken") {
+            const view = [
+                ...(viewReport.render.problems ?? []),
+                "The view was opened with made-up data and was unusable, so this update was not accepted. If it needs particular values to show anything, supply them in sample_data.",
+            ];
+            return { status: 400, response: { ok: false, diagnostics: { view }, ...viewReport } };
+        }
+        if (files.view && viewReport.render) {
+            const { status } = viewReport.render;
+            checkedViews.set(appId, { bundle: files.view.bundle, status });
+        }
+
+        gate.saveDraft(appId, submitted);
+        const response: Record<string, unknown> = {
+            ok: true,
+            compiled: Object.keys(files),
+            ...viewReport,
+        };
+
+        if (Object.keys(unfinished).length > 0) {
+            response.update = "unfinished";
+            response.unfinished = unfinished;
+        } else {
+            const update = gate.submitUpdate(appId, {
+                parentId: previous?.id ?? null,
+                manifest,
+                files,
+                viewCheck: files.view && viewCheckOf(record, files.view.bundle),
                 actorId: body.session_id,
             });
-            if (propsRes.status === "error") {
-                return c.json(propsRes, 400);
-            }
-            if (propsRes.status === "awaiting_approval") {
-                // The source was accepted; only the props are waiting for the user
-                return c.json(
-                    {
-                        ok: true,
-                        compiled: Object.keys(bundles),
-                        ...viewReport,
-                        props_status: propsRes.status,
-                        request_id: propsRes.request_id,
-                    },
-                    202,
-                );
+            response.update = update.status;
+            response.revision_id = update.revision.id;
+
+            if (update.status === "active") {
+                await updateProgram(appId, previous);
             }
         }
 
-        return c.json({
-            ok: true,
-            compiled: Object.keys(bundles),
-            ...viewReport,
+        if (!body.props || typeof body.props !== "object" || Array.isArray(body.props)) {
+            return { status: 200, response };
+        }
+
+        // The source was accepted either way, so a problem with the props is reported beside it
+        const propsRes = gate.updateAppProps({
+            appId,
+            props: body.props,
+            actor: role,
+            actorId: body.session_id,
         });
-    });
+        if (propsRes.status === "ok") {
+            return { status: 200, response };
+        }
+
+        response.props_status = propsRes.status;
+        if (propsRes.status === "error") {
+            response.props_error = propsRes.message;
+            return { status: 200, response };
+        }
+        response.request_id = propsRes.request_id;
+        return { status: 202, response };
+    };
 
     app.post("/apps/:id/props", async (c) => {
         const appId = c.req.param("id");
@@ -499,17 +682,9 @@ export function createDaemonApp(
             session_id?: string;
         };
 
-        if (!record.frozenManifest) {
-            return c.json(
-                {
-                    ok: false,
-                    status: "awaiting_approval",
-                    app_id: appId,
-                    lifecycle: record.lifecycle,
-                    message: "Application must be approved in the Trusted Shell before opening",
-                },
-                403,
-            );
+        if (!record.active) {
+            const reason = whyNotInstalled(record);
+            return c.json({ ok: false, app_id: appId, lifecycle: record.lifecycle, ...reason }, 403);
         }
 
         if (body.props && typeof body.props === "object" && !Array.isArray(body.props)) {
@@ -540,10 +715,10 @@ export function createDaemonApp(
     app.get("/apps/:id/view-bundle", async (c) => {
         const appId = c.req.param("id");
         const record = gate.getApp(appId);
-        if (!record?.frozenManifest) {
+        if (!record?.active) {
             return c.json({ error: `Application "${appId}" is not approved` }, 403);
         }
-        const bundle = await ensureBundleCompiled(appId, "view");
+        const bundle = await activeBundle(appId, "view");
         if (!bundle) {
             return c.json({ error: `No compiled view bundle for "${appId}"` }, 404);
         }
@@ -552,7 +727,7 @@ export function createDaemonApp(
 
     app.post("/apps/:id/start", async (c) => {
         const appId = c.req.param("id");
-        const bundle = await ensureBundleCompiled(appId, "watcher");
+        const bundle = await activeBundle(appId, "watcher");
         if (!bundle) {
             return c.json({ error: `No compiled watcher bundle found for "${appId}"` }, 400);
         }

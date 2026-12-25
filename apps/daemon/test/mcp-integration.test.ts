@@ -7,6 +7,7 @@ import {
     WycoGate,
     parseWycoYaml,
 } from "../dist/index.js";
+import { submitStub } from "./helpers.ts";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 
@@ -86,6 +87,7 @@ servers:
             assert.match(plan.environments.view!.dts, /@default 55/);
             assert.doesNotMatch(plan.environments.watcher!.dts, /mountPath/);
 
+            submitStub(gate, "app_nas_control_v1");
             gate.approveApp("app_nas_control_v1");
 
             // 1. Live stdio invoke of shares.list projected to metadata_only (no mountPath/quotaBytes!)

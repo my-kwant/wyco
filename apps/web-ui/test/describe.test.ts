@@ -1,7 +1,17 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { ApplicationManifest, CapabilityDescriptor } from "@wyco/core";
-import { diffGrants, disclose, factsOf, leafFields, reachOf, reveal } from "../src/describe.ts";
+import type { RevisionSummary } from "../src/api.ts";
+import {
+    changeLines,
+    diffGrants,
+    disclose,
+    factsOf,
+    leafFields,
+    reachOf,
+    reveal,
+    revisionOutcome,
+} from "../src/describe.ts";
 
 const cap = (over: Partial<CapabilityDescriptor> = {}): CapabilityDescriptor => ({
     id: "mail.inbox",
@@ -92,5 +102,45 @@ describe("disclosure descriptions", () => {
         assert.equal(reveal("a\u202eb\u200bc"), "a⟨U+202E⟩b⟨U+200B⟩c");
         assert.equal(reveal("x\u{E0041}"), "x⟨U+E0041⟩");
         assert.equal(reveal("Zoë 你好 🎉\n\tok"), "Zoë 你好 🎉\n\tok");
+    });
+});
+
+describe("list of updates", () => {
+    const revision = (over: Partial<RevisionSummary> = {}): RevisionSummary => ({
+        id: "rev_1",
+        number: 2,
+        created_at: 1,
+        origin: "submitted",
+        status: "active",
+        decision: { outcome: "activated", by: "user", at: 2 },
+        view_check: "ok",
+        version: "1.1.0",
+        changes: { reasons: [], removed: [], components: [] },
+        ...over,
+    });
+
+    it("says who allowed an update, and which ones never ran", () => {
+        assert.equal(revisionOutcome(revision()), "In use now. You allowed it.");
+        const automatic = revision({ decision: { outcome: "activated", by: "policy", at: 2 } });
+        assert.match(revisionOutcome(automatic), /you weren't asked/);
+        assert.match(revisionOutcome(revision({ origin: "imported" })), /before wyco kept a list/);
+
+        for (const status of ["declined", "replaced", "unfinished"] as const) {
+            assert.match(revisionOutcome(revision({ status, decision: null })), /never ran/);
+        }
+    });
+
+    it("names what changed, and warns about an untested view or damaged files", () => {
+        const labelOf = (id: string) => `label of ${id}`;
+        assert.deepEqual(changeLines(revision(), labelOf), []);
+
+        const changes = { reasons: ["Added x"], removed: ["mail.inbox"], components: ["view", "watcher"] };
+        assert.deepEqual(changeLines(revision({ changes, view_check: "not_checked" }), labelOf), [
+            "Added x",
+            "No longer uses: label of mail.inbox",
+            "New code for what you see and its background program",
+            "wyco couldn't test its view",
+        ]);
+        assert.match(changeLines(revision({ version: null, changes: null }), labelOf).join(), /damaged/);
     });
 });

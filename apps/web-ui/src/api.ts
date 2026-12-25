@@ -62,9 +62,28 @@ export async function decideRequest(
     }
 }
 
+export type ViewCheck = "ok" | "problems" | "not_checked";
+
+/** One entry in an app's list of updates. */
+export interface RevisionSummary {
+    id: string;
+    number: number;
+    created_at: number;
+    origin: "submitted" | "imported";
+    status: "active" | "waiting" | "declined" | "previous" | "replaced" | "unfinished";
+    /** `policy` when it needed no more access, so nobody was asked. */
+    decision: { outcome: "activated" | "declined"; by: "user" | "policy"; at: number } | null;
+    view_check: ViewCheck | null;
+    /** Null when the saved files are damaged. */
+    version: string | null;
+    /** Null when there is no earlier version to compare it with. */
+    changes: { reasons: string[]; removed: string[]; components: string[] } | null;
+}
+
 export interface AppSummary {
     id: string;
     lifecycle: ApplicationLifecycle;
+    /** The update waiting for a decision, or else what is in force. */
     manifest: ApplicationManifest;
     approved_manifest: ApplicationManifest | null;
     confirmations: Record<string, ConfirmationMode>;
@@ -73,8 +92,13 @@ export interface AppSummary {
     privileged: boolean;
     approval_digest: string;
     props: Record<string, unknown>;
+    /** A finished update, or a new app, is waiting for the user. */
     requires_reapproval: boolean;
     escalation_reasons: string[];
+    /** The user turned down the latest update, and the agent has not sent another. */
+    last_update_declined: boolean;
+    /** What the render check said about the shown view, or null if nothing was recorded. */
+    view_check: ViewCheck | null;
     has_watcher_bundle: boolean;
     has_view_bundle: boolean;
     watcher_running: boolean;
@@ -181,6 +205,23 @@ export async function approveApp(appId: string, digest: string): Promise<unknown
     if (!res.ok) throw new Error(await res.text());
     return res.json();
 }
+
+export async function declineUpdate(appId: string, digest: string): Promise<void> {
+    const res = await fetch(`${DAEMON_URL}/apps/${encodeURIComponent(appId)}/decline`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ digest }),
+    });
+    if (!res.ok) {
+        throw new Error(await res.text());
+    }
+}
+
+/** The latest updates of an app, newest first. */
+export const fetchRevisions = async (appId: string) => {
+    const route = `/apps/${encodeURIComponent(appId)}/revisions`;
+    return (await getJson<{ revisions: RevisionSummary[] }>(route)).revisions;
+};
 
 export async function startApp(appId: string): Promise<unknown> {
     const res = await fetch(`${DAEMON_URL}/apps/${encodeURIComponent(appId)}/start`, {

@@ -12,6 +12,7 @@ import {
     projectJsonSchema,
     projectValue,
 } from "../dist/index.js";
+import { submitStub } from "./helpers.ts";
 
 function buildNasGate(): WycoGate {
     const gate = new WycoGate();
@@ -386,6 +387,7 @@ describe("WycoGate runtime enforcement, rate limits, output_schema, and wyco.yam
                 },
             },
         });
+        submitStub(gate, "app_combined");
         gate.approveApp("app_combined");
 
         // 1. Input constraint rejects 85°C (> user cap 80°C)
