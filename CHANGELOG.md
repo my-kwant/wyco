@@ -16,6 +16,17 @@ Agents build small applications for the user, and the user decides what those ap
 
 M7 comes first because the rest depend on it. An application can only be trusted with private data (M8) if an agent cannot quietly replace the code that reads it, and a template can only be reused (M9) if there is one known version to share.
 
+## M7, second part: following updates (in progress)
+
+Each application now has a slot: a stream that gives the version in use, then every change to it. Programs and open views follow the slot, where before each route had to remember to tell them. The same shape will carry saved documents (M8) and applications with several tiles (M8.5).
+
+- **Open views update by themselves.** If the user is in a view, or has entered something in it, the shell offers to reload it and leaves it alone until then.
+- **The shell hears about changes at once** when an update is applied, waits or is declined, and when a program starts or stops. Before, that could take 5 seconds.
+- **A program restarts only for its own changes.** New access for the view alone no longer restarts it. Several quick updates cause one restart, and a program stopped during an update stays stopped.
+- **Fixed:** when an old program was slow to stop, wyco could lose track of the one that replaced it.
+
+Next: tie each open view and running program to one revision, and refuse calls from a replaced one.
+
 ## M7, first part: safe updates (2026-12-25)
 
 **Before:** submitting code for an update replaced the running view at once, even if the update asked for more access and nobody had approved it. In the other direction, an update that asked for less access never took effect: the old, wider access stayed in force.
@@ -45,12 +56,11 @@ M7 comes first because the rest depend on it. An application can only be trusted
 
 ### Known limits
 
-- A view that is already open keeps its old code until it is reopened.
 - An app cannot be removed yet, so a new app that was declined stays in the sidebar.
 
 ### Still to do in M7
 
-1. Tie every open view and running program to one revision, and refuse calls from a replaced one. This also fixes views that keep their old code.
+1. Tie every open view and running program to one revision, and refuse calls from a replaced one.
 2. Restore an earlier revision, asking only if it needs more access than the one in use.
 3. Compare the source of two revisions, and later show before and after previews with the same made-up data.
 4. Link every decision, start and call to its revision, so the shell can answer which change granted access.

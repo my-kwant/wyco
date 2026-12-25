@@ -1,0 +1,74 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+
+/** Whether the user is in the view right now, which its own page cannot be asked. */
+function isViewFocused(appId: string): boolean {
+    const focused = document.activeElement;
+    return focused?.tagName === "IFRAME" && focused.closest(`#tile-${CSS.escape(appId)}`) !== null;
+}
+
+export interface ViewUpdatesOptions {
+    appId: string;
+    /** The open view, or null while it loads for the first time. */
+    open: { key: string | null } | null;
+    /** The view in use, or null if an update removed it. */
+    currentKey: string | null;
+    /** Replaces the open view with the one in use. */
+    onReload: () => Promise<void>;
+    onRemoved: () => void;
+}
+
+/**
+ * Keeps an open view on the version in use. A view that the user is in, or has entered something
+ * in, is left alone until they choose to reload it.
+ */
+export function useViewUpdates(options: ViewUpdatesOptions) {
+    const { appId, open, currentKey } = options;
+    const [isWaitingForUser, setIsWaitingForUser] = useState(false);
+    const [failed, setFailed] = useState(false);
+    const hasInput = useRef(false);
+    const latest = useRef(options);
+    latest.current = options;
+
+    const openKey = open?.key ?? null;
+    const isLoaded = open !== null;
+    const isOutdated = isLoaded && currentKey !== null && openKey !== currentKey;
+
+    const reload = useCallback(async () => {
+        try {
+            await latest.current.onReload();
+            setFailed(false);
+        } catch {
+            setFailed(true);
+            setIsWaitingForUser(true);
+        }
+    }, []);
+
+    useEffect(() => {
+        hasInput.current = false;
+    }, [openKey]);
+
+    useEffect(() => {
+        if (!isOutdated) {
+            setIsWaitingForUser(false);
+            return;
+        }
+
+        if (hasInput.current || isViewFocused(appId)) {
+            setIsWaitingForUser(true);
+        } else {
+            void reload();
+        }
+    }, [appId, currentKey, isOutdated, openKey, reload]);
+
+    useEffect(() => {
+        if (isLoaded && currentKey === null) {
+            latest.current.onRemoved();
+        }
+    }, [currentKey, isLoaded]);
+
+    const noteInput = useCallback(() => {
+        hasInput.current = true;
+    }, []);
+
+    return { isWaitingForUser, failed, reload, noteInput };
+}

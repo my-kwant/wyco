@@ -15,6 +15,7 @@ import {
     type SignalSource,
     type TaintLabel,
 } from "@wyco/core";
+import { ReplaySubject, type Observable } from "rxjs";
 import { ApprovalBroker, ApprovalError } from "./approvals.js";
 import { AuditLog } from "./audit.js";
 import {
@@ -36,17 +37,9 @@ import {
     type RevisionProposal,
     type RevisionStatus,
 } from "./revisions.js";
+import { AppSlot, type RunnableRevision, type SlotProvider, type WaitingUpdate } from "./slots.js";
 import type { DiskAppStore, PersistedAppRecord } from "./storage.js";
 import { SchemaValidator } from "./validator.js";
-
-/** The parts of a revision needed to run it. */
-export type RunnableRevision = Pick<Revision, "id" | "manifest" | "files" | "view_check">;
-
-export interface WaitingUpdate {
-    revision: RunnableRevision;
-    /** How it widens access compared with the active revision. */
-    reasons: string[];
-}
 
 /**
  * An application in three separate parts. The agent works on the draft. A draft that is complete
@@ -61,8 +54,10 @@ export interface AppRecord {
     environments: Partial<Record<"view" | "watcher", GeneratedComponentEnvironment>>;
     sources: { watcher?: string; view?: string };
 
-    waiting: WaitingUpdate | null;
-    active: RunnableRevision | null;
+    /** Where the other two parts live, and how to follow them. */
+    readonly slot: SlotProvider;
+    readonly waiting: WaitingUpdate | null;
+    readonly active: RunnableRevision | null;
     /** The user turned down the latest update, and the agent has not sent another. */
     lastUpdateDeclined: boolean;
 
@@ -283,6 +278,11 @@ export class WycoGate {
     readonly audit: AuditLog;
     readonly store?: DiskAppStore;
     private readonly revisions?: RevisionStore;
+    private readonly slots = new Map<string, AppSlot>();
+    private readonly newSlots = new ReplaySubject<SlotProvider>();
+
+    /** The slot of every app: those known now, then each new one. */
+    readonly slots$: Observable<SlotProvider> = this.newSlots.asObservable();
 
     private readonly apps = new Map<string, AppRecord>();
     private readonly viewJsonEntries: ViewJsonEntry[] = [];
@@ -323,18 +323,20 @@ export class WycoGate {
             }
 
             const { active, waiting, lastUpdateDeclined } = revisions;
-            const record: AppRecord = {
+            this.slotOf(item.id).publish({
+                active,
+                waiting: waiting && this.waitingUpdate(active, waiting),
+            });
+            const record = this.recordOf({
                 id: item.id,
                 lifecycle: active && item.lifecycle === "planned" ? "approved" : item.lifecycle,
                 plannedManifest: item.plannedManifest,
                 environments,
                 sources: item.sources,
-                waiting: waiting && this.waitingUpdate(active, waiting),
-                active,
                 lastUpdateDeclined,
                 props: item.props,
                 updatedAt: item.updated_at,
-            };
+            });
             this.apps.set(record.id, record);
             restored.push(record);
         }
@@ -477,16 +479,16 @@ export class WycoGate {
 
         const revision = this.saveRevision(appId, update);
         const waiting = this.waitingUpdate(parent, revision);
-        record.waiting = waiting;
         record.lastUpdateDeclined = false;
 
         if (parent === null || waiting.reasons.length > 0) {
             record.updatedAt = Date.now();
             this.persistApp(record);
+            this.slotOf(appId).publish({ active: parent, waiting });
             return { status: "awaiting_approval", revision, reasons: waiting.reasons };
         }
 
-        this.activateWaiting(record, waiting, "policy");
+        this.activate(record, revision, "policy");
         this.audit.record({
             actor: "agent",
             actor_id: update.actorId ?? "agent",
@@ -515,21 +517,46 @@ export class WycoGate {
     }
 
     /** The only place that changes what runs. */
-    private activateWaiting(
+    private activate(
         record: AppRecord,
-        { revision }: WaitingUpdate,
+        revision: RunnableRevision,
         by: RevisionDecision["by"],
     ): void {
         // First, because this fails if the saved revision was damaged or replaced
         this.revisions?.activate(record.id, revision.id, by);
 
-        record.active = revision;
-        record.waiting = null;
         if (record.lifecycle !== "running") {
             record.lifecycle = "approved";
         }
         record.updatedAt = Date.now();
-        this.persistApp(record);
+        this.persistApp(record, revision);
+
+        this.slotOf(record.id).publish({ active: revision, waiting: null });
+    }
+
+    /** The slot of an app, created the first time the app is seen. */
+    private slotOf(appId: string): AppSlot {
+        let slot = this.slots.get(appId);
+        if (!slot) {
+            slot = new AppSlot(appId);
+            this.slots.set(appId, slot);
+            this.newSlots.next(slot);
+        }
+        return slot;
+    }
+
+    private recordOf(rest: Omit<AppRecord, "slot" | "active" | "waiting">): AppRecord {
+        const slot = this.slotOf(rest.id);
+        return {
+            ...rest,
+            slot,
+            get active() {
+                return slot.active;
+            },
+            get waiting() {
+                return slot.waiting;
+            },
+        };
     }
 
     private mustGetApp(appId: string): AppRecord {
@@ -667,13 +694,13 @@ export class WycoGate {
         };
     }
 
-    private persistApp(record: AppRecord): void {
+    private persistApp(record: AppRecord, active: RunnableRevision | null = record.active): void {
         if (!this.store) return;
         this.store.saveApp({
             id: record.id,
             lifecycle: record.lifecycle,
             plannedManifest: record.plannedManifest,
-            frozenManifest: record.active?.manifest ?? null,
+            frozenManifest: active?.manifest ?? null,
             props: record.props,
             sources: record.sources,
             updated_at: record.updatedAt,
@@ -756,18 +783,16 @@ export class WycoGate {
         const requiresReapproval = active === null || escalationReasons.length > 0;
 
         // Only the draft changes: what runs, and what waits for the user, stay as they are
-        const record: AppRecord = {
+        const record = this.recordOf({
             id: manifest.id,
             lifecycle: existing?.lifecycle ?? "planned",
             plannedManifest: manifest,
             environments,
             sources: existing?.sources ?? {},
-            waiting: existing?.waiting ?? null,
-            active,
             lastUpdateDeclined: existing?.lastUpdateDeclined ?? false,
             props: existing?.props ?? {},
             updatedAt: Date.now(),
-        };
+        });
         this.apps.set(manifest.id, record);
         this.persistApp(record);
 
@@ -788,7 +813,7 @@ export class WycoGate {
         const record = this.mustGetApp(appId);
         const waiting = this.updateToDecide(record, expectedDigest);
 
-        this.activateWaiting(record, waiting, "user");
+        this.activate(record, waiting.revision, "user");
         const { id: revisionId, manifest } = waiting.revision;
 
         const decision = this.audit.record({
@@ -816,11 +841,11 @@ export class WycoGate {
         const { revision } = this.updateToDecide(record, expectedDigest);
 
         this.revisions?.decline(appId, revision.id);
-        record.waiting = null;
         record.lastUpdateDeclined = true;
         this.dropDeclinedDraft(record, revision);
         record.updatedAt = Date.now();
         this.persistApp(record);
+        this.slotOf(appId).publish({ active: record.active, waiting: null });
 
         const decision = this.audit.record({
             actor: "app",

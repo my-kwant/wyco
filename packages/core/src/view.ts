@@ -111,6 +111,13 @@ export const VIEW_SRCDOC = `<!doctype html>
         new ResizeObserver(() =>
           port.postMessage({ type: "wyco:size", height: Math.ceil(root.getBoundingClientRect().height) })
         ).observe(root);
+        // Says that something was entered, never what, so an update does not discard it
+        window.addEventListener("input", function onInput(input) {
+          if (input.isTrusted) {
+            window.removeEventListener("input", onInput, true);
+            port.postMessage({ type: "wyco:input" });
+          }
+        }, true);
         const blob = new Blob([ev.data.bundle], { type: "text/javascript" });
         const script = document.createElement("script");
         script.type = "module";

@@ -517,7 +517,7 @@ Three views, each written four times with no library, with each one, and with bo
 
 ### Application Revisions & Trace (M7)
 
-**Status — in progress.** An agent can revise a working application without disturbing it, and the user can see what changed. M7 stores no private values. Revisions are stored, only the active one runs, and an update waits when it widens access. A view that is broken in the render check is refused. The user can decline an update, and the shell lists the latest updates of each app: what changed, who allowed it, and whether the view could be tested. Restoring a revision, source comparison, the full trace and sessions bound to a revision are still to do.
+**Status — in progress.** An agent can revise a working application without disturbing it, and the user can see what changed. M7 stores no private values. Revisions are stored, only the active one runs, and an update waits when it widens access. A view that is broken in the render check is refused. The user can decline an update, and the shell lists the latest updates of each app: what changed, who allowed it, and whether the view could be tested. Running programs and open views follow the active revision. Restoring a revision, source comparison, the full trace and sessions bound to a revision are still to do.
 
 Keep the existing discover → plan → author → verify → approve workflow. Extend `diffManifestEscalation()`, `DecisionRecord`, and the frozen manifest rather than creating a second permission system.
 
@@ -536,6 +536,12 @@ Keep the existing discover → plan → author → verify → approve workflow. 
 5. **Trace.** Preserve immutable manifests, sources and artifact identities. Link approval or denial, activation outcome, component starts and capability decisions to installation, revision, component where applicable, timestamp and decision ID. Keep values and raw diagnostics out of audit records. The shell must be able to answer which change granted access.
 
 * **Bind callers at the daemon.** Build on the shell and agent roles from M6.5. Bind iframe and worker requests to host-issued installation, revision and component sessions. Caller-supplied IDs or confirmation flags alone carry no authority. Restrict browser origins and apply the same checks to subscriptions and capability calls.
+* **Slots.** Each installed application has a slot. Its revisions never change; the slot is what changes, as a stream that gives the current value and then every change: `active$`, `waiting$` and `component$(name)`. Programs and the shell keep up with updates by following it.
+    * Saving an update changes `waiting$`. Only the gate changes `active$`, once the update is allowed and recorded on disk. A later source of updates, such as a shared library, may only propose them.
+    * `component$` stays quiet when neither the code nor the access of that component changed, so nothing restarts without a reason.
+    * A slot spreads a change. It does not grant access: the daemon checks every call against the active revision.
+    * An open view reloads when it changes, unless the user is in it or has entered something. Then the shell offers to reload it.
+    * Slots are internal. Generated code and agents do not see them, and they carry no user data, unlike `Signal<T>`.
 * **Existing apps.** Import each approved app as the first revision of a new installation, without asking again: its approval already covers the manifest and not the source. An app that was never approved stays a candidate.
 * **One list of components.** `components` becomes a map from a name to a component, and `runtime` says whether it is a view (`browser_iframe`) or a program (`deno_worker`). Revisions, sessions, sources and the trace use the name. Existing manifests are already valid: their entries are named `view` and `watcher`. Until M8.5, a manifest may hold at most one of each.
 * Keep approval status separate from execution status.

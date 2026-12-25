@@ -286,6 +286,9 @@ function daemon(stateDir: string, renderChecker?: RenderChecker) {
         return { status: res.status, text, json: () => JSON.parse(text) };
     };
 
+    const asShell = async (method: string, route: string) =>
+        app.request(route, { method, headers: { Authorization: `Bearer ${auth.shellToken}` } });
+
     const plan = async (next: ApplicationManifest) => {
         assert.equal((await call("POST", "/apps/plan", auth.agentToken, next)).status, 200);
     };
@@ -313,7 +316,7 @@ function daemon(stateDir: string, renderChecker?: RenderChecker) {
     };
     const start = () => call("POST", `/apps/${APP_ID}/start`, auth.shellToken);
 
-    return { gate, supervisor, plan, submit, summary, approve, decline, revisions, asAgent, servedView, start };
+    return { gate, supervisor, plan, submit, summary, approve, decline, revisions, asAgent, asShell, servedView, start };
 }
 
 async function approvedDaemon(
@@ -386,6 +389,25 @@ describe("Updating a running app (M7)", () => {
 
         assert.equal((await after.approve()).status, 200);
         assert.deepEqual(await daemon(stateDir).servedView(), ["TWO"]);
+    });
+
+    it("tells the shell at once when an app changes, and which view is in use", async (t) => {
+        const { stateDir } = tempStore(t);
+        const { asShell, submit, summary } = await approvedDaemon(stateDir, manifest("1.0.0"), ONE);
+        const served = async () =>
+            (await asShell("GET", `/apps/${APP_ID}/view-bundle`)).headers.get("X-Wyco-View-Key");
+        const before = await served();
+        assert.equal((await summary()).view_key, before);
+
+        const events = (await asShell("GET", "/events/sse")).body!.getReader();
+        t.after(() => events.cancel());
+        const nextEvent = async () => new TextDecoder().decode((await events.read()).value);
+        assert.match(await nextEvent(), /event: apps/);
+
+        await submit({ view: viewSource("REVISION_TWO") });
+        assert.match(await nextEvent(), /event: apps/);
+        assert.equal((await summary()).view_key, await served());
+        assert.notEqual(await served(), before);
     });
 
     it("leaves the running view alone when an update does not compile", async (t) => {

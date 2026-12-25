@@ -6,9 +6,11 @@ import {
     stopApp,
     type AppSummary,
     type GatedErrorEntry,
+    type ViewBundle,
     type ViewJsonEntry,
 } from "../api.js";
 import { reachSummary, reveal } from "../describe.js";
+import { useViewUpdates } from "../useViewUpdates.js";
 import { Access } from "./Disclosure.js";
 import { Icon, Time } from "./Icon.js";
 import { RequestCard } from "./Questions.js";
@@ -207,9 +209,10 @@ export function AppTile({
     onRequestConfirmation,
     onNotify,
     onChanged,
+    onReload,
 }: {
     app: AppSummary;
-    bundle: string | null;
+    bundle: ViewBundle | null;
     props: Record<string, unknown>;
     caps: ReadonlyMap<string, CapabilityDescriptor>;
     frame: TileFrameProps;
@@ -224,6 +227,8 @@ export function AppTile({
     ) => Promise<boolean>;
     onNotify: (appId: string, level: string, message: string) => void;
     onChanged: () => Promise<void>;
+    /** Replaces the view with the one now in use. */
+    onReload: () => Promise<void>;
 }) {
     const [panel, setPanel] = useState<"access" | "problems" | null>(null);
     const [contentHeight, setContentHeight] = useState<number>();
@@ -240,6 +245,14 @@ export function AppTile({
         const timer = setInterval(load, 5000);
         return () => clearInterval(timer);
     }, [app.id, app.has_watcher_bundle]);
+
+    const updates = useViewUpdates({
+        appId: app.id,
+        open: bundle,
+        currentKey: app.view_key,
+        onReload,
+        onRemoved: frame.onClose,
+    });
 
     const toggleBackground = async () => {
         setError(null);
@@ -298,6 +311,16 @@ export function AppTile({
                             onDecided={(ok) => onDecided(r.id, ok)}
                         />
                     ))}
+                    {updates.isWaitingForUser && (
+                        <p className="tile-panel" role="status">
+                            {updates.failed
+                                ? "Couldn't load the updated view, so you still see the previous one. "
+                                : "This app was updated. Reloading clears anything you entered here. "}
+                            <button type="button" className="link" onClick={() => void updates.reload()}>
+                                Reload
+                            </button>
+                        </p>
+                    )}
                     {error && <p className="tile-panel bad" role="alert">{error}</p>}
                     {panel === "access" && (
                         <div className="tile-panel">
@@ -327,12 +350,14 @@ export function AppTile({
                 <SandboxedViewHost
                     appId={app.id}
                     title={manifest.name}
-                    bundleCode={bundle}
+                    bundleCode={bundle.code}
+                    bundleKey={bundle.key}
                     viewProps={props}
                     capabilities={caps}
                     onRequestConfirmation={onRequestConfirmation}
                     onIframeNotify={(level, message) => onNotify(app.id, level, message)}
                     onContentHeight={setContentHeight}
+                    onInput={updates.noteInput}
                 />
             )}
         </TileFrame>

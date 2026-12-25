@@ -168,7 +168,7 @@ function resolveLocalDaemonEntry(): string | null {
 function nextStepFor(appId: string, body: Record<string, unknown>, daemonUrl: string): string {
     switch (body.update) {
         case "active":
-            return `"${appId}" is updated and needs no approval. If the user has it open, they should close and reopen it.`;
+            return `"${appId}" is updated and needs no approval. If the user has it open, it updates there too.`;
         case "unfinished":
             return "Nothing has changed for the user yet. Submit working source for every component listed in `unfinished`.";
         default:

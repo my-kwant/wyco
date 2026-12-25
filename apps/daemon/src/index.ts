@@ -13,6 +13,7 @@ import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { getCookie, setCookie } from "hono/cookie";
 import { streamSSE } from "hono/streaming";
+import { auditTime, map, merge, mergeMap } from "rxjs";
 import { z } from "zod";
 import { ApprovalError } from "./approvals.js";
 import { AuditLog } from "./audit.js";
@@ -26,19 +27,16 @@ import {
     type CallerRole,
 } from "./auth.js";
 import { bundleViewComponent, compileAndBundleWatcher } from "./compiler.js";
-import {
-    WycoGate,
-    type AppRecord,
-    type PropsAppliedEvent,
-    type RunnableRevision,
-} from "./gate.js";
+import { WycoGate, type AppRecord, type PropsAppliedEvent } from "./gate.js";
 import { McpServerManager, type SourceStatus } from "./mcp-client.js";
+import { ProgramRunner, type BuiltComponent } from "./programs.js";
 import { RenderChecker, type RenderReport } from "./render-check.js";
 import { RevisionError, type RevisionProposal } from "./revisions.js";
 import { SecretStore } from "./secrets.js";
 import { parseWycoYaml } from "./registry.js";
 import { DiskAppStore } from "./storage.js";
 import { WorkerSupervisor } from "./supervisor.js";
+import { TurnQueue } from "./turns.js";
 
 export * from "./approvals.js";
 export * from "./audit.js";
@@ -48,12 +46,14 @@ export * from "./compiler.js";
 export * from "./difc.js";
 export * from "./gate.js";
 export * from "./mcp-client.js";
+export * from "./programs.js";
 export * from "./projector.js";
 export * from "./ratelimit.js";
 export * from "./registry.js";
 export * from "./render-check.js";
 export * from "./revisions.js";
 export * from "./secrets.js";
+export * from "./slots.js";
 export * from "./storage.js";
 export * from "./supervisor.js";
 export * from "./validator.js";
@@ -158,13 +158,6 @@ type ComponentKind = (typeof COMPONENT_KINDS)[number];
 
 type ViewCheck = NonNullable<RevisionProposal["viewCheck"]>;
 
-/** Whether a running program has to restart: its code or access changed, or it was removed. */
-function programChanged(previous: RunnableRevision, next: RunnableRevision): boolean {
-    const programOf = ({ manifest, files }: RunnableRevision) =>
-        JSON.stringify([manifest.components.watcher, manifest.capabilities, files.watcher?.source]);
-    return programOf(previous) !== programOf(next);
-}
-
 const MIME_TYPES: Record<string, string> = {
     ".html": "text/html; charset=utf-8",
     ".js": "text/javascript; charset=utf-8",
@@ -196,7 +189,8 @@ export function createDaemonApp(
 ): Hono<{ Variables: { role: CallerRole } }> {
     const auth = opts.auth ?? new DaemonAuth();
     const app = new Hono<{ Variables: { role: CallerRole } }>();
-    const submissions = new Map<string, Promise<unknown>>();
+    /** One submission at a time per app, so parts sent together end up in the same update. */
+    const submissions = new TurnQueue();
     /** The last view checked for each app, for updates that only change its other parts. */
     const checkedViews = new Map<string, { bundle: string; status: ViewCheck }>();
     const openAppListeners = new Set<(payload: { app_id: string; props: Record<string, unknown> }) => void>();
@@ -219,11 +213,16 @@ export function createDaemonApp(
         return build(manifest, gate.registry.descriptorsMap(), source);
     };
 
-    /** Built code of the active revision. Never the draft's, nor that of a waiting update. */
-    const activeBundle = async (appId: string, kind: ComponentKind): Promise<string | null> => {
-        const active = gate.getApp(appId)?.active;
+    /** A component of the active revision. Never the draft's, nor that of a waiting update. */
+    const activeComponent = async (
+        appId: string,
+        kind: ComponentKind,
+    ): Promise<BuiltComponent | null> => {
+        const slot = gate.getApp(appId)?.slot;
+        const active = slot?.active;
         const component = active?.files[kind];
-        if (!active || !component) {
+        const key = slot?.component(kind)?.key;
+        if (!active || !component || !key) {
             return null;
         }
 
@@ -235,45 +234,19 @@ export function createDaemonApp(
             }
             component.bundle = res.code;
         }
-        return component.bundle;
+        return { key, bundle: component.bundle };
     };
 
-    /** Brings a running program in line with a revision that just became active. */
-    const updateProgram = async (appId: string, previous: RunnableRevision | null): Promise<void> => {
-        const active = gate.getApp(appId)?.active;
-        if (!previous || !active || !supervisor.isRunning(appId) || !programChanged(previous, active)) {
-            return;
-        }
+    const programs = new ProgramRunner(gate, supervisor, (appId) => activeComponent(appId, "watcher"));
 
-        await supervisor.stopWatcher(appId);
-        supervisor.forgetEmissions(appId);
-
-        const bundle = await activeBundle(appId, "watcher");
-        if (!bundle) {
-            return;
-        }
-        try {
-            supervisor.startWatcher(appId, bundle);
-        } catch (err) {
-            // The update itself went through; the shell shows that its program is not running
-            console.error(`wyco daemon could not restart the program of "${appId}":`, err);
-        }
-    };
-
-    /** Runs one submission at a time per app, so parts sent together end up in the same update. */
-    const inTurn = <T>(appId: string, task: () => Promise<T>): Promise<T> => {
-        const previous = submissions.get(appId) ?? Promise.resolve();
-        const run = previous.then(task, task);
-        submissions.set(appId, run);
-
-        const forget = () => {
-            if (submissions.get(appId) === run) {
-                submissions.delete(appId);
-            }
-        };
-        run.then(forget, forget);
-        return run;
-    };
+    /** Something about the apps changed. Close changes are joined: the shell reloads its list. */
+    const appChanges$ = merge(
+        gate.slots$.pipe(
+            mergeMap((slot) => merge(slot.active$, slot.waiting$)),
+            map(() => undefined),
+        ),
+        supervisor.programChanges$.pipe(map(() => undefined)),
+    ).pipe(auditTime(50));
 
     // No CORS headers are ever sent: the shell is same-origin and nothing else may read responses.
     app.use("*", async (c, next) => {
@@ -407,6 +380,8 @@ export function createDaemonApp(
                 escalation_reasons: a.waiting?.reasons ?? [],
                 has_watcher_bundle: shown?.files.watcher !== undefined,
                 has_view_bundle: shown?.files.view !== undefined,
+                /** Changes when the view in use does. Null when the app has none. */
+                view_key: a.slot.component("view")?.key ?? null,
                 watcher_running: supervisor.isRunning(a.id),
                 updated_at: a.updatedAt,
             };
@@ -434,8 +409,7 @@ export function createDaemonApp(
 
     app.post("/apps/:id/approve", async (c) => {
         const appId = c.req.param("id");
-        const app = gate.getApp(appId);
-        if (!app) {
+        if (!gate.getApp(appId)) {
             return c.json({ error: `Application "${appId}" not found` }, 404);
         }
         const parsed = DisplayedAppSchema.safeParse(await c.req.json());
@@ -443,9 +417,7 @@ export function createDaemonApp(
             return c.json({ error: "digest of the displayed application is required" }, 400);
         }
 
-        const previous = app.active;
         const { app: record, decision } = gate.approveApp(appId, parsed.data.digest);
-        await updateProgram(appId, previous);
         return c.json({ id: record.id, lifecycle: record.lifecycle, decision });
     });
 
@@ -485,7 +457,7 @@ export function createDaemonApp(
             session_id?: string;
         };
 
-        const { status, response } = await inTurn(appId, () =>
+        const { status, response } = await submissions.run(appId, () =>
             submitSource(appId, c.get("role"), body),
         );
         return c.json(response, status);
@@ -623,10 +595,6 @@ export function createDaemonApp(
             });
             response.update = update.status;
             response.revision_id = update.revision.id;
-
-            if (update.status === "active") {
-                await updateProgram(appId, previous);
-            }
         }
 
         if (!body.props || typeof body.props !== "object" || Array.isArray(body.props)) {
@@ -718,21 +686,21 @@ export function createDaemonApp(
         if (!record?.active) {
             return c.json({ error: `Application "${appId}" is not approved` }, 403);
         }
-        const bundle = await activeBundle(appId, "view");
-        if (!bundle) {
+        const view = await activeComponent(appId, "view");
+        if (!view) {
             return c.json({ error: `No compiled view bundle for "${appId}"` }, 404);
         }
-        return c.text(bundle, 200, { "Content-Type": "text/javascript; charset=utf-8" });
+        return c.text(view.bundle, 200, {
+            "Content-Type": "text/javascript; charset=utf-8",
+            // Compared with `view_key` in GET /apps, to see when an open view is out of date
+            "X-Wyco-View-Key": view.key,
+        });
     });
 
     app.post("/apps/:id/start", async (c) => {
         const appId = c.req.param("id");
-        const bundle = await activeBundle(appId, "watcher");
-        if (!bundle) {
-            return c.json({ error: `No compiled watcher bundle found for "${appId}"` }, 400);
-        }
         try {
-            supervisor.startWatcher(appId, bundle);
+            await programs.start(appId);
             return c.json({ ok: true, id: appId, lifecycle: "running" });
         } catch (err) {
             return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
@@ -741,7 +709,7 @@ export function createDaemonApp(
 
     app.post("/apps/:id/stop", async (c) => {
         const appId = c.req.param("id");
-        await supervisor.stopWatcher(appId);
+        await programs.stop(appId);
         return c.json({ ok: true, id: appId, lifecycle: "stopped" });
     });
 
@@ -893,6 +861,10 @@ export function createDaemonApp(
                 // Only a nudge: the shell fetches details from /requests
                 void sse.writeSSE({ event: "requests", data: "{}" });
             });
+            // Also only a nudge: the shell fetches the list from /apps
+            const changes = appChanges$.subscribe(() => {
+                void sse.writeSSE({ event: "apps", data: "{}" });
+            });
             openAppListeners.add(onOpenApp);
             appPropsListeners.add(onAppProps);
 
@@ -901,6 +873,7 @@ export function createDaemonApp(
                     unsubNotif();
                     unsubViewJson();
                     unsubRequests();
+                    changes.unsubscribe();
                     openAppListeners.delete(onOpenApp);
                     appPropsListeners.delete(onAppProps);
                     resolve();

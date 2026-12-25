@@ -12,6 +12,8 @@ export interface SandboxedViewHostProps {
     appId: string;
     title: string;
     bundleCode: string;
+    /** The view starts again when this changes, even if its code is the same. */
+    bundleKey: string | null;
     viewProps?: Record<string, unknown>;
     capabilities: ReadonlyMap<string, CapabilityDescriptor>;
     onRequestConfirmation: (
@@ -24,17 +26,21 @@ export interface SandboxedViewHostProps {
     onIframeNotify?: (level: string, message: string) => void;
     /** Natural height of the view's content, as the view reports it. Untrusted. */
     onContentHeight?: (height: number) => void;
+    /** The user entered something. Reported by the view's frame, so it is only a hint. */
+    onInput?: () => void;
 }
 
 export function SandboxedViewHost({
     appId,
     title,
     bundleCode,
+    bundleKey,
     viewProps,
     capabilities,
     onRequestConfirmation,
     onIframeNotify,
     onContentHeight,
+    onInput,
 }: SandboxedViewHostProps) {
     const iframeRef = useRef<HTMLIFrameElement | null>(null);
     const capabilitiesRef = useRef(capabilities);
@@ -42,12 +48,14 @@ export function SandboxedViewHost({
     const onRequestConfirmationRef = useRef(onRequestConfirmation);
     const onIframeNotifyRef = useRef(onIframeNotify);
     const onContentHeightRef = useRef(onContentHeight);
+    const onInputRef = useRef(onInput);
 
     capabilitiesRef.current = capabilities;
     viewPropsRef.current = viewProps;
     onRequestConfirmationRef.current = onRequestConfirmation;
     onIframeNotifyRef.current = onIframeNotify;
     onContentHeightRef.current = onContentHeight;
+    onInputRef.current = onInput;
 
     useEffect(() => {
         const iframe = iframeRef.current;
@@ -163,7 +171,8 @@ export function SandboxedViewHost({
             }
         };
 
-        port.onmessage = (ev: MessageEvent<ClientFrame | { type: "wyco:size"; height: unknown }>) => {
+        type HostFrame = { type: "wyco:size"; height: unknown } | { type: "wyco:input" };
+        port.onmessage = (ev: MessageEvent<ClientFrame | HostFrame>) => {
             const frame = ev.data;
             if (!frame || typeof frame !== "object") {
                 return;
@@ -173,6 +182,8 @@ export function SandboxedViewHost({
                 if (typeof frame.height === "number" && Number.isFinite(frame.height)) {
                     onContentHeightRef.current?.(frame.height);
                 }
+            } else if (frame.type === "wyco:input") {
+                onInputRef.current?.();
             } else if (frame.type === "invoke") {
                 void handleInvoke(frame.req_id, frame.capability_id, frame.input);
             } else if (frame.type === "subscribe_stream") {
@@ -218,7 +229,7 @@ export function SandboxedViewHost({
             }
             port.close();
         };
-    }, [appId, bundleCode]);
+    }, [appId, bundleCode, bundleKey]);
 
     // Live-update agent-authored props inside the running iframe without reloading
     useEffect(() => {

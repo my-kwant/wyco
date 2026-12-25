@@ -101,6 +101,8 @@ export interface AppSummary {
     view_check: ViewCheck | null;
     has_watcher_bundle: boolean;
     has_view_bundle: boolean;
+    /** Identifies the view in use. Null when the app has none. */
+    view_key: string | null;
     watcher_running: boolean;
     updated_at: number;
 }
@@ -167,10 +169,18 @@ export async function fetchAppStatus(appId: string): Promise<AppStatusDetail> {
     return res.json();
 }
 
-export async function fetchViewBundle(appId: string): Promise<string> {
+export interface ViewBundle {
+    code: string;
+    /** Equal to the app's `view_key` for as long as this is the view in use. */
+    key: string | null;
+}
+
+export async function fetchViewBundle(appId: string): Promise<ViewBundle> {
     const res = await fetch(`${DAEMON_URL}/apps/${encodeURIComponent(appId)}/view-bundle`);
-    if (!res.ok) throw new Error(await res.text());
-    return res.text();
+    if (!res.ok) {
+        throw new Error(await res.text());
+    }
+    return { code: await res.text(), key: res.headers.get("X-Wyco-View-Key") };
 }
 
 export async function planApp(manifest: ApplicationManifest): Promise<unknown> {

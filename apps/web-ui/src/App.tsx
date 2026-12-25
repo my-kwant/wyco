@@ -9,6 +9,7 @@ import {
     planApp,
     submitAppSource,
     type AppSummary,
+    type ViewBundle,
 } from "./api.js";
 import { Icon } from "./components/Icon.js";
 import { Inbox } from "./components/Inbox.js";
@@ -77,7 +78,8 @@ export default function App() {
 }
 
 interface OpenView {
-    bundle: string | null;
+    /** Null while it loads for the first time. */
+    bundle: ViewBundle | null;
     props: Record<string, unknown>;
 }
 type Page = "workspace" | "sources" | "history";
@@ -113,6 +115,15 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
     const [dismissedToasts, setDismissedToasts] = useState<string[]>([]);
     const startedAt = useRef(Date.now());
 
+    const viewsRef = useRef(views);
+    viewsRef.current = views;
+
+    const loadView = useCallback(async (appId: string) => {
+        const bundle = await fetchViewBundle(appId);
+        // Closed while loading: stay closed
+        setViews((v) => (v[appId] ? { ...v, [appId]: { ...v[appId], bundle } } : v));
+    }, []);
+
     const openView = useCallback(
         async (appId: string, props?: Record<string, unknown>, focus = true) => {
             setViews((v) => ({
@@ -127,17 +138,19 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
                     document.getElementById(`tile-${appId}`)?.scrollIntoView({ block: "nearest" }),
                 );
             }
+            // Already open: its tile follows updates, and asks before it discards anything entered
+            if (viewsRef.current[appId]?.bundle) {
+                return;
+            }
             try {
-                const bundle = await fetchViewBundle(appId);
-                // Closed while loading: stay closed
-                setViews((v) => (v[appId] ? { ...v, [appId]: { ...v[appId], bundle } } : v));
+                await loadView(appId);
             } catch (err) {
                 setViews((v) => without(v, appId));
                 setOrder((o) => o.filter((id) => id !== appId));
                 setError(`Couldn't open this app: ${message(err)}`);
             }
         },
-        [setOrder],
+        [loadView, setOrder],
     );
 
     const daemon = useDaemon(onUnpaired, {
@@ -486,6 +499,7 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
                                     onRequestConfirmation={onRequestConfirmation}
                                     onNotify={daemon.addViewNote}
                                     onChanged={refresh}
+                                    onReload={() => loadView(id)}
                                 />
                             );
                         })}

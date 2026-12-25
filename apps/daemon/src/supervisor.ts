@@ -11,6 +11,7 @@ import {
     type NotificationLevel,
     type Signal,
 } from "@wyco/core";
+import { Subject } from "rxjs";
 import type { WycoGate } from "./gate.js";
 
 export interface WatcherNotification {
@@ -66,6 +67,10 @@ export class WorkerSupervisor {
     private readonly notifications: WatcherNotification[] = [];
     private readonly notificationListeners = new Set<NotificationListener>();
     private readonly errorLogs = new Map<string, GatedErrorEntry[]>();
+    private readonly programChanges = new Subject<string>();
+
+    /** The app ID each time a program starts, stops or fails. */
+    readonly programChanges$ = this.programChanges.asObservable();
 
     constructor(gate: WycoGate, denoBin = resolveDenoBinary()) {
         this.gate = gate;
@@ -167,6 +172,7 @@ export class WorkerSupervisor {
         };
         this.workers.set(appId, worker);
         app.lifecycle = "running";
+        this.programChanges.next(appId);
 
         const sendToWorker = (frame: DaemonFrame) => {
             if (worker.stopped || !proc.stdin.writable) return;
@@ -190,9 +196,11 @@ export class WorkerSupervisor {
         proc.on("exit", (code) => {
             this.cleanupWorkerState(worker);
             const currentApp = this.gate.getApp(appId);
-            if (currentApp) {
+            // A program that was slow to stop may already have a successor
+            if (currentApp && !this.workers.has(appId)) {
                 currentApp.lifecycle = worker.stopped || code === 0 ? "stopped" : "errored";
             }
+            this.programChanges.next(appId);
         });
     }
 
@@ -239,7 +247,9 @@ export class WorkerSupervisor {
             ctrl.abort();
         }
         worker.activeRequests.clear();
-        this.workers.delete(worker.appId);
+        if (this.workers.get(worker.appId) === worker) {
+            this.workers.delete(worker.appId);
+        }
         try {
             fs.rmSync(worker.bundlePath, { force: true });
         } catch {
