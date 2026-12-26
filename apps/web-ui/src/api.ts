@@ -80,6 +80,13 @@ export interface RevisionSummary {
     changes: { reasons: string[]; removed: string[]; components: string[] } | null;
 }
 
+/** Which update gave an app the access it has. */
+export interface AccessOrigin {
+    capability_id: string;
+    /** Null when that cannot be told. */
+    granted_by: Pick<RevisionSummary, "id" | "number" | "origin" | "decision"> | null;
+}
+
 export interface AppSummary {
     id: string;
     lifecycle: ApplicationLifecycle;
@@ -263,6 +270,11 @@ export const fetchRevisions = async (appId: string) => {
     return (await getJson<{ revisions: RevisionSummary[] }>(route)).revisions;
 };
 
+export const fetchAccess = async (appId: string): Promise<AccessOrigin[]> => {
+    const route = `/apps/${encodeURIComponent(appId)}/access`;
+    return (await getJson<{ access: AccessOrigin[] }>(route)).access;
+};
+
 export async function startApp(appId: string): Promise<unknown> {
     const res = await fetch(`${DAEMON_URL}/apps/${encodeURIComponent(appId)}/start`, {
         method: "POST",
@@ -286,8 +298,9 @@ export async function fetchViewJson(): Promise<ViewJsonEntry[]> {
     return data.entries;
 }
 
-export async function fetchAudit(): Promise<DecisionRecord[]> {
-    const res = await fetch(`${DAEMON_URL}/audit`);
+/** The latest records, oldest first. */
+export async function fetchAudit(limit: number): Promise<DecisionRecord[]> {
+    const res = await fetch(`${DAEMON_URL}/audit?limit=${limit}`);
     if (!res.ok) throw new Error(`GET /audit failed: ${res.status}`);
     const data = (await res.json()) as { records: DecisionRecord[] };
     return data.records;

@@ -41,6 +41,7 @@ import { TurnQueue } from "./turns.js";
 
 export * from "./approvals.js";
 export * from "./audit.js";
+export * from "./escalation.js";
 export * from "./auth.js";
 export * from "./codegen.js";
 export * from "./compiler.js";
@@ -451,6 +452,15 @@ export function createDaemonApp(
             return c.json({ error: `Application "${appId}" not found` }, 404);
         }
         return c.json({ revisions: gate.listRevisions(appId) });
+    });
+
+    /** Which update gave the app each thing it can reach. */
+    app.get("/apps/:id/access", (c) => {
+        const appId = c.req.param("id");
+        if (!gate.getApp(appId)) {
+            return c.json({ error: `Application "${appId}" not found` }, 404);
+        }
+        return c.json({ access: gate.accessOrigins(appId) });
     });
 
     app.post("/apps/:id/source", async (c) => {
@@ -934,7 +944,10 @@ export function createDaemonApp(
         }),
     );
 
-    app.get("/audit", (c) => c.json({ records: gate.audit.list() }));
+    app.get("/audit", (c) => {
+        const limit = Number(c.req.query("limit")) || undefined;
+        return c.json({ records: gate.audit.list({ limit }) });
+    });
 
     // Serve built Trusted Shell static UI when available (single-command daemon + UI)
     if (webUiDistDir) {

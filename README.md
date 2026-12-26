@@ -184,4 +184,4 @@ An agent with shell access running as your OS user may still be able to read wyc
 - **M6.5 (Shell/Agent Roles, Pairing, Daemon-Issued Confirmations, Release Requests):** Done
 - **M6.6 (Shell Workspace, Inbox, Disclosure Views, Weather/Host/Brave Sources):** Done
 - **M6.7 (View Toolkit — Recharts, Tailwind, Render Check):** Done
-- **M7 (Application Revisions & Trace):** In progress — safe updates, declining, the list of updates and sessions are done. See the [change log](CHANGELOG.md)
+- **M7 (Application Revisions & Trace):** Done — safe updates, declining, the list of updates, sessions and the trace. Restoring and comparing versions are follow-ups. See the [change log](CHANGELOG.md)

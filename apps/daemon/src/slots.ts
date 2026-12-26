@@ -3,7 +3,10 @@ import { BehaviorSubject, distinctUntilChanged, map, type Observable } from "rxj
 import { canonicalJson, type Revision } from "./revisions.js";
 
 /** The parts of a revision needed to run it. */
-export type RunnableRevision = Pick<Revision, "id" | "manifest" | "files" | "view_check">;
+export type RunnableRevision = Pick<
+    Revision,
+    "id" | "installation_id" | "number" | "parent_id" | "manifest" | "files" | "view_check"
+>;
 
 export interface WaitingUpdate {
     revision: RunnableRevision;

@@ -1,9 +1,11 @@
 import type { ApprovalRequest, CapabilityDescriptor, ConfirmationMode } from "@wyco/core";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
+    fetchAccess,
     fetchAppStatus,
     startApp,
     stopApp,
+    type AccessOrigin,
     type AppSummary,
     type GatedErrorEntry,
     type ViewBundle,
@@ -234,6 +236,7 @@ export function AppTile({
     const [contentHeight, setContentHeight] = useState<number>();
     const [problems, setProblems] = useState<GatedErrorEntry[]>([]);
     const [error, setError] = useState<string | null>(null);
+    const [origins, setOrigins] = useState<AccessOrigin[]>([]);
     // The approved manifest is the one in force
     const manifest = app.approved_manifest ?? app.manifest;
 
@@ -245,6 +248,26 @@ export function AppTile({
         const timer = setInterval(load, 5000);
         return () => clearInterval(timer);
     }, [app.id, app.has_watcher_bundle]);
+
+    // Extra detail, so the panel shows without it if it cannot be loaded
+    useEffect(() => {
+        if (panel !== "access") {
+            return;
+        }
+
+        let isCurrent = true;
+        fetchAccess(app.id).then(
+            (latest) => {
+                if (isCurrent) {
+                    setOrigins(latest);
+                }
+            },
+            () => {},
+        );
+        return () => {
+            isCurrent = false;
+        };
+    }, [app.id, app.updated_at, panel]);
 
     const updates = useViewUpdates({
         appId: app.id,
@@ -329,6 +352,7 @@ export function AppTile({
                                 approved={null}
                                 confirmations={app.approved_confirmations ?? app.confirmations}
                                 caps={caps}
+                                origins={origins}
                             />
                         </div>
                     )}

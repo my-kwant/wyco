@@ -129,6 +129,7 @@ describe("M6.5 forged approval", () => {
             ["GET", "/view/json"],
             ["GET", "/events/sse"],
             ["GET", "/audit"],
+            ["GET", "/apps/app/access"],
             ["POST", "/shell/pair-code"],
             ["GET", "/some/future/route"],
         ];

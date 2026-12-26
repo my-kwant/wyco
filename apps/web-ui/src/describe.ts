@@ -3,8 +3,9 @@ import type {
     CapabilityDescriptor,
     JsonSchema,
     ManifestCapabilityGrant,
+    RevisionTrace,
 } from "@wyco/core";
-import type { RevisionSummary } from "./api.js";
+import type { AccessOrigin, RevisionSummary } from "./api.js";
 
 /** Plain-language and field-level descriptions of what a capability discloses. */
 
@@ -175,6 +176,30 @@ export function revisionOutcome({ status, decision, origin }: RevisionSummary): 
         case "unfinished":
             return "The agent never finished it. It never ran.";
     }
+}
+
+/** Which update gave an app its access to something. */
+export function accessOrigin({ granted_by: update }: AccessOrigin): string | null {
+    if (!update) {
+        return null;
+    }
+    if (update.origin === "imported") {
+        return "You allowed this before wyco kept a list of updates";
+    }
+    if (update.decision?.by !== "user") {
+        return `Part of the app since update ${update.number}`;
+    }
+
+    const on = new Date(update.decision.at).toLocaleDateString([], { month: "short", day: "numeric" });
+    return `You allowed this in update ${update.number}, on ${on}`;
+}
+
+/** Which version of an app a record is about, and which one gave it the access it used. */
+export function traceLine({ revision_id, revision_number, access_from: from }: RevisionTrace): string {
+    if (!from || from.revision_id === revision_id) {
+        return `Update ${revision_number}`;
+    }
+    return `Update ${revision_number}, access from update ${from.revision_number}`;
 }
 
 const COMPONENT_NAMES: Record<string, string> = {

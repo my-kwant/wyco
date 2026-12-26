@@ -8,13 +8,25 @@ Agents build small applications for the user, and the user decides what those ap
 
 | Milestone | What the user gains | Status |
 | --- | --- | --- |
-| **M7: Application Revisions & Trace** | Safe updates, with a record of what changed and who allowed it | In progress, first two parts done |
+| **M7: Application Revisions & Trace** | Safe updates, with a record of what changed and who allowed it | Done, with follow-ups |
 | **M8: Private State** | Apps that remember what the user enters, without agents seeing it | Planned |
 | **M8.5: Building Blocks** | One app made of several tiles that share information | Planned |
 | **M9: Saved Copies** | One approved template used for many sets of data | Planned |
 | **M10: Send to Agent** | A way to hand an app's data back to an agent, on purpose | Planned |
 
 M7 comes first because the rest depend on it. An application can only be trusted with private data (M8) if an agent cannot quietly replace the code that reads it, and a template can only be reused (M9) if there is one known version to share.
+
+## M7, third part: the trace (2026-12-26)
+
+The shell can now answer "which change gave this app access to that?" This completes the required part of M7.
+
+- **Every kind of access says where it came from.** An app's access panel shows, for example, "You allowed this in update 2, on Dec 26". An update that only changes code does not take the credit.
+- **History names the update** behind each decision, call and start of a view or program, and the update that gave it the access it used.
+- **History survives a restart.** It used to start empty each time, although everything was in the file.
+- **More is recorded:** refused streams, input outside the allowed limits, views and programs starting, and an update that was allowed but could not be used.
+- **Fixed:** a call that failed partway left no record, although it may have had effects. Calls are now recorded before they run, including agents' own.
+
+M8 will add who last wrote a saved document to the same records.
 
 ## M7, second part: following updates (2026-12-25)
 
@@ -33,7 +45,7 @@ wyco checked what a call may do, but not which version was making it. Now each o
 - **Callers no longer say who they are.** A call names its session, and the daemon looks up the app, the component and the version.
 - **A view may only follow its program if its manifest says so.** This was checked when the view was built, but not when it ran.
 - **A confirmation counts for the copy of the view that asked,** not for another one that is open.
-- **Calls are recorded with the version that made them,** which the trace will build on. The user's answers are not yet.
+- **Calls are recorded with the version that made them,** which the trace will build on.
 
 A view that is still in use gets a new session after the daemon restarts. M8 will check every read and write of saved data against the same sessions.
 
@@ -69,8 +81,7 @@ A view that is still in use gets a new session after the daemon restarts. M8 wil
 - An app cannot be removed yet, so a new app that was declined stays in the sidebar.
 - After the daemon restarts, live values such as processor load stay at their last value in views that were open, until the view is opened again. Everything else in the view keeps working.
 
-### Still to do in M7
+### Follow-ups to M7
 
-1. Link every decision, start and call to its revision, so the shell can answer which change granted access.
-2. Restore an earlier revision, asking only if it needs more access than the one in use.
-3. Compare the source of two revisions, and later show before and after previews with the same made-up data.
+1. Restore an earlier revision, asking only if it needs more access than the one in use.
+2. Compare the source of two revisions, and later show before and after previews with the same made-up data.

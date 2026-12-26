@@ -6,6 +6,7 @@ import {
     type DecisionActor,
     type DecisionOutcome,
     type DecisionRecord,
+    type RevisionTrace,
 } from "@wyco/core";
 
 export interface RecordDecisionInput {
@@ -14,8 +15,48 @@ export interface RecordDecisionInput {
     purpose: string;
     action: string;
     outcome: DecisionOutcome;
+    trace?: RevisionTrace;
     details?: Record<string, unknown>;
     at?: number;
+}
+
+/** How many records are kept in memory, to show. The file keeps them all. */
+const MAX_KEPT = 5000;
+const MAX_READ_BYTES = 8 * 1024 * 1024;
+
+/**
+ * The end of a log from earlier runs. Also ends a line that was cut off, so that it can only damage
+ * itself and not the next record.
+ */
+function readLatest(filePath: string): DecisionRecord[] {
+    if (!fs.existsSync(filePath)) {
+        return [];
+    }
+
+    const file = fs.openSync(filePath, "r");
+    let text: string;
+    try {
+        const { size } = fs.fstatSync(file);
+        const start = Math.max(0, size - MAX_READ_BYTES);
+        const buffer = Buffer.alloc(size - start);
+        fs.readSync(file, buffer, 0, buffer.length, start);
+        text = buffer.toString("utf8");
+    } finally {
+        fs.closeSync(file);
+    }
+    if (text !== "" && !text.endsWith("\n")) {
+        fs.appendFileSync(filePath, "\n", "utf8");
+    }
+
+    const records: DecisionRecord[] = [];
+    for (const line of text.split("\n").slice(-MAX_KEPT - 1)) {
+        try {
+            records.push(DecisionRecordSchema.parse(JSON.parse(line)));
+        } catch {
+            // Empty, cut off, or written by another version
+        }
+    }
+    return records;
 }
 
 /**
@@ -30,6 +71,7 @@ export class AuditLog {
         this.filePath = filePath;
         if (filePath) {
             fs.mkdirSync(path.dirname(filePath), { recursive: true });
+            this.records.push(...readLatest(filePath));
         }
     }
 
@@ -42,23 +84,31 @@ export class AuditLog {
             purpose: input.purpose,
             action: input.action,
             outcome: input.outcome,
+            ...(input.trace ? { trace: input.trace } : {}),
             ...(input.details ? { details: input.details } : {}),
         });
 
         this.records.push(entry);
+        if (this.records.length > MAX_KEPT) {
+            this.records.shift();
+        }
         if (this.filePath) {
             fs.appendFileSync(this.filePath, `${JSON.stringify(entry)}\n`, "utf8");
         }
         return structuredClone(entry);
     }
 
-    list(filter?: { actor_id?: string; outcome?: DecisionOutcome }): DecisionRecord[] {
+    /** Oldest first. `limit` keeps the latest. */
+    list(
+        filter: { actor_id?: string; outcome?: DecisionOutcome; limit?: number } = {},
+    ): DecisionRecord[] {
         return this.records
             .filter((r) => {
-                if (filter?.actor_id && r.actor_id !== filter.actor_id) return false;
-                if (filter?.outcome && r.outcome !== filter.outcome) return false;
+                if (filter.actor_id && r.actor_id !== filter.actor_id) return false;
+                if (filter.outcome && r.outcome !== filter.outcome) return false;
                 return true;
             })
+            .slice(-(filter.limit ?? MAX_KEPT))
             .map((r) => structuredClone(r));
     }
 }

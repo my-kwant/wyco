@@ -5,6 +5,7 @@ import type {
 } from "@wyco/core";
 import {
     REACH_TITLE,
+    accessOrigin,
     diffGrants,
     disclose,
     factsOf,
@@ -13,6 +14,7 @@ import {
     type GrantDiff,
     type Reach,
 } from "../describe.js";
+import type { AccessOrigin } from "../api.js";
 
 type Caps = ReadonlyMap<string, CapabilityDescriptor>;
 
@@ -66,12 +68,15 @@ function Grant({
     cap,
     asks,
     inBackground,
+    origin,
 }: {
     diff: GrantDiff;
     cap: CapabilityDescriptor | undefined;
     asks: ConfirmationMode | undefined;
     inBackground: boolean;
+    origin: AccessOrigin | undefined;
 }) {
+    const allowedIn = origin && accessOrigin(origin);
     const facts = [
         ...factsOf(cap),
         ...(grant.max_calls_per_minute ? [`At most ${grant.max_calls_per_minute} times a minute`] : []),
@@ -100,6 +105,7 @@ function Grant({
             <p className="faint">
                 {[...(asks ? [ASKS[asks]] : []), ...facts].join(". ")}. <code>{grant.id}</code>
             </p>
+            {allowedIn && <p className="faint">{allowedIn}.</p>}
         </li>
     );
 }
@@ -112,11 +118,14 @@ export function Access({
     approved,
     confirmations,
     caps,
+    origins = [],
 }: {
     manifest: ApplicationManifest;
     approved: ApplicationManifest | null;
     confirmations: Record<string, ConfirmationMode>;
     caps: Caps;
+    /** Which update gave it each kind of access, when it already has it. */
+    origins?: AccessOrigin[];
 }) {
     const { grants, removed } = diffGrants(approved, manifest);
     const background = new Set(manifest.components.watcher?.allowed_capabilities);
@@ -136,6 +145,7 @@ export function Access({
                                 cap={caps.get(g.grant.id)}
                                 asks={confirmations[g.grant.id]}
                                 inBackground={background.has(g.grant.id)}
+                                origin={origins.find((o) => o.capability_id === g.grant.id)}
                             />
                         ))}
                     </ul>

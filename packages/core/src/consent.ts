@@ -69,6 +69,24 @@ export const DecisionOutcomeSchema = z.enum([
 ]);
 export type DecisionOutcome = z.infer<typeof DecisionOutcomeSchema>;
 
+const RevisionRefSchema = z
+    .object({
+        revision_id: z.string().min(1),
+        /** Counts up from 1 for each application, for people to refer to. */
+        revision_number: z.number().int().positive(),
+    })
+    .strict();
+
+/** Which version of an application a record is about. */
+export const RevisionTraceSchema = RevisionRefSchema.extend({
+    app_id: z.string().min(1),
+    installation_id: z.string().min(1),
+    component: z.string().min(1).optional(),
+    /** The update that last widened the access used. Missing if an older revision cannot be read. */
+    access_from: RevisionRefSchema.optional(),
+}).strict();
+export type RevisionTrace = z.infer<typeof RevisionTraceSchema>;
+
 /** Immutable audit log record for every gate decision, approval, and release. */
 export const DecisionRecordSchema = z
     .object({
@@ -79,6 +97,8 @@ export const DecisionRecordSchema = z
         purpose: z.string(),
         action: z.string().min(1),
         outcome: DecisionOutcomeSchema,
+        /** Missing on agents' own calls, and on records from before revisions existed. */
+        trace: RevisionTraceSchema.optional(),
         details: z.record(z.unknown()).optional(),
     })
     .strict();

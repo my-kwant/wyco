@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import type { ApplicationManifest, CapabilityDescriptor } from "@wyco/core";
 import type { RevisionSummary } from "../src/api.ts";
 import {
+    accessOrigin,
     changeLines,
     diffGrants,
     disclose,
@@ -11,6 +12,7 @@ import {
     reachOf,
     reveal,
     revisionOutcome,
+    traceLine,
 } from "../src/describe.ts";
 
 const cap = (over: Partial<CapabilityDescriptor> = {}): CapabilityDescriptor => ({
@@ -142,5 +144,36 @@ describe("list of updates", () => {
             "wyco couldn't test its view",
         ]);
         assert.match(changeLines(revision({ version: null, changes: null }), labelOf).join(), /damaged/);
+    });
+});
+
+describe("Saying which update granted access (M7)", () => {
+    const at = new Date(2026, 11, 3, 12).getTime();
+    const update = {
+        id: "rev_2",
+        number: 2,
+        origin: "submitted" as const,
+        decision: { outcome: "activated" as const, by: "user" as const, at },
+    };
+
+    it("names the update the user allowed, and says nothing when it cannot be told", () => {
+        const say = (granted_by: typeof update | object | null) =>
+            accessOrigin({ capability_id: "a", granted_by: granted_by as typeof update | null });
+        assert.match(say(update)!, /^You allowed this in update 2, on .*3/);
+        assert.match(say({ ...update, origin: "imported" })!, /before wyco kept a list/);
+        assert.equal(say(null), null);
+    });
+
+    it("mentions the granting update only when it is another one", () => {
+        const trace = (from?: number) => ({
+            app_id: "app",
+            installation_id: "inst_1",
+            revision_id: "rev_3",
+            revision_number: 3,
+            ...(from ? { access_from: { revision_id: `rev_${from}`, revision_number: from } } : {}),
+        });
+        assert.equal(traceLine(trace(2)), "Update 3, access from update 2");
+        assert.equal(traceLine(trace(3)), "Update 3");
+        assert.equal(traceLine(trace()), "Update 3");
     });
 });

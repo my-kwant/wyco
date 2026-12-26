@@ -8,6 +8,7 @@ import type {
     CallerChannel,
     CapabilityLabel,
     ConfirmationMode,
+    RevisionTrace,
 } from "@wyco/core";
 
 export const DEFAULT_REQUEST_TTL_MS = 10 * 60 * 1000;
@@ -50,6 +51,8 @@ interface StoredRequest {
     binding?: string;
     /** For `app_call`: the open view that asked. */
     sessionId?: string;
+    /** The version of the app that asked, or whose props would change. */
+    trace?: RevisionTrace;
     createdAt: number;
     expiresAt: number;
 }
@@ -68,6 +71,7 @@ export interface CreateRequestInput {
     payload?: unknown;
     binding?: string;
     sessionId?: string;
+    trace?: RevisionTrace;
 }
 
 /**
@@ -123,6 +127,7 @@ export class ApprovalBroker {
             payloadJson: input.payload === undefined ? undefined : JSON.stringify(input.payload),
             binding: input.binding,
             sessionId: input.sessionId,
+            trace: input.trace,
             createdAt,
             expiresAt: createdAt + this.ttlMs,
         });
@@ -174,7 +179,7 @@ export class ApprovalBroker {
     ): Readonly<
         Pick<
             StoredRequest,
-            "id" | "kind" | "status" | "target" | "tierId" | "channel" | "actorId" | "purpose"
+            "id" | "kind" | "status" | "target" | "tierId" | "channel" | "actorId" | "purpose" | "trace"
         >
     > & {
         input: unknown;
