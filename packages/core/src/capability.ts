@@ -19,8 +19,7 @@ export const CapabilityEffectSchema = z.enum(["none", "mutating", "destructive"]
 export type CapabilityEffect = z.infer<typeof CapabilityEffectSchema>;
 
 /** Built-in disclosure reducers enforced at the daemon gate. */
-export const ReducerKindSchema = z.enum(["exists", "count", "full"]);
-export type ReducerKind = z.infer<typeof ReducerKindSchema>;
+const ReducerKindSchema = z.enum(["exists", "count", "full"]);
 
 /** Disclosure projection spec: either a built-in reducer or a fail-closed FieldMask. */
 export const DisclosureTierSpecSchema = z.union([
@@ -84,6 +83,14 @@ export const CapabilityDescriptorSchema = z
     });
 
 export type CapabilityDescriptor = z.infer<typeof CapabilityDescriptorSchema>;
+
+/**
+ * True for a call that is made once for what it does. Views get a promise for it, because each
+ * subscriber to an observable would repeat it, and it runs to its end even if the caller leaves.
+ */
+export function isAction({ shape, effect }: Pick<CapabilityDescriptor, "shape" | "effect">): boolean {
+    return shape === "fire" || (shape === "request" && effect !== "none");
+}
 
 /**
  * Deterministic TypeScript export identifier for a capability in generated `@wyco/<server>` modules.

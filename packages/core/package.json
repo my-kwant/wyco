@@ -24,7 +24,6 @@
         "test": "tsc -p tsconfig.build.json && node --test test/*.test.ts"
     },
     "dependencies": {
-        "rxjs": "^7.8.0",
         "zod": "^3.24.0"
     },
     "devDependencies": {

@@ -5,17 +5,19 @@
     "type": "module",
     "exports": {
         ".": {
-            "types": "./dist/index.d.ts",
-            "default": "./dist/index.js"
+            "types": "./dist/exports.d.ts",
+            "default": "./dist/exports.js"
         }
     },
     "scripts": {
         "build": "tsc -p tsconfig.build.json",
         "typecheck": "tsc --noEmit",
-        "test": "tsc -p tsconfig.build.json && node --test test/*.test.ts",
+        "test": "tsc -p tsconfig.build.json && node --test \"test/**/*.test.ts\"",
         "start": "node dist/index.js",
         "pair": "node dist/pair.js",
-        "dev": "node --watch src/index.ts"
+        "dev": "tsc -p tsconfig.build.json && pnpm run \"/^dev:/\"",
+        "dev:build": "tsc -p tsconfig.build.json --watch --preserveWatchOutput",
+        "dev:run": "node --watch dist/index.js"
     },
     "dependencies": {
         "@hono/node-server": "^1.19.0",

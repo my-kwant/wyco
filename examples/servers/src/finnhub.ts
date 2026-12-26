@@ -1,4 +1,4 @@
-import { capability, createServer } from "@wyco/sdk";
+import { createServer, request, stream } from "@wyco/sdk";
 import { on } from "node:events";
 import z from "zod";
 
@@ -20,7 +20,7 @@ const getKey = () => {
 };
 
 finnhub.register(
-    capability("market-news", {
+    request("market-news", {
         description: "Get the latest market news",
         labels: ["untrusted", "external"],
         input: z.object({
@@ -43,7 +43,7 @@ finnhub.register(
                 url: z.string(),
             }),
         ),
-        handler: async ({ category, minId }, { signal }) => {
+        handler: async ({ signal }, { category, minId }) => {
             const key = getKey();
 
             const url = new URL("https://finnhub.io/api/v1/news");
@@ -59,7 +59,7 @@ finnhub.register(
 );
 
 finnhub.register(
-    capability("quote", {
+    request("quote", {
         description: "Get the latest quote for a symbol",
         labels: ["external"],
         input: z.object({ symbol: z.string().min(1).max(10).describe('Ticker, such as "AAPL"') }),
@@ -68,7 +68,7 @@ finnhub.register(
             price: z.number(),
             changePercent: z.number().describe("Since the previous close"),
         }),
-        handler: async ({ symbol }, { signal }) => {
+        handler: async ({ signal }, { symbol }) => {
             const key = getKey();
 
             const url = new URL("https://finnhub.io/api/v1/quote");
@@ -88,9 +88,8 @@ finnhub.register(
 );
 
 finnhub.register(
-    capability("trades", {
+    stream("trades", {
         description: "Stream real-time trades for a list of symbols",
-        shape: "stream",
         labels: ["external"],
         input: z.object({
             symbols: z.array(z.string().min(1).max(25).describe('Tickers, such as "AAPL"')),
@@ -106,7 +105,7 @@ finnhub.register(
             ),
             type: z.literal("trade"),
         }),
-        handler: async function* ({ symbols }, { signal }) {
+        handler: async function* ({ signal }, { symbols }) {
             const key = getKey();
 
             const ws = new WebSocket(`wss://ws.finnhub.io?token=${key}`);

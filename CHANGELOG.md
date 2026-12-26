@@ -9,12 +9,47 @@ Agents build small applications for the user, and the user decides what those ap
 | Milestone | What the user gains | Status |
 | --- | --- | --- |
 | **M7: Application Revisions & Trace** | Safe updates, with a record of what changed and who allowed it | Done, with follow-ups |
+| **M7.5: Groundwork** | Approvals that still hold when a source changes, and a simpler manifest | Started |
 | **M8: Private State** | Apps that remember what the user enters, without agents seeing it | Planned |
-| **M8.5: Building Blocks** | One app made of several tiles that share information | Planned |
+| **M8.5: Combined Applications** | Larger apps made of smaller ones that share information | Planned |
 | **M9: Saved Copies** | One approved template used for many sets of data | Planned |
 | **M10: Send to Agent** | A way to hand an app's data back to an agent, on purpose | Planned |
 
 M7 comes first because the rest depend on it. An application can only be trusted with private data (M8) if an agent cannot quietly replace the code that reads it, and a template can only be reused (M9) if there is one known version to share.
+
+## M7.5, second part: a tidier daemon (2026-12-26)
+
+Nothing works differently. The next steps change how approvals and saved data work, and are easier to review once each file has one job.
+
+- **The daemon's files are in six folders,** and its tests are sorted the same way: `http`, `gate`, `apps`, `sources`, `build` and `preview`.
+- **`index.ts` only starts the daemon.** It also held every route, the building of submitted code and a list of exports. Other packages now import from `exports.ts`, which names what they may use.
+- **Unused code is gone:** the counter on every signal, several types and helpers, the empty `packages/shared`, and `POST /apps/:id/props`, which only tests called. Props are sent when opening or submitting an app, as before.
+- **Fixed:** `pnpm dev` could not start the daemon.
+
+`gate.ts` still does too much, and is next.
+
+## M7.5, first part: four broken promises (2026-12-26)
+
+The user's settings and approvals now mean what they say. M8 will store private data according to them, so this had to come first.
+
+- **An app can't loosen the user's input limits.** If `wyco.yaml` said `pattern: ^/media/` and an app asked for `pattern: .*`, the app's won. Now both apply.
+- **`defaults` in `wyco.yaml` work for every source.** `defaults.labels` was ignored for tools of other MCP servers, and `defaults.effect: none` could hide a destructive tool. Defaults now replace wyco's guess, and never lower what a source says about itself.
+- **A tier that shows more always asks.** Before, it depended on the order in which the tiers were written. An update could go from `count` to `full` unasked if `full` was written first.
+- **Two apps can't share a folder.** Planning `home/nas` could make an approved `home_nas` disappear after a restart. New IDs may only use letters, digits, `.`, `_` and `-`, and existing apps keep theirs.
+
+**What you may notice:** if your `wyco.yaml` has `defaults`, tools can get more labels than before, and wyco may ask more often. An agent that names no tier now gets the first one in the source's own order, or a narrower one you added.
+
+## Handler shapes (2026-12-26)
+
+A source is now written with `request`, `stream` or `fire`, and TypeScript checks that the handler fits. Before, one function took any handler for any shape. This comes before M8, which will add sources of its own.
+
+- **`fire` needs no output,** and none of them needs an `input` if there is nothing to pass. `fire` must state its effect, because an action without one would be treated as harmless.
+- **The daemon runs every shape the same way,** as an observable of signals. Reads, streams and agents' calls each had their own copy of that code.
+- **An action runs once and to its end,** even if the view closes meanwhile. Views get a promise for any action. Before, one that returned a result through `request` gave an observable, and subscribing twice would have repeated it.
+- **Fixed:** a request's handler was never told to stop. Its `signal` now aborts when the view gives up or is replaced, and other MCP servers are sent the standard cancellation.
+- **Fixed:** a failed one-off call from a background program could stop the whole daemon. The program now gets an error, without the source's own text, which may quote private values. The daemon's log has it.
+
+**To update a source:** replace `capability(name, { shape, … })` with the function named after the shape, and swap the handler's parameters to `(ctx, arg)`. An action that returns something is a `request` with an `effect`. Then [rebuild it](README.md#after-changing-a-package) and restart wyco: a source built against the older SDK does not start. **To update a view:** installed apps keep working, but the next change to a view must await actions that it used to subscribe to. That includes tools of third-party servers that don't say they only read.
 
 ## M7, third part: the trace (2026-12-26)
 

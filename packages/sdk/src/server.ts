@@ -1,100 +1,7 @@
 import readline from "node:readline";
-import {
-    CapabilityDescriptorSchema,
-    type CapabilityDescriptor,
-    type CapabilityEffect,
-    type CapabilityLabel,
-    type CapabilityShape,
-    type DisclosureTierSpec,
-} from "@wyco/core";
-import { z } from "zod";
+import { CapabilityDescriptorSchema, type CapabilityDescriptor } from "@wyco/core";
+import type { CapabilityDefinition } from "./capability.js";
 import { zodToJsonSchema } from "./zod-json-schema.js";
-
-export interface CapabilityContext {
-    signal: AbortSignal;
-}
-
-export type TierInput = DisclosureTierSpec | "*";
-
-export interface CapabilityDefinition<
-    I extends z.ZodTypeAny = z.ZodTypeAny,
-    O extends z.ZodTypeAny = z.ZodTypeAny,
-> {
-    readonly name: string;
-    readonly description: string;
-    readonly shape: CapabilityShape;
-    readonly labels: readonly CapabilityLabel[];
-    readonly effect: CapabilityEffect;
-    readonly input: I;
-    readonly output: O;
-    readonly tiers: Record<string, DisclosureTierSpec>;
-    readonly tierOrder: readonly string[];
-    readonly handler: (
-        input: z.infer<I>,
-        ctx: CapabilityContext,
-    ) => Promise<z.infer<O>> | AsyncIterable<z.infer<O>>;
-}
-
-export interface CapabilityConfig<
-    I extends z.ZodTypeAny,
-    O extends z.ZodTypeAny,
-> {
-    description: string;
-    shape?: CapabilityShape;
-    labels?: readonly CapabilityLabel[];
-    effect?: CapabilityEffect;
-    input: I;
-    output: O;
-    tiers?: Record<string, TierInput>;
-    tierOrder?: readonly string[];
-    handler: (
-        input: z.infer<I>,
-        ctx: CapabilityContext,
-    ) => Promise<z.infer<O>> | AsyncIterable<z.infer<O>>;
-}
-
-function normalizeTiers(
-    rawTiers?: Record<string, TierInput>,
-    explicitOrder?: readonly string[],
-): { tiers: Record<string, DisclosureTierSpec>; tierOrder: string[] } {
-    if (!rawTiers || Object.keys(rawTiers).length === 0) {
-        return {
-            tiers: { full: { reduce: "full" } },
-            tierOrder: ["full"],
-        };
-    }
-
-    const tiers: Record<string, DisclosureTierSpec> = {};
-    for (const [k, v] of Object.entries(rawTiers)) {
-        tiers[k] = v === "*" ? { reduce: "full" } : v;
-    }
-
-    const tierOrder = explicitOrder ? [...explicitOrder] : Object.keys(tiers);
-    return { tiers, tierOrder };
-}
-
-/**
- * Defines a typed wyco capability with Zod input/output schemas, disclosure tiers,
- * DIFC labels, effect class, and plain-data handler.
- */
-export function capability<I extends z.ZodTypeAny, O extends z.ZodTypeAny>(
-    name: string,
-    config: CapabilityConfig<I, O>,
-): CapabilityDefinition<I, O> {
-    const { tiers, tierOrder } = normalizeTiers(config.tiers, config.tierOrder);
-    return {
-        name,
-        description: config.description,
-        shape: config.shape ?? "request",
-        labels: config.labels ?? [],
-        effect: config.effect ?? "none",
-        input: config.input,
-        output: config.output,
-        tiers,
-        tierOrder,
-        handler: config.handler,
-    };
-}
 
 interface JsonRpcRequest {
     jsonrpc: "2.0";
@@ -119,10 +26,10 @@ interface RegisteredEntry {
 }
 
 /**
- * Local MCP + wyco capability server built with `@wyco/sdk`.
- * Serves standard stdio MCP (`initialize`, `tools/list`, `tools/call`) enriched with
- * `_meta.wyco` metadata + `wyco/stream.*` notifications for `shape: "stream"` capabilities.
- */
+  * Local MCP + wyco capability server built with `@wyco/sdk`.
+  * Serves standard stdio MCP (`initialize`, `tools/list`, `tools/call`) enriched with
+  * `_meta.wyco` metadata + `wyco/stream.*` notifications for `shape: "stream"` capabilities.
+  */
 export class WycoServer {
     readonly id: string;
     readonly description: string;
@@ -131,6 +38,7 @@ export class WycoServer {
     private readonly capabilities = new Map<string, RegisteredEntry>();
     private readonly byFullId = new Map<string, RegisteredEntry>();
     private readonly activeStreams = new Map<string, AbortController>();
+    private readonly activeCalls = new Map<string | number, AbortController>();
 
     constructor(id: string, opts: WycoServerOptions) {
         this.id = id;
@@ -138,9 +46,7 @@ export class WycoServer {
         this.version = opts.version ?? "0.1.0";
     }
 
-    register<I extends z.ZodTypeAny, O extends z.ZodTypeAny>(
-        def: CapabilityDefinition<I, O>,
-    ): this {
+    register(def: CapabilityDefinition): this {
         const fullId = def.name.startsWith(`${this.id}.`) ? def.name : `${this.id}.${def.name}`;
         const descriptor = CapabilityDescriptorSchema.parse({
             id: fullId,
@@ -156,10 +62,7 @@ export class WycoServer {
             attested: true,
         });
 
-        const entry: RegisteredEntry = {
-            def: def as unknown as CapabilityDefinition,
-            descriptor,
-        };
+        const entry: RegisteredEntry = { def, descriptor };
         this.capabilities.set(def.name, entry);
         this.byFullId.set(fullId, entry);
         return this;
@@ -169,25 +72,33 @@ export class WycoServer {
         return [...this.capabilities.values()].map((e) => structuredClone(e.descriptor));
     }
 
-    async invoke(
-        nameOrId: string,
-        rawInput: unknown,
-        signal?: AbortSignal,
-    ): Promise<unknown> {
+    /** Starts a capability. Every shape gives a sequence: one value for a request or `fire`. */
+    run(nameOrId: string, rawInput: unknown, signal: AbortSignal): AsyncIterable<unknown> {
         const entry = this.capabilities.get(nameOrId) ?? this.byFullId.get(nameOrId);
         if (!entry) {
             throw new Error(`Unknown capability "${nameOrId}" on server "${this.id}"`);
         }
-        const parsedInput = entry.def.input.parse(rawInput ?? {});
-        const controller = new AbortController();
-        const effectiveSignal = signal ?? controller.signal;
-        return entry.def.handler(parsedInput, { signal: effectiveSignal });
+        return entry.def.run({ signal }, entry.def.input.parse(rawInput ?? {}));
+    }
+
+    /** Runs a capability for one value. A stream is stopped after its first. */
+    async invoke(nameOrId: string, rawInput: unknown, signal?: AbortSignal): Promise<unknown> {
+        const done = new AbortController();
+        const either = signal ? AbortSignal.any([signal, done.signal]) : done.signal;
+        try {
+            for await (const value of this.run(nameOrId, rawInput, either)) {
+                return value;
+            }
+            throw new Error(`"${nameOrId}" ended without a value`);
+        } finally {
+            done.abort();
+        }
     }
 
     /**
-     * Serves capabilities over stdio NDJSON MCP (JSON-RPC 2.0).
-     * Resolves when the input stream closes.
-     */
+      * Serves capabilities over stdio NDJSON MCP (JSON-RPC 2.0).
+      * Resolves when the input stream closes.
+      */
     async serve(opts: ServeOptions = {}): Promise<void> {
         const input = opts.input ?? process.stdin;
         const output = opts.output ?? process.stdout;
@@ -205,10 +116,11 @@ export class WycoServer {
                 void this.handleLine(trimmed, send);
             });
             rl.on("close", () => {
-                for (const ctrl of this.activeStreams.values()) {
+                for (const ctrl of [...this.activeStreams.values(), ...this.activeCalls.values()]) {
                     ctrl.abort();
                 }
                 this.activeStreams.clear();
+                this.activeCalls.clear();
                 resolve();
             });
         });
@@ -257,7 +169,8 @@ export class WycoServer {
                         name: def.name,
                         description: descriptor.description,
                         inputSchema: descriptor.input_schema,
-                        outputSchema: descriptor.output_schema,
+                        // `fire` returns nothing, and MCP only takes a schema for an object
+                        ...(descriptor.shape === "fire" ? {} : { outputSchema: descriptor.output_schema }),
                         annotations: {
                             readOnlyHint: descriptor.effect === "none",
                             destructiveHint: descriptor.effect === "destructive",
@@ -283,29 +196,23 @@ export class WycoServer {
                 case "tools/call": {
                     const name = String(msg.params?.name ?? "");
                     const args = msg.params?.arguments ?? {};
-                    const result = await this.invoke(name, args);
-
-                    // If a stream capability is called via standard one-shot tools/call,
-                    // yield its first emission cleanly so standard MCP clients work too.
-                    let finalValue = result;
-                    if (
-                        result !== null &&
-                        typeof result === "object" &&
-                        Symbol.asyncIterator in result
-                    ) {
-                        const iter = (result as AsyncIterable<unknown>)[Symbol.asyncIterator]();
-                        const first = await iter.next();
-                        await iter.return?.();
-                        finalValue = first.value;
-                    }
+                    const value = await this.callOnce(id, name, args);
 
                     send({
                         id,
                         result: {
-                            content: [{ type: "text", text: JSON.stringify(finalValue) }],
-                            structuredContent: finalValue,
+                            content: [{ type: "text", text: JSON.stringify(value) }],
+                            structuredContent: value,
                         },
                     });
+                    return;
+                }
+
+                case "notifications/cancelled": {
+                    const requestId = msg.params?.requestId;
+                    if (typeof requestId === "string" || typeof requestId === "number") {
+                        this.activeCalls.get(requestId)?.abort();
+                    }
                     return;
                 }
 
@@ -319,29 +226,19 @@ export class WycoServer {
                     }
 
                     const controller = new AbortController();
+                    const values = this.run(name, args, controller.signal);
                     this.activeStreams.set(streamId, controller);
-
-                    const iterableOrPromise = await this.invoke(name, args, controller.signal);
                     send({ id, result: { stream_id: streamId, subscribed: true } });
 
                     void (async () => {
                         try {
-                            if (
-                                iterableOrPromise !== null &&
-                                typeof iterableOrPromise === "object" &&
-                                Symbol.asyncIterator in iterableOrPromise
-                            ) {
-                                for await (const item of iterableOrPromise as AsyncIterable<unknown>) {
-                                    if (controller.signal.aborted) break;
-                                    send({
-                                        method: "wyco/stream.emit",
-                                        params: { stream_id: streamId, value: item },
-                                    });
+                            for await (const value of values) {
+                                if (controller.signal.aborted) {
+                                    break;
                                 }
-                            } else {
                                 send({
                                     method: "wyco/stream.emit",
-                                    params: { stream_id: streamId, value: iterableOrPromise },
+                                    params: { stream_id: streamId, value },
                                 });
                             }
                             if (!controller.signal.aborted) {
@@ -399,6 +296,25 @@ export class WycoServer {
                     },
                 });
             }
+        }
+    }
+
+    /** Answers `tools/call`, which the caller can cancel by its id. */
+    private async callOnce(
+        id: string | number | null,
+        name: string,
+        args: unknown,
+    ): Promise<unknown> {
+        if (id === null) {
+            return this.invoke(name, args);
+        }
+
+        const controller = new AbortController();
+        this.activeCalls.set(id, controller);
+        try {
+            return await this.invoke(name, args, controller.signal);
+        } finally {
+            this.activeCalls.delete(id);
         }
     }
 }

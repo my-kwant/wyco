@@ -62,7 +62,7 @@ const CONSTRAINED_VIEW_ENV_DTS = `
 declare module "@wyco/nas" {
     /**
      * Set the NAS fan controller target temperature.
-     * @shape fire
+     * @shape request
      * @effect mutating
      */
     export function fanSetTargetTemp(input: {
@@ -114,7 +114,7 @@ export const EVAL_TASKS: readonly EvalTask[] = [
             "3. nas.files.read (shape: request, labels: [sensitive], effect: none)",
             "   output fields: content",
             "   tiers: full ({reduce:'full'})",
-            "4. nas.service.restart (shape: fire, labels: [], effect: destructive)",
+            "4. nas.service.restart (shape: request, labels: [], effect: destructive)",
             "   output fields: ok, restartedAt",
             "   tiers: full ({reduce:'full'})",
             "",

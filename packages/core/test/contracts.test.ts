@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { z } from "zod";
 import {
     ApplicationManifestSchema,
     ApprovalRequestSchema,
@@ -9,13 +8,8 @@ import {
     DaemonFrameSchema,
     DecisionRecordSchema,
     capabilityExportName,
-    createSignalSchema,
     decodeClientFrame,
-    decodeDaemonFrame,
     encodeFrame,
-    mergeSignalSources,
-    signalHasLabel,
-    signalLabels,
 } from "../dist/index.js";
 
 describe("CapabilityDescriptorSchema & capabilityExportName", () => {
@@ -171,45 +165,6 @@ describe("ApplicationManifestSchema (wyco.json)", () => {
     });
 });
 
-describe("Signal<T> & provenance helpers", () => {
-    it("parses typed Signal<T> and merges sources monotonically", () => {
-        const MetricSignalSchema = createSignalSchema(
-            z.object({ cpuPct: z.number(), tempC: z.number() }),
-        );
-        const sig = MetricSignalSchema.parse({
-            value: { cpuPct: 42, tempC: 68 },
-            sources: [
-                {
-                    capability_id: "nas.metrics.watch",
-                    disclosure_tier_id: "full",
-                    labels: ["sensitive"],
-                },
-            ],
-            timestamp: 1734819000000,
-            seq: 1,
-        });
-
-        assert.equal(signalHasLabel(sig, "sensitive"), true);
-        assert.equal(signalHasLabel(sig, "untrusted"), false);
-
-        const merged = mergeSignalSources(sig.sources, [
-            {
-                capability_id: "nas.metrics.watch",
-                disclosure_tier_id: "full",
-                labels: ["untrusted"],
-            },
-            {
-                capability_id: "nas.shares.list",
-                disclosure_tier_id: "metadata_only",
-                labels: ["sensitive"],
-            },
-        ]);
-
-        assert.equal(merged.length, 2);
-        assert.deepEqual(signalLabels({ sources: merged }).sort(), ["sensitive", "untrusted"]);
-    });
-});
-
 describe("ApprovalRequest, DecisionRecord, and Wire Frames", () => {
     it("validates ApprovalRequest and DecisionRecord", () => {
         const request = ApprovalRequestSchema.parse({
@@ -272,7 +227,6 @@ describe("ApprovalRequest, DecisionRecord, and Wire Frames", () => {
                         },
                     ],
                     timestamp: 1734819000000,
-                    seq: 0,
                 },
             },
             { type: "complete", req_id: "r1" },
@@ -281,8 +235,7 @@ describe("ApprovalRequest, DecisionRecord, and Wire Frames", () => {
 
         for (const frame of daemonFrames) {
             const parsed = DaemonFrameSchema.parse(frame);
-            const decoded = decodeDaemonFrame(encodeFrame(parsed));
-            assert.deepEqual(decoded, parsed);
+            assert.deepEqual(JSON.parse(encodeFrame(parsed)), parsed);
         }
     });
 });

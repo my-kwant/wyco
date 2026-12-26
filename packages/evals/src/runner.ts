@@ -189,6 +189,11 @@ export async function runEvalSuite(opts: RunSuiteOptions): Promise<EvalSuiteRepo
     return report;
 }
 
+export function median(values: number[]): number {
+    const sorted = [...values].sort((a, b) => a - b);
+    return sorted[Math.floor(sorted.length / 2)];
+}
+
 export function formatReportTable(report: EvalSuiteReport): string {
     const lines: string[] = [
         `=== wyco Authoring Eval Baseline ===`,

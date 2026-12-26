@@ -1,4 +1,4 @@
-import { capability, createServer } from "@wyco/sdk";
+import { createServer, request } from "@wyco/sdk";
 import { z } from "zod";
 
 const ENDPOINT = "https://api.search.brave.com/res/v1/llm/context";
@@ -14,7 +14,7 @@ const Results = z.object({
 const brave = createServer("brave", { description: "Brave Search" });
 
 brave.register(
-    capability("news", {
+    request("news", {
         description: "Search recent news articles",
         labels: ["untrusted", "external"], // the query is sent to Brave
         input: z.object({
@@ -22,7 +22,7 @@ brave.register(
             count: z.number().int().min(1).max(50).default(10),
         }),
         output: Results,
-        handler: async ({ query, count }, { signal }) => {
+        handler: async ({ signal }, { query, count }) => {
             const key = process.env.BRAVE_SEARCH_API_KEY;
             if (!key) throw new Error("BRAVE_SEARCH_API_KEY is not set");
 

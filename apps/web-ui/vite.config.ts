@@ -6,7 +6,7 @@ export default defineConfig({
     server: {
         port: 5173,
         headers: {
-            // Keep in step with SHELL_CSP in apps/daemon/src/index.ts
+            // Keep in step with SHELL_CSP in apps/daemon/src/http/shell-page.ts
             "Content-Security-Policy":
                 "frame-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
         },

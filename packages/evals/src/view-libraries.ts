@@ -13,6 +13,7 @@ import type { ApplicationManifest, CapabilityDescriptor, JsonSchema } from "@wyc
 import { viewGuide, type ViewLibrary } from "@wyco/core/view";
 import { RenderChecker, bundleViewComponent, generateComponentEnvironment } from "@wyco/daemon";
 import { chatCompletion, extractCodeBlock, resolveModel, type ChatMessage } from "./client.js";
+import { median } from "./runner.js";
 
 const SETUPS: Record<string, ViewLibrary[]> = {
     none: [],
@@ -223,11 +224,6 @@ async function runTrial(
     }
 
     return trial;
-}
-
-function median(values: number[]): number {
-    const sorted = [...values].sort((a, b) => a - b);
-    return sorted[Math.floor(sorted.length / 2)];
 }
 
 /** How many trials passed within the first `attempts` attempts. */

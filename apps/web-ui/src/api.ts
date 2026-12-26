@@ -96,7 +96,6 @@ export interface AppSummary {
     confirmations: Record<string, ConfirmationMode>;
     approved_confirmations: Record<string, ConfirmationMode> | null;
     frozen: boolean;
-    privileged: boolean;
     approval_digest: string;
     props: Record<string, unknown>;
     /** A finished update, or a new app, is waiting for the user. */
@@ -306,12 +305,15 @@ export async function fetchAudit(limit: number): Promise<DecisionRecord[]> {
     return data.records;
 }
 
-export async function invokeAppOnce(params: {
-    session_id: string;
-    capability_id: string;
-    input: unknown;
-    confirmation_id?: string;
-}): Promise<{
+export async function invokeAppOnce(
+    params: {
+        session_id: string;
+        capability_id: string;
+        input: unknown;
+        confirmation_id?: string;
+    },
+    signal: AbortSignal,
+): Promise<{
     httpStatus: number;
     body: {
         status: "ok" | "awaiting_approval" | "rate_limited" | "error";
@@ -326,6 +328,7 @@ export async function invokeAppOnce(params: {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(params),
+        signal,
     });
     const body = await res.json();
     return { httpStatus: res.status, body };

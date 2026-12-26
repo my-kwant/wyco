@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
-import { capability, createServer } from "@wyco/sdk";
+import { createServer, stream } from "@wyco/sdk";
 import { z } from "zod";
 
 const GIB = 1024 ** 3;
@@ -33,9 +33,8 @@ async function osName(): Promise<string> {
 const host = createServer("host", { description: "The computer running wyco" });
 
 host.register(
-    capability("telemetry", {
+    stream("telemetry", {
         description: "Live CPU, memory and swap usage of this computer",
-        shape: "stream",
         input: z.object({
             // The minimum matters: each reading does real work, so 0 would be a busy loop.
             pollIntervalMs: z.number().int().min(1000).max(60_000).default(2000),
@@ -60,7 +59,7 @@ host.register(
             }),
             swap: z.object({ usedGiB: z.number(), totalGiB: z.number() }),
         }),
-        handler: async function* ({ pollIntervalMs }, { signal }) {
+        handler: async function* ({ signal }, { pollIntervalMs }) {
             const about = {
                 hostName: os.hostname(),
                 name: await osName(),

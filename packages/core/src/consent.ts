@@ -62,11 +62,7 @@ export type ApprovalRequest = z.infer<typeof ApprovalRequestSchema>;
 export const DecisionActorSchema = z.enum(["agent", "app"]);
 export type DecisionActor = z.infer<typeof DecisionActorSchema>;
 
-export const DecisionOutcomeSchema = z.enum([
-    "granted",
-    "denied",
-    "modified",
-]);
+export const DecisionOutcomeSchema = z.enum(["granted", "denied"]);
 export type DecisionOutcome = z.infer<typeof DecisionOutcomeSchema>;
 
 const RevisionRefSchema = z

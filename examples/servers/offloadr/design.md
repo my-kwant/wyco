@@ -55,7 +55,7 @@ The initial scaffold's string scopes become named definitions. Keep `affectedSco
     "repository": "wyco",
     "scopes": {
       "contracts": { "paths": ["packages/core/src/**"] },
-      "compiler": { "paths": ["apps/daemon/src/index.ts", "apps/daemon/src/compiler.ts", "apps/daemon/test/compiler*.ts"] }
+      "compiler": { "paths": ["apps/daemon/src/index.ts", "apps/daemon/src/build/compiler.ts", "apps/daemon/test/compiler*.ts"] }
     }
   },
   "tasks": [

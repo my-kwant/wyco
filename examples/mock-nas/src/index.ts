@@ -1,4 +1,4 @@
-import { capability, createServer, type WycoServer } from "@wyco/sdk";
+import { createServer, request, stream, type WycoServer } from "@wyco/sdk";
 import { z } from "zod";
 
 const MOCK_SHARES = [
@@ -59,12 +59,10 @@ export function createMockNasServer(): WycoServer {
     });
 
     nas.register(
-        capability("shares.list", {
+        request("shares.list", {
             description: "List NAS shares and capacity metrics",
-            shape: "request",
             labels: ["sensitive"],
             effect: "none",
-            input: z.object({}),
             output: z.array(
                 z.object({
                     name: z.string().describe("Share name"),
@@ -84,9 +82,8 @@ export function createMockNasServer(): WycoServer {
     );
 
     nas.register(
-        capability("files.read", {
+        request("files.read", {
             description: "Read a text file stored on the NAS",
-            shape: "request",
             labels: ["sensitive"],
             effect: "none",
             input: z.object({
@@ -96,7 +93,7 @@ export function createMockNasServer(): WycoServer {
                 path: z.string(),
                 content: z.string(),
             }),
-            handler: async ({ path }) => ({
+            handler: async (_ctx, { path }) => ({
                 path,
                 content: MOCK_FILES[path] ?? `[mock file contents for ${path}]`,
             }),
@@ -104,11 +101,9 @@ export function createMockNasServer(): WycoServer {
     );
 
     nas.register(
-        capability("metrics.watch", {
+        stream("metrics.watch", {
             description: "Stream live NAS CPU and disk temperature sensor readings",
-            shape: "stream",
             labels: ["sensitive"],
-            effect: "none",
             input: z.object({
                 intervalMs: z
                     .number()
@@ -122,7 +117,7 @@ export function createMockNasServer(): WycoServer {
                 cpuPct: z.number().min(0).max(100).describe("CPU utilization percentage"),
                 tempC: z.number().describe("Disk/chassis temperature in Celsius"),
             }),
-            handler: async function* ({ intervalMs }, { signal }) {
+            handler: async function* ({ signal }, { intervalMs }) {
                 let idx = 0;
                 while (!signal.aborted) {
                     yield METRIC_SAMPLES[idx % METRIC_SAMPLES.length];
@@ -134,9 +129,8 @@ export function createMockNasServer(): WycoServer {
     );
 
     nas.register(
-        capability("service.restart", {
+        request("service.restart", {
             description: "Restart a running NAS daemon service",
-            shape: "fire",
             labels: [],
             effect: "destructive",
             input: z.object({
@@ -149,7 +143,7 @@ export function createMockNasServer(): WycoServer {
                 service: z.string(),
                 restartedAt: z.string(),
             }),
-            handler: async ({ name }) => ({
+            handler: async (_ctx, { name }) => ({
                 ok: true,
                 service: name,
                 restartedAt: new Date().toISOString(),
@@ -158,9 +152,8 @@ export function createMockNasServer(): WycoServer {
     );
 
     nas.register(
-        capability("fan.setTargetTemp", {
+        request("fan.setTargetTemp", {
             description: "Set the NAS fan controller target temperature",
-            shape: "fire",
             labels: [],
             effect: "mutating",
             input: z.object({
@@ -175,7 +168,7 @@ export function createMockNasServer(): WycoServer {
                 ok: z.boolean(),
                 appliedTempC: z.number(),
             }),
-            handler: async ({ targetTempC }) => ({
+            handler: async (_ctx, { targetTempC }) => ({
                 ok: true,
                 appliedTempC: targetTempC,
             }),

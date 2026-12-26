@@ -56,6 +56,7 @@ const CORE_MCP_TOOLS = [
         description: [
             "Submit a wyco.json Application manifest. Validates capabilities/tiers and returns generated per-component @wyco/* .d.ts declarations.",
             "Manifest rules: top-level keys are strictly { id, name, version, purpose, capabilities, components }.",
+            "id: letters, digits, '.', '_' and '-' only. It must not be the ID of another app in different case.",
             "capabilities[] entries: { id, tier, confirm?, max_calls_per_minute?, input_constraints? } (NO 'channel' key). Use capabilities: [] for pure agent-data views.",
             "components.view: { entry: 'view.tsx', runtime: 'browser_iframe', allowed_capabilities, allowed_streams?: ['watcher'], props_schema? }.",
             "components.watcher: { entry: 'watcher.ts', runtime: 'deno_worker', allowed_capabilities, output_schema (strict JSON Schema with additionalProperties: false) }.",

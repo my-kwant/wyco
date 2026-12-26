@@ -67,9 +67,10 @@ flowchart TD
 Capabilities are MCP tools enriched with three orthogonal axes:
 
 * **Shape (Cardinality):**
-  * `request` — 1 response, then complete (`async () => T`).
-  * `stream` — 0..N emissions until complete/cancel (`async function* () { yield T }`).
-  * `fire` — 1 receipt, then complete (`async () => Receipt`); never auto-resubscribed.
+  * `request` — 1 response, then complete (`async (ctx, arg) => T`).
+  * `stream` — 0..N emissions until complete/cancel (`async function* (ctx, arg) { yield T }`).
+  * `fire` — an action with no output (`async (ctx, arg) => void`). On the wire it is one `null` once done, or an error.
+  * An **action** is a `fire`, or a `request` whose effect isn't `none`. It runs once per call and to its end, even if the caller leaves: cut off halfway, nobody would know what it had done. Everything else is cancelled when the last subscriber leaves.
 * **Labels (DIFC):** `sensitive` (confidentiality) | `untrusted` (integrity) | `external` (egress sink).
 * **Effect:** `none` | `mutating` | `destructive`.
 * **Disclosure Tiers (Output Narrowing):** Enforced as **projection at the source** by the daemon. v1 uses fail-closed `FieldMask` (`fields: string[]`) + built-in reducers (`exists`, `count`, `full`). Defaults to `{ full: { reduce: "full" } }`.
@@ -78,7 +79,7 @@ Capabilities are MCP tools enriched with three orthogonal axes:
   * `@wyco/sdk` preserves all Zod `.describe(...)` text and validation bounds (`.min`, `.max`, `.regex`, `.default`, `enum`, etc.) into JSON Schema `input_schema` and `output_schema`.
   * Users may further narrow capability inputs via optional `input_constraints` (JSON Schema overlay) in `wyco.yaml` overrides or `wyco.json` capability grants (e.g., capping `targetTempC` at `maximum: 80` or restricting `filesRead.path` via `pattern`).
   * Environment codegen emits descriptions and non-type JSON Schema constraints as **standard JSDoc** (`@minimum`, `@maximum`, `@pattern`, `@default`, etc.) directly into generated `@wyco/*` `.d.ts` files so agents see them during authoring.
-  * The daemon gate validates every incoming `invoke` payload against both `input_schema` and `input_constraints` at runtime before prompting or forwarding to the MCP server.
+  * The daemon gate validates every incoming `invoke` payload at runtime before prompting or forwarding to the MCP server: against `input_schema`, the limits in `wyco.yaml` and those in the grant, each by itself. An application can add limits but never loosen the user's.
 
 ### Caller & Channel Semantics
 
@@ -89,19 +90,18 @@ Capabilities are MCP tools enriched with three orthogonal axes:
 
 ### Authoring DX (`@wyco/sdk`)
 
-Server authors write *one* handler returning plain data (never `Signal<T>`) using Zod schemas. The daemon wraps emissions into `Signal<T>` at the gate boundary.
+Server authors write *one* handler returning plain data (never `Signal<T>`) using Zod schemas. `request`, `stream` and `fire` each fix what the handler may return, so a handler of the wrong kind does not compile. The daemon turns every shape into `Observable<Signal<T>>` at the gate boundary, in one place (`WycoGate.run`).
 
 ```ts
-import { createServer, capability } from "@wyco/sdk";
+import { createServer, request, stream } from "@wyco/sdk";
 import { z } from "zod";
 
 const nas = createServer("nas", { description: "Home NAS control" });
 
 nas.register(
-  capability("shares.list", {
+  request("shares.list", {
     description: "List NAS shares and capacity",
     labels: ["sensitive"],
-    input: z.object({}),
     output: z.array(z.object({
       name: z.string(),
       usedPct: z.number(),
@@ -118,13 +118,12 @@ nas.register(
 );
 
 nas.register(
-  capability("metrics.watch", {
+  stream("metrics.watch", {
     description: "Stream live NAS CPU and disk metrics",
-    shape: "stream",
     labels: ["sensitive"],
     input: z.object({ intervalMs: z.number().default(5000) }),
     output: z.object({ cpuPct: z.number(), tempC: z.number() }),
-    handler: async function* ({ intervalMs }, { signal }) {
+    handler: async function* ({ signal }, { intervalMs }) {
       while (!signal.aborted) {
         yield await readNasSensors();
         await sleep(intervalMs, signal);
@@ -159,6 +158,10 @@ servers:
           metadata_only: { fields: ["number", "title", "state"] }
 ```
 
+* **`defaults`** apply to every tool of a source. They replace what wyco would guess, but never lower what the source declares about itself: labels are added, and the stricter effect counts.
+* **`overrides`** name one tool, and are the last word on it.
+* **`tier_order`** lists the narrowest tier first. Tiers added without one go before the first wider tier.
+
 ---
 
 ## 3. Two-Layer Reactive Architecture (`Signal<T>` vs. Vanilla RxJS/React)
@@ -168,7 +171,7 @@ To keep generated code reliable across **27–35B local models and frontier mode
 ### Layer A: System, Wire & Trusted Shell Surface (`Observable<Signal<T>>`)
 
 * Every capability invocation (`request`, `stream`, `fire`) and every running watcher component is normalized by the daemon and worker host into `Observable<Signal<T>>` on the wire.
-* `Signal<T>` carries per-emission metadata (`value`, `sources[]`, `timestamp`, `seq`), while stream lifecycle transitions (`pending`, `awaiting_approval`, `live`, `stale`, `rate_limited`, `completed`, `errored`) travel as wire control frames.
+* `Signal<T>` carries per-emission metadata (`value`, `sources[]`, `timestamp`), while stream lifecycle transitions (`pending`, `awaiting_approval`, `live`, `stale`, `rate_limited`, `completed`, `errored`) travel as wire control frames.
 * The **Trusted Shell** consumes `Signal<T>` + lifecycle frames directly to display provenance/taint badges, approval prompts, `/view/json`, and kill-switches.
 * Because `Signal<T>` is minted and verified strictly at the daemon/host boundary, untrusted JS inside generated components cannot forge provenance or strip labels.
 
@@ -179,7 +182,7 @@ Generated `@wyco/*` shims unwrap `Signal<T>` → plain `T` so models only write 
 * **Imports:** `'rxjs'`, `'react'`, `'@wyco/<server>'`, `'@wyco/app'` (sibling watcher streams), and `'@wyco/core'` (`notify`). No custom RxJS operators or custom React hooks.
 * **Deterministic export naming:** Strip the `<server>.` prefix and `camelCase` dotted/snake/kebab segments (`shares.list` → `sharesList`, `metrics.watch` → `metricsWatch`, `files.read` → `filesRead`, `service.restart` → `serviceRestart`).
 * **Invokable Capabilities vs. Subscribable Component Streams:**
-  * `@wyco/<server>` exports **invokable functions** (`export function`): `request`/`stream` return `Observable<T>`, `fire` returns `Promise<Receipt>`. Output types are **already projected to the granted disclosure tier**, and descriptions + JSON Schema bounds (`@minimum`, `@maximum`, `@pattern`, `@default`) are emitted as JSDoc on functions and properties.
+  * `@wyco/<server>` exports **invokable functions** (`export function`): reads and streams return `Observable<T>`. Actions return a promise, because a second subscriber to an observable would repeat them: `Promise<T>` for a `request` with an effect, `Promise<void>` for `fire`. Output types are **already projected to the granted disclosure tier**, and descriptions + JSON Schema bounds (`@minimum`, `@maximum`, `@pattern`, `@default`) are emitted as JSDoc on functions and properties.
   * `@wyco/app` exports **live hot streams** from sibling watcher components (`export const <component>$: Observable<Output>`), typed directly from `components.<name>.output_schema`—subscribable, not invokable.
   * `@wyco/core` exports built-in daemon-governed utilities (e.g., `notify(level, message)` — rate-limited at the daemon).
 
@@ -241,7 +244,7 @@ export default merge(tempAlerts$, shareAlerts$).pipe(
   3. **Author & Verify:** Agent writes `watcher.ts` and `view.tsx`. Daemon typechecks (inputs + output harness) and bundles `view.tsx` and `watcher.ts` (`esbuild`). Compiler errors return to agent cleanly.
   4. **Consent (`planned → approved`):** Trusted Shell renders the manifest diff/summary for approval and freezes it.
   5. **Run (`approved → running`):** Daemon spawns `--deny-all` worker and serves bundled iframe.
-* **Modification Escalation (v1 baseline, refined by M7 in §7):** Any edit adding a capability, widening a disclosure tier, expanding a component's `allowed_capabilities`, raising rate limits, changing `output_schema`, or touching `mutating`/`destructive` calls requires re-approval.
+* **Modification Escalation (v1 baseline, refined by M7 in §7):** Any edit adding a capability, widening a disclosure tier, expanding a component's `allowed_capabilities`, raising rate limits, changing `output_schema`, or touching `mutating`/`destructive` calls requires re-approval. A tier is wider if it can show anything the old one did not. That is worked out from what the two show, not from `tier_order`.
 * **Error-Log Gating:** Runtime errors and `console` output from `view.tsx` / `watcher.ts` surface only in the Trusted Shell—never auto-forwarded raw to the LLM (preventing sensitive data leakage via stack traces).
 
 ---
@@ -311,10 +314,10 @@ Release is final. Once an agent has a payload, wyco cannot recall it or govern w
 * **`CapabilityDescriptor`:** `id`, `server_id`, `description`, `shape` (`request | stream | fire`), `labels` (`sensitive | untrusted | external`), `effect` (`none | mutating | destructive`), `input_schema`, `output_schema`, `tiers` (`{ reduce } | { fields }`), `tier_order`, `attested`.
 * **`ApplicationManifest` (`wyco.json`):** `id`, `name`, `version`, `purpose`, `capabilities[]` (`id`, `tier`, `confirm?`, `max_calls_per_minute?`, `input_constraints?`), `components` (`view?` with `entry`, `runtime`, `allowed_capabilities`, `allowed_streams?`, `props_schema?`; `watcher?` with `entry`, `runtime`, `allowed_capabilities`, `output_schema`).
 * **`SignalSource`:** `capability_id`, `disclosure_tier_id`, `labels` (`("sensitive" | "untrusted")[]`).
-* **`Signal<T>`:** `value`, `sources: SignalSource[]`, `timestamp`, `seq`.
+* **`Signal<T>`:** `value`, `sources: SignalSource[]`, `timestamp`.
 * **`StreamStatus`:** `idle | pending | awaiting_approval | live | stale | rate_limited | completed | errored`.
 * **`ApprovalRequest`** (Trusted Shell only): `id`, `kind` (`agent_call | app_call | props`), `status` (`awaiting_confirmation | running | awaiting_release | released | collected | declined | failed | expired`), `required`, `target`, `disclosure_tier_id?`, `channel?`, `labels`, `actor_id`, `purpose`, `input`, `payload?`, `shell_error?`, `created_at`, `expires_at`. It carries private values, so it is held in memory and never returned to an agent or audited. Agents see only `pending`, `released`, `collected`, `declined`, `failed` or `expired`.
-* **`DecisionRecord`:** `id`, `at`, `actor` (`agent | app`), `actor_id`, `purpose`, `action`, `outcome` (`granted | denied | modified`), `details`. A release is recorded as a `granted` or `denied` decision with a `release:<capability_id>` action.
+* **`DecisionRecord`:** `id`, `at`, `actor` (`agent | app`), `actor_id`, `purpose`, `action`, `outcome` (`granted | denied`), `details`. A release is recorded as a `granted` or `denied` decision with a `release:<capability_id>` action.
 
 ### Unified Wire Frame Protocol
 
@@ -382,7 +385,7 @@ Shared across Deno `stdin`/`stdout` NDJSON IPC, Trusted Shell ↔ Iframe `Messag
 | Path | Stack | Role |
 | --- | --- | --- |
 | `packages/core` | TS + Zod | Single source of truth for schemas (`wyco.json`, `Signal`, `CapabilityDescriptor`, `ApprovalRequest`, `DecisionRecord`, wire frames) |
-| `packages/sdk` | TS + Zod | `@wyco/sdk` (`createServer`, `capability`, Zod → JSON Schema, stdio MCP + wyco metadata) |
+| `packages/sdk` | TS + Zod | `@wyco/sdk` (`createServer`, `request`, `stream`, `fire`, Zod → JSON Schema, stdio MCP + wyco metadata) |
 | `apps/daemon` | **TS (Node + Hono)** | Registry (`wyco.yaml` stdio), fail-closed `FieldMask`/reducer projector, agent release policy + application DIFC gate, Environment codegen, TS typecheck + `esbuild`, Deno worker supervisor, audit log |
 | `apps/web-ui` | React / TS | **Trusted Shell** (boundary banner, approvals, release previews, provenance badges, `/view/json` inspector, error console, kill-switches) + strict-CSP sandboxed iframe host (`MessageChannel`) |
 | `apps/mcp-server` | TS | MCP front-end for external agent harnesses |
@@ -464,18 +467,19 @@ The original M7 grew to cover several projects. It is now split so that each mil
 | --- | --- | --- |
 | **M6.7: View Toolkit** (done) | Better-looking views, and agents that can tell when a view is broken | Nothing new |
 | **M7: Application Revisions & Trace** | Safe updates, with a record of what changed and who allowed it | M6.5 |
-| **M8: Private State** | Apps that remember what the user enters, without agents seeing it | M7 |
-| **M8.5: Building Blocks** | One app made of several tiles that share information | M8 |
+| **M7.5: Groundwork** | Approvals that still hold when a source changes, and a simpler manifest | M7 |
+| **M8: Private State** | Apps that remember what the user enters, without agents seeing it | M7.5 |
+| **M8.5: Combined Applications** | Larger apps made of smaller ones that share information | M8 |
 | **M9: Saved Copies** | One approved template used for many sets of data | M8 |
 | **M10: Send to Agent** | A way to hand an app's data back to an agent, on purpose | M8 |
 
-M8.5, M9 and M10 do not depend on each other. Blocks that belong together are views of one application (M8.5). Connecting separate applications stays an open question (M8).
+M8.5, M9 and M10 do not depend on each other. Parts that belong together are combined into one application (M8.5). Connecting separate applications stays an open question (M8).
 
 Three decisions belong to an earlier milestone than the feature they serve, because changing them later would mean migrating stored records or private data:
 
-* M7 identifies every component by name, although an application has at most one view and one program until M8.5.
+* M7 identifies every component by name, although an application has at most one view and one program. In a combined application the names are longer, such as `nas/view` (M8.5).
 * M8 stores every document under an installation **and a copy**, although only one copy exists until M9.
-* M8 records, from the first write, which sources an application's saved data may have come from. This cannot be reconstructed afterwards.
+* M8 records for each document, from the first write, which sources its data may have come from. This cannot be reconstructed afterwards.
 
 ### View Toolkit (M6.7)
 
@@ -552,7 +556,7 @@ Keep the existing discover → plan → author → verify → approve workflow. 
     * An open view reloads when it changes, unless the user is in it or has entered something. Then the shell offers to reload it.
     * Slots are internal. Generated code and agents do not see them, and they carry no user data, unlike `Signal<T>`.
 * **Existing apps.** Import each approved app as the first revision of a new installation, without asking again: its approval already covers the manifest and not the source. An app that was never approved stays a candidate.
-* **One list of components.** `components` becomes a map from a name to a component, and `runtime` says whether it is a view (`browser_iframe`) or a program (`deno_worker`). Revisions, sessions, sources and the trace use the name. Existing manifests are already valid: their entries are named `view` and `watcher`. Until M8.5, a manifest may hold at most one of each.
+* **One list of components.** `components` becomes a map from a name to a component, and `runtime` says whether it is a view (`browser_iframe`) or a program (`deno_worker`). Revisions, sessions, sources and the trace use the name. Existing manifests are already valid: their entries are named `view` and `watcher`. An application holds at most one of each. One that needs more contains other applications (M8.5).
 * Keep approval status separate from execution status.
 
 #### M7 verification gates
@@ -573,13 +577,84 @@ Keep the existing discover → plan → author → verify → approve workflow. 
 * **[OPEN]** Release-label ordering and retention periods for historical artifacts and the audit log. The log only grows. The daemon keeps the latest 5000 records in memory.
 * **[OPEN]** Scheduling and automatic restart policy for programs.
 
+### Groundwork (M7.5)
+
+**Status — started.** The four faults F1 to F4 are fixed, and the daemon's files are sorted. M8 stores private data according to what an approval said. First, an approval has to mean the same thing the day after, and the manifest should say each thing once. There is nothing new to see here, except an app that pauses when one of its sources changes. The evidence for each item is in [current-state.md](current-state.md), by the number given.
+
+Work in this order. Each step can be committed on its own.
+
+#### 1. Keep the promises made today
+
+F1 to F4 are fixed:
+
+| Fault | What was wrong | Fix |
+| --- | --- | --- |
+| F1 | An app's own input limits could replace the user's `pattern`, `enum` or `const`. | Check the input against each set of limits in turn. Use the merged one only for the types agents see. |
+| F2 | `defaults.labels` in `wyco.yaml` did nothing for real sources, and `defaults.effect` could hide a `destructive` tool. | The user's defaults replace wyco's guess, and never lower what a source declares about itself. |
+| F3 | A wider tier could go live without asking, because it depended on the order in which the tiers were written. | Compare what the two tiers show, and ask unless the old one showed all of it. No order has to be trusted. |
+| F4 | Two application IDs could share a folder, so planning one could hide the other. | A new ID uses only characters that are safe in a file name, and is refused if it leads to another application's folder. |
+
+Still to do: the three smaller faults listed there, a lost capability reported as an internal error, a program's lost last value, and a network failure shown as an update. Also let the history say who decided (T11): today an approval is recorded as the app's own act. Step 4 relies on it.
+
+#### 2. Sort the daemon's files
+
+**Done.** The files of `apps/daemon/src` are in six folders: `http`, `gate`, `apps`, `sources`, `build` and `preview`. `index.ts` only starts the daemon; its routes are in `http`, and accepting a submission is in `apps/submissions.ts`. What nothing used is removed, except status frames (§10 there). Splitting `gate.ts` comes later, along the lines in T9.
+
+#### 3. One list of access
+
+The application holds the grant, and each grant names the components that use it. This replaces `allowed_capabilities`, which repeated the list for each component.
+
+```json
+{
+  "id": "nas",
+  "capabilities": [
+    { "id": "nas.shares.list", "tier": "metadata_only", "used_by": ["view", "watcher"] },
+    { "id": "nas.fan.setTargetTemp", "tier": "full", "used_by": ["view"] }
+  ],
+  "components": { "view": {}, "watcher": {} }
+}
+```
+
+* **Why not one grant for all.** `nas.fan.setTargetTemp` runs without asking when the user presses a button. The program that watches the NAS must not get it as a side effect.
+* **Why not a grant for each component.** The user approves an application, not its parts, and would read `nas.shares.list` twice.
+* **`used_by` cannot be empty,** so an application cannot ask for something that nothing uses. Naming a component that does not exist is an error.
+* **Widening.** Adding a component to `used_by` asks the user, as widening `allowed_capabilities` does today.
+* **`entry` and `runtime` are implied** by the names `view` and `watcher`, and may be left out.
+* **Existing manifests** are read as before and turned into the new form when they are next revised. A grant that nothing uses is dropped. Neither widens access, so neither asks.
+
+#### 4. A source that changes
+
+Today an approval stores names, and the source decides later what they mean. A tool that becomes `destructive` keeps running unasked, and a tier can come to cover more (T1). The history changes with it: past updates are compared by what the names mean now, so the same record can credit a different update after a source changes.
+
+* **Save the meaning.** Each revision keeps what its capabilities meant when it was approved: shape, labels, effect, the tiers in use, and schemas.
+* **Compare at start.** When a source connects, the daemon compares what it says with what the active revisions of the apps that use it saved. A source that is offline has not changed. Revisions from before this step take what their sources say at the first start after the upgrade, since nothing older is known.
+* **What counts.** Any change to the labels, effect, shape or tiers that an app uses. A changed schema counts only if the app no longer builds against it.
+* **Pause.** The app's program stops and its view does not open. In its place the shell shows which capability changed, from what to what, and three ways on:
+    * *Accept it as it is,* if the code still builds. The user approves the new meaning.
+    * *Have it revised.* An agent submits a new revision for the new meaning.
+    * *Undo the change in the source.* wyco cannot do that. If the source goes back to what was approved, the app resumes without asking.
+* **A new chain.** The first two start a new chain of revisions with a full approval, because the old ones were allowed under another meaning. It begins with a reference to the revision it came from. The installation stays the same, so saved data (M8) and its record of sources survive.
+* **Agents** are told that the app is paused and which capability changed. Capability descriptions are theirs to read already.
+
+#### M7.5 verification gates
+
+| Scenario | Required result |
+| --- | --- |
+| The user's limits | With `pattern: ^/media/` in `wyco.yaml`, no manifest gets another path through. |
+| Background program | A program cannot call a capability that only the view uses, by declaration or by a forged request. |
+| Existing apps | An approved app with `allowed_capabilities` opens, and revises to the new form, without asking. |
+| Worse meaning | A capability becomes `destructive`, or a tier gains a field. Every app that uses it is paused before its next call. Others are not. |
+| Change undone | The source returns to its old meaning. The app resumes without a new approval. |
+| Accepted | After accepting, the history shows a new chain, the revision it came from, and who allowed what. The answer for the old chain does not change. |
+| Offline source | Restarting without the source pauses nothing. |
+
 ### Private State (M8)
 
 **Status — planned.** An application can remember what its user enters. An agent can build and later revise it without seeing that information. The manifest defines what the application may retain. Private values belong to the installation and survive changes of revision, daemon restart, and change of authoring agent.
 
 #### Must-do — typed documents for views and programs
 
-Add optional top-level `state` and per-component `allowed_state` to `ApplicationManifestSchema`. Each named document has a JSON Schema. Access defaults to none. Reject undeclared references, unknown modes and names that cannot be mapped unambiguously to generated exports. The manifest declares documents but never holds their values.
+Add optional top-level `state` to `ApplicationManifestSchema`. Each named document has a JSON Schema, and `used_by` says which components may `read` or `read_write` it, as it does for capabilities (M7.5). Access defaults to none. Reject undeclared references, unknown modes and names that cannot be mapped unambiguously to generated exports. The manifest declares documents but never holds their values.
 
 All of an application's data is held in documents. The only difference is who writes them:
 
@@ -611,22 +686,15 @@ A view can edit a monthly budget while a background program observes it and reco
         },
         "required": ["limit", "spent"],
         "additionalProperties": false
-      }
+      },
+      "used_by": { "view": "read_write", "watcher": "read" }
     },
-    "lastChecked": { "schema": { "type": "integer", "minimum": 0 } }
-  },
-  "components": {
-    "view": {
-      "entry": "view.tsx",
-      "runtime": "browser_iframe",
-      "allowed_state": { "budget": "read_write", "lastChecked": "read" }
-    },
-    "watcher": {
-      "entry": "watcher.ts",
-      "runtime": "deno_worker",
-      "allowed_state": { "budget": "read", "lastChecked": "read_write" }
+    "lastChecked": {
+      "schema": { "type": "integer", "minimum": 0 },
+      "used_by": { "view": "read", "watcher": "read_write" }
     }
-  }
+  },
+  "components": { "view": {}, "watcher": {} }
 }
 ```
 
@@ -635,13 +703,18 @@ Generate a component-specific `@wyco/state` module using ordinary TypeScript and
 ```ts
 interface ReadableState<T> {
   readonly changes$: Observable<T | undefined>;
-  get(): Promise<{ value: T | undefined; revision: number }>;
+  get(): Promise<T | undefined>;
 }
 
 interface WritableState<T> extends ReadableState<T> {
-  set(value: T, expectedRevision: number): Promise<number>;
+  /** Replaces the value. Fails if someone else changed it since this component last saw it. */
+  set(value: T): Promise<void>;
+  /** Changes the latest value. Runs again if someone else was faster. */
+  update(change: (current: T | undefined) => T): Promise<void>;
 }
 ```
+
+The daemon still checks a revision number on every write, but generated code does not handle it: the runtime remembers the last one the component saw and sends it along. It also sends a component's writes one after another, so that moving a slider does not conflict with itself. `update` is for values that several components write, or that grow, such as a list of alerts. Without it, every such write would need its own loop.
 
 * **Props are an agent document.** `props_schema` stays as the short form: it declares one document with `writer: "agent"`, which the view receives as its React props. Agent updates follow the props rule in §4. The view follows changes like any other document, so data that arrives late needs no special handling.
 * **Programs write documents.** A program gives views its results through state, so new programs need no `output_schema` and new views no `allowed_streams`. Both keep working in existing apps, including the replay of recent output. A program that needs a history, such as a list of alerts, saves a list.
@@ -659,7 +732,7 @@ These ship with the first stored value. None can be added later.
 * **Separate storage and recall.** Use a daemon-owned private store outside the recallable application record. Agents may retrieve declarations, generated types, implementation and agent-written documents. Exclude private values, value-derived previews, runtime emissions and raw validation errors from MCP, list/open responses, agent events and diagnostics. Keep state activity out of agent-visible app timestamps. The v1 ambient-access limitation still applies.
 * **Check every access.** Apply M7's component sessions to state reads, writes and subscriptions.
 * **Let the user see and delete it.** The shell shows what each app has saved, and can delete one document or everything an app holds, including documents that no revision declares any more. Deleting takes a separate decision, names what goes, and cannot be undone. Agents are not told.
-* **Preserve information flow.** Privacy applies to the application as a whole, like the rules in §4: any private data makes every external call ask. Treat state access as privileged even with zero capabilities, and an app with saved state as privileged for props updates (§4). Keep one record for the app's saved data of every source its components could read while it was written, with their labels. Keep that record across edits, restarts and upgrades, and include it in daemon-minted signals and application DIFC checks. If the record is incomplete, assume sensitive and untrusted. Removing the original capability must never make retained information safe to send externally.
+* **Preserve information flow.** Privacy applies to the application as a whole, like the rules in §4: any private data makes every external call ask. In a combined application it applies to the parts that share state (M8.5). Treat state access as privileged even with zero capabilities, and an app with saved state as privileged for props updates (§4). Keep a record with each document of every source that the components writing it could read, with their labels. An app's rules use the records of all its documents together. They are kept apart from the first write because M8.5 needs them for each document, and one record could not be split later. Keep them across edits, restarts and upgrades, and include it in daemon-minted signals and application DIFC checks. If a record is incomplete, assume sensitive and untrusted. Removing the original capability must never make retained information safe to send externally.
 
 #### Must-do — let the user label what they enter
 
@@ -700,6 +773,7 @@ Start with plain files, not a database. One file for each document holds its val
 | Reset | An update that adds a field to a saved document makes the app private until the user chooses again. An agent cannot make or see the choice. |
 | Agent documents | A view or program cannot write a document that agents can read, by declaration or by a forged request. |
 | Existing apps | An app that uses `props_schema`, `output_schema` and `allowed_streams` works unchanged. |
+| Own writes | A view that sets a value many times in a row causes no conflict, and the last value is kept. |
 | Access and concurrency | Exercise view-only, program-only and shared documents. Deny forged callers, old sessions, cross-installation reads and read-only writes at runtime. Two writers using the same revision produce one commit and one conflict. |
 | Trace | A successful write traces back to the revision that made it. |
 | Guessing | An agent that submits schemas to test a saved value gets the same answer whether or not the value fits. |
@@ -713,69 +787,118 @@ Start with plain files, not a database. One file for each document holds its val
 * Extend the NAS demo with editable thresholds, persisted alert acknowledgements and notification deduplication across restarts.
 * **[OPEN]** Encryption at rest and key recovery, quota defaults, and retention periods for orphaned documents.
 * **[OPEN]** Exact generated state API, fine-grained collection updates and multi-document transactions.
-* **[OPEN]** Connecting separate applications. A privacy choice for each document would be useful here, and only here. M8 isolates installations, and M8.5 covers blocks that belong together. If two apps must stay separate, such as mail and news, the starting point is: the reading app asks for a kind of value and the user picks which app supplies it, only the owner writes, labels travel with the value, and a change to the supplying app is checked against its readers. Prefer documents to broadcasts, since a component that was closed misses a broadcast.
+* **[OPEN]** Connecting separate applications. A privacy choice for each document would be useful here, and only here. M8 isolates installations, and M8.5 covers parts that the user approves as one application. If two apps must stay separate, such as mail and news, the starting point is: the reading app asks for a kind of value and the user picks which app supplies it, only the owner writes, labels travel with the value, and a change to the supplying app is checked against its readers. Prefer documents to broadcasts, since a component that was closed misses a broadcast.
 
-### Building Blocks (M8.5)
+### Combined Applications (M8.5)
 
-**Status — planned.** An application can have several views and programs. Each view is its own tile, and they share information through the application's state. A finance dashboard can show watched tickers, incoming trades and charts as three blocks that follow the same list.
+**Status — planned.** An application can contain other applications. The user approves them together, and they share information through saved state. A home overview can hold the NAS app the user already has, next to a new one for this computer, and both follow the same limits.
 
-The application is the group. All its blocks share one manifest, approval, revision history and privacy boundary, so nothing crosses between applications.
+A combination is an application like any other, so it needs no format of its own: one more field, `apps`. It replaces an earlier plan in which one application could have any number of named views and programs.
 
 ```json
 {
+  "id": "home",
+  "name": "Home overview",
+  "version": "1.0.0",
+  "purpose": "Watch the NAS and this computer with one set of limits",
   "state": {
-    "watchlist": { "schema": { "type": "array", "items": { "type": "string" } } },
-    "selected": { "schema": { "type": "string" } }
+    "limits": {
+      "schema": {
+        "type": "object",
+        "properties": { "tempC": { "type": "number" }, "usedPct": { "type": "number" } },
+        "required": ["tempC", "usedPct"],
+        "additionalProperties": false
+      }
+    }
   },
-  "components": {
-    "tickers": {
-      "title": "Tickers",
-      "entry": "tickers.tsx",
-      "runtime": "browser_iframe",
-      "allowed_capabilities": ["finnhub.quote"],
-      "allowed_state": { "watchlist": "read_write", "selected": "read_write" }
+  "apps": {
+    "nas": {
+      "from": { "app": "nas", "revision": 4 },
+      "state": { "limits": "limits" }
     },
-    "trades": {
-      "title": "Trades",
-      "entry": "trades.tsx",
-      "runtime": "browser_iframe",
-      "allowed_capabilities": ["finnhub.trades"],
-      "allowed_state": { "watchlist": "read" }
-    },
-    "charts": {
-      "title": "Charts",
-      "entry": "charts.tsx",
-      "runtime": "browser_iframe",
-      "allowed_capabilities": ["finnhub.trades"],
-      "allowed_state": { "watchlist": "read", "selected": "read" }
+    "computer": {
+      "manifest": { "id": "computer", "…": "a complete manifest, with its own limits document" },
+      "state": { "limits": "limits" }
     }
   }
 }
 ```
 
-* **Declare.** Lift the M7 limit of one view and one program. A view may have a `title`. It is the agent's text, so the shell always shows it with the application's name.
-* **Share through state only.** Blocks have no direct channel to each other. A block that opens late reads the current value and then follows changes, as M8 defines, so blocks can open and close in any order.
-* **Least access.** Each view has its own capabilities, state access and `props_schema`, and the daemon checks them for each view. Privacy rules still apply to the application as a whole: two blocks can pass data through state, so a block that reads private data affects every block that makes external calls.
-* **One tile each.** The user opens, closes, resizes and arranges views separately. The first time, all of them open. After that, the shell restores the ones that were open. An error in one block does not affect the others. Programs have no tile and are started and stopped by name. Agents cannot tell which blocks are open.
-* **Change one block.** An agent can submit source for one view and leave the others as they are. The result is one new revision of the application. Adding a view asks the user, as M7 requires for any new component, and shows only what changed.
-* **Check each block.** Compile and render-check the views that changed. Values read from state are made up from their schemas, like all other data in the check.
+* **One view and one program at most.** An application that needs more contains more applications. Each one can be written, checked and previewed alone, and the generated types stay as small as they are today. A dashboard with three windows is three small applications.
+* **New or copied.** An inner application is written out as `manifest`, or taken with `from`, by ID and revision, from one the user has. `from` copies its manifest and code. It is not a link: a later update of the original changes nothing here until an agent raises the revision, which asks only if it widens access. The copy starts without the saved data of the original.
+* **Share through state only.** An inner application has its own documents. Its entry in `apps` can connect one of them to a document of the outer application, and two that are connected to the same one share it. Connected documents must have the same schema, apart from descriptions. Allowing part of a document would raise the question of what happens to the rest when it is written.
+* **The outer application only connects.** What an inner one may read or write is in its own `used_by`. The outer one cannot widen it.
+* **Adding to an application keeps it the same application.** Its ID, components and documents stay where they are, and only the new part goes into `apps`. Moving them would leave the saved data behind, so the comparison names every component and document that an update moves or removes.
+* **Names inside.** The daemon treats the whole as one application whose components are called `nas/view` and whose documents are called `nas/alerts`. Sessions, slots, the trace and the gate use those names.
+* **One approval.** The user sees the total once, by part, with what the parts share. A part copied from an application they already use says so, and its access is folded away, not left out.
+* **One tile for each view.** The user opens, closes, resizes and arranges them separately. The first time, all of them open. After that, the shell restores the ones that were open. An error in one does not affect the others. Programs are started and stopped by name. Agents cannot tell which views are open.
+* **Change one part.** An agent can submit source for one component and leave the others as they are. The result is one new revision of the whole.
+
+#### Must-do — privacy follows shared state
+
+Until now, privacy rules cover a whole application: anything private in it makes every external call ask. In a combination that would punish parts that have nothing to do with each other. Adding a weather window to the NAS app would make every forecast ask, and every restart of a service too.
+
+* Two parts belong together if they are connected to the same document, directly or through other parts. The rules in §4 then apply to each such group as if it were one application.
+* Parts that share nothing are no riskier than two separate applications, which is what the user could have installed instead.
+* An update that connects two groups can make calls ask that did not before. The approval names those calls and the document that connects them.
+* The daemon works the groups out from the manifest. An agent cannot declare that parts are separate.
+* The record of sources (M8) belongs to each document, so connecting documents later brings their past along.
+* The user's choice between private and not private (M8) applies to each group.
+
+This ships with the first combined application. Loosening the rule later would quietly change what earlier approvals meant.
+
+#### How well agents write it
+
+Measured on 2026-12-26 with `pnpm --filter @wyco/evals eval:manifests` and the local model `qwen4-35b-a3b-gsq-rco-iq3_xxs`: six requests, six times each, in three forms.
+
+| Form | Valid at once | Right access | Too much access | Tokens (median) |
+| --- | --- | --- | --- | --- |
+| The earlier plan: grants, and a list for each component | 36 of 36 | 31 | 5 | 1260 |
+| `used_by`, with any number of named components | 36 of 36 | 30 | 6 | 1177 |
+| `used_by`, with applications inside applications | 36 of 36 | 31 | 5 | 1477 |
+
+* **The form made no difference that this could show.** The choice rests on what it does for the user and the daemon.
+* **Nesting costs text when parts are new, and saves it when they exist.** For three new windows the manifest was 2.3 times as long as in the earlier plan. For combining two saved applications with `from` it was 0.4 times as long.
+* **A vague request mattered more than any form.** Asked for a window to "change the limits", the model also granted control of the fan in 11 of 18 manifests, in every form. When the request said that the window controls nothing on the NAS, it did so in none of 12.
+* **Its own summary did not give that away.** In 7 of those 11 the `purpose` texts never mention the fan. So the approval must keep describing access in wyco's words, from the source, and never lean on `purpose`. In 9 of the 11 the model had at least set `confirm`.
+* **Adding a part needs a rule.** Before the rules said that an application keeps its ID, components and documents, the model wrapped the existing application in a new one the only time it was tried. With the rule it did not, in 6 of 6.
+
+**A second look removes most access nobody asked for.** The saved manifests that could change something went back to the model with one of two answers. 12 of them held a change the request did not ask for, and each was checked three times. The other 35 were checked once, to see whether anything wanted gets lost. Measured with `eval:manifest-checks`:
+
+| Answer to a valid plan | Unrequested change removed | Anything else lost | Tokens (median) |
+| --- | --- | --- | --- |
+| "Check its access against what the user asked for" | 35 of 36 | 0 of 71 | 1161 |
+| The same, with a list of what the application could change | 31 of 36 | 0 of 71 | 814 |
+| The instruction as a rule before the first answer, and no second look | 12 of 18 manifests did not have it, against 7 of 18 without the rule | Not measured | None extra |
+
+* **The list did not help.** It was shorter to answer, but not better. The difference between the two answers may be chance.
+* **A rule up front is not enough.** It may help, but a third of the manifests still took the fan.
+* **What this leaves out.** Nearly all of it is one misunderstanding, about the fan. The model also had to answer with a whole manifest. A real agent gets this with the generated types, and could go on without looking.
+
+This is one small model, given an example manifest with the rules, and it says nothing about the code written afterwards. Six of a kind is too few to see small differences.
 
 #### M8.5 verification gates
 
 | Scenario | Required result |
 | --- | --- |
-| Finance dashboard | Add a ticker in one block. The trades and charts blocks follow without being reopened. With the app marked not private, no call asks. |
-| Late block | Change the selected ticker while the charts block is closed. When opened, it shows the current one. |
-| Broken block | A block that throws shows its error in its own tile. The others keep working. |
-| Least access | The trades block cannot call `finnhub.quote` or write the watchlist, although another block can. |
-| Combined privacy | One block reads a sensitive source and another calls an external one. Approval shows the combination, and the external call is confirmed as if one view did both. |
-| Change one block | A source-only update to one block leaves the code of the others, and all state, unchanged. |
-| Existing apps | An app with a single `view` opens as before, without a new approval. |
+| Home overview | Combine two approved applications with `from`. Changing a limit in one window changes it in the other, and in both programs, without reopening anything. |
+| Finance dashboard | Add a ticker in one window. The trades and chart windows follow. With the group marked not private, no call asks. |
+| Late window | Change the selected ticker while the chart is closed. When opened, it shows the current one. |
+| Broken part | A view that throws shows its error in its own tile. The others keep working. |
+| Least access | The trades window cannot call `finnhub.quote` or write the watchlist, although another part can. |
+| Separate parts | The NAS app and a weather window that share nothing: forecasts run without asking. Connect them through any document: every forecast asks, and the approval says why. |
+| No way around | A part cannot reach another part's documents or capabilities by a forged request, whatever the manifest calls them. |
+| Copy | Updating the original leaves the copy as it was. |
+| Added part | Adding a window to the NAS app keeps its limits and alerts. |
+| Change one part | A source-only update to one component leaves the code of the others, and all state, unchanged. |
 
 #### M8.5 open questions
 
-* **[OPEN]** Two blocks that open the same stream, such as trades, each start their own subscription and share the app's rate limit. Sharing one subscription would be cheaper.
-* **[OPEN]** Reusing a block in another application. Until then, an agent copies its source.
+* **[OPEN]** Whether the shell should offer to bring the saved data of the original into a copy. Only the user could decide that.
+* **[OPEN]** Whether a changed source (M7.5) pauses the whole combination or only the group that uses it.
+* **[OPEN]** Whether `wyco.plan_app` should answer a valid plan that can change something by asking for a second look, as measured above, before the user sees it. One sentence is enough, without a list. It saves the user a mistake to catch, and protects nothing by itself: an agent can ignore it.
+* **[OPEN]** How deep applications may contain others. One level covers every example so far.
+* **[OPEN]** Two parts that open the same stream, such as trades, each start their own subscription and share the application's rate limit. Sharing one subscription would be cheaper.
 
 ### Saved Copies (M9)
 

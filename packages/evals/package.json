@@ -9,13 +9,16 @@
         "test": "tsc -p tsconfig.build.json && node --test test/*.test.ts",
         "eval": "tsc -p tsconfig.build.json && node dist/cli.js",
         "demo:qwen": "tsc -p tsconfig.build.json && node dist/nas-agent-demo.js",
-        "eval:views": "tsc -p tsconfig.build.json && node dist/view-libraries.js"
+        "eval:views": "tsc -p tsconfig.build.json && node dist/view-libraries.js",
+        "eval:manifests": "tsc -p tsconfig.build.json && node dist/manifests/run.js",
+        "eval:manifest-checks": "tsc -p tsconfig.build.json && node dist/manifests/checks.js"
     },
     "dependencies": {
         "@wyco/core": "workspace:*",
         "@wyco/daemon": "workspace:*",
         "rxjs": "^7.8.0",
-        "typescript": "^5.9.0"
+        "typescript": "^5.9.0",
+        "zod": "^3.24.0"
     },
     "devDependencies": {
         "@types/node": "^24.0.0",

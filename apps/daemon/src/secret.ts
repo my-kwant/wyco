@@ -2,7 +2,7 @@ import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { Writable } from "node:stream";
-import { SECRET_NAME, SecretStore } from "./secrets.js";
+import { SECRET_NAME, SecretStore } from "./sources/secrets.js";
 
 // Saves, lists and removes keys for sources. Values are never taken as arguments, which would
 // leave them in the shell history, and never printed.

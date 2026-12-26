@@ -115,13 +115,14 @@ export function SandboxedViewHost({
                 return;
             }
 
+            if (cancelled.has(reqId)) {
+                return;
+            }
+            const abort = new AbortController();
+            activeAborts.set(reqId, abort);
+
             const cap = capabilitiesRef.current.get(capabilityId);
             if (cap?.shape === "stream") {
-                if (cancelled.has(reqId)) {
-                    return;
-                }
-                const abort = new AbortController();
-                activeAborts.set(reqId, abort);
                 let hasData = false;
                 await invokeAppStream(
                     {
@@ -184,12 +185,15 @@ export function SandboxedViewHost({
                 return;
             }
 
-            const { body } = await invokeAppOnce({
-                session_id: sessionId,
-                capability_id: capabilityId,
-                input,
-                confirmation_id: confirmationId,
-            });
+            const { body } = await invokeAppOnce(
+                {
+                    session_id: sessionId,
+                    capability_id: capabilityId,
+                    input,
+                    confirmation_id: confirmationId,
+                },
+                abort.signal,
+            ).finally(() => activeAborts.delete(reqId));
 
             if (body.status === "ok" && body.signal) {
                 send({ type: "data", req_id: reqId, signal: body.signal });

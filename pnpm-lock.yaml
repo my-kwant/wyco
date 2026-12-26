@@ -312,9 +312,6 @@ importers:
 
   packages/core:
     dependencies:
-      rxjs:
-        specifier: ^7.8.0
-        version: 7.8.2
       zod:
         specifier: ^3.24.0
         version: 3.25.76
@@ -340,6 +337,9 @@ importers:
       typescript:
         specifier: ^5.9.0
         version: 5.9.3
+      zod:
+        specifier: ^3.24.0
+        version: 3.25.76
     devDependencies:
       '@types/node':
         specifier: ^24.0.0
@@ -360,12 +360,6 @@ importers:
       '@types/node':
         specifier: ^24.0.0
         version: 24.19.5
-      typescript:
-        specifier: ^5.9.0
-        version: 5.9.3
-
-  packages/shared:
-    devDependencies:
       typescript:
         specifier: ^5.9.0
         version: 5.9.3

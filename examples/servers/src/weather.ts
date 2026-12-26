@@ -1,4 +1,4 @@
-import { capability, createServer } from "@wyco/sdk";
+import { createServer, request } from "@wyco/sdk";
 import { z } from "zod";
 
 const Hour = z.object({
@@ -31,7 +31,7 @@ function utcOffset(seconds: number): string {
 const weather = createServer("weather", { description: "Forecasts from Open-Meteo" });
 
 weather.register(
-    capability("hourly", {
+    request("hourly", {
         description:
             "Hourly weather forecast for a location. hours[0] is the current hour and the rest are upcoming. Never includes past hours.",
         labels: ["untrusted", "external"], // the coordinates are sent to Open-Meteo
@@ -41,7 +41,7 @@ weather.register(
             hours: z.number().int().min(1).max(48).default(12).describe("How many hours to return"),
         }),
         output: z.object({ hours: z.array(Hour) }),
-        handler: async ({ latitude, longitude, hours }, { signal }) => {
+        handler: async ({ signal }, { latitude, longitude, hours }) => {
             const url = new URL("https://api.open-meteo.com/v1/forecast");
             url.searchParams.set("latitude", String(latitude));
             url.searchParams.set("longitude", String(longitude));

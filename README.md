@@ -12,15 +12,23 @@ wyco/
 ├── pnpm-workspace.yaml   # Workspace globs: apps/*, packages/*
 ├── tsconfig.base.json    # Shared strict ESM TypeScript config
 ├── docs/
+│   ├── current-state.md  # What the code does today, and where it pulls against itself
 │   └── design.md         # Locked v1 architecture specification
 ├── apps/
-│   ├── daemon/           # @wyco/daemon — Node/Hono control plane, gate, approvals, projector, DIFC, codegen
+│   ├── daemon/           # @wyco/daemon — Decides, stores, builds and runs. In src/:
+│   │   ├── http/         #   Who is calling, the routes, the shell's page
+│   │   ├── gate/         #   What may be reached: approvals, labels, tiers, limits, the log
+│   │   ├── apps/         #   Installed apps: revisions, sessions, submissions, programs
+│   │   ├── sources/      #   wyco.yaml, MCP servers and their keys
+│   │   ├── build/        #   Types for agents, and compiling what they write
+│   │   └── preview/      #   Opening a view with made-up data to see whether it works
 │   ├── mcp-server/       # @wyco/mcp-server — MCP front-end for external agent harnesses (M5)
 │   └── web-ui/           # @wyco/web-ui — Trusted Shell + sandboxed iframe host (M5)
+├── examples/             # Sources to try: a mock NAS, weather, search, finance, the host
 └── packages/
     ├── core/             # @wyco/core — Canonical Zod contracts, Signal<T>, wyco.json, wire frames
     ├── evals/            # @wyco/evals — Local/remote LLM authoring benchmark suite
-    └── shared/           # @wyco/shared — Shared utilities (placeholder)
+    └── sdk/              # @wyco/sdk — Writing sources with request, stream and fire
 ```
 
 All packages are ESM (`"type": "module"`), compiled with `tsc` to `dist/`, and currently `private: true`.
@@ -45,6 +53,20 @@ pnpm dev           # Run dev watchers in parallel (or: task dev)
 pnpm clean         # Remove dist/ output everywhere (or: task clean)
 ```
 
+### After Changing a Package
+
+Everything runs from `dist/`, so a change has no effect until it is built, and until the daemon is restarted if the daemon or a source uses it. `pnpm build` rebuilds all of it. To rebuild one package and everything that depends on it:
+
+```sh
+pnpm --filter "...@wyco/sdk" build
+```
+
+Three things that look like other problems:
+
+- **`pnpm build` stops at the first package that fails,** and so do `pnpm test` and `pnpm demo`, which start with it. Packages after it keep their old `dist/`. Fix the first error in the output and run it again.
+- **A source that says `does not provide an export named …`** was built against an older `@wyco/sdk`. Rebuild it as above. If it then fails to compile, its code needs the change that the [change log](CHANGELOG.md) describes.
+- **Daemon tests that show old behaviour** import `apps/daemon/dist`. Build before running them one at a time. `pnpm test` does it for you.
+
 ### Running Evaluations
 
 `@wyco/evals` targets any OpenAI-compatible endpoint (defaulting to `http://127.0.0.1:8080/v1` and auto-detecting the loaded model from `GET /v1/models`):
@@ -61,6 +83,14 @@ To compare views written with and without Recharts and Tailwind, using wyco's ow
 ```sh
 WYCO_EVAL_RUNS=4 pnpm --filter @wyco/evals eval:views
 ```
+
+To compare ways of writing the manifest as applications grow, and count how often each one asks for too much access:
+
+```sh
+WYCO_EVAL_RUNS=5 pnpm --filter @wyco/evals eval:manifests
+```
+
+`WYCO_EVAL_RULE="…"` adds a rule to what the model is told. `eval:manifest-checks`, with the file that this saved, measures whether a second look removes access that nobody asked for.
 
 ## Running the Demo
 
@@ -81,16 +111,15 @@ Then try the **Desk** example (live weather and this computer's load) or the **H
 Every source is an MCP server listed in `wyco.yaml`. `@wyco/sdk` adds labels, effects and disclosure tiers:
 
 ```ts
-import { capability, createServer } from '@wyco/sdk'
+import { createServer, request } from '@wyco/sdk'
 import { z } from 'zod'
 
 const mail = createServer('mail', { description: 'My mail' })
 
 mail.register(
-  capability('inbox', {
+  request('inbox', {
     description: 'Messages in the inbox, newest first',
     labels: ['sensitive', 'untrusted'], // private, and written by others
-    input: z.object({}),
     output: z.array(z.object({ from: z.string(), subject: z.string(), body: z.string() })),
     tiers: { count: { reduce: 'count' }, headers: { fields: ['from', 'subject'] }, full: '*' },
     handler: async () => readInbox(),
@@ -99,6 +128,16 @@ mail.register(
 
 await mail.serve()
 ```
+
+What a handler may return follows from the function you use:
+
+| Function | Handler | For |
+| --- | --- | --- |
+| `request` | `async (ctx, arg) => value` | One answer |
+| `stream` | `async function* (ctx, arg) { yield value }` | Values over time |
+| `fire` | `async (ctx, arg) => {}` | An action with nothing to return |
+
+`arg` has the type of `input`, which you can leave out. Pass `ctx.signal` to anything slow, so that it stops when nobody waits for it any more. `fire` must state its `effect`; an action that returns something is a `request` with an `effect`.
 
 Labels are yours to get right: `sensitive` for private output, `external` if the input leaves this computer, `untrusted` if others wrote the output, and `effect` for anything that changes something. An unlabelled capability is treated as harmless. For a narrower view that tiers can't express, register a second capability.
 
@@ -169,6 +208,8 @@ overrides:
   delete_repo:
     agent_access: deny
 ```
+
+`defaults` next to `overrides` sets `labels` and `effect` for all tools of a source, for example `defaults: { labels: ['sensitive'] }`. It can't make a tool look safer than its source says it is.
 
 An agent with shell access running as your OS user may still be able to read wyco's files and credentials.
 

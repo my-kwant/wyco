@@ -11,7 +11,6 @@ export type ConfirmationMode = z.infer<typeof ConfirmationModeSchema>;
 
 /** Application lifecycle states. */
 export const ApplicationLifecycleSchema = z.enum([
-    "draft",
     "planned",
     "approved",
     "running",
@@ -34,7 +33,7 @@ export const ManifestCapabilityGrantSchema = z
 export type ManifestCapabilityGrant = z.infer<typeof ManifestCapabilityGrantSchema>;
 
 /** Sandboxed browser iframe component (`view.tsx`). */
-export const ViewComponentSchema = z
+const ViewComponentSchema = z
     .object({
         entry: z.string().min(1),
         runtime: z.literal("browser_iframe"),
@@ -44,10 +43,9 @@ export const ViewComponentSchema = z
         props_schema: JsonSchemaSchema.optional(),
     })
     .strict();
-export type ViewComponent = z.infer<typeof ViewComponentSchema>;
 
 /** Default-deny Deno background worker component (`watcher.ts`). */
-export const WatcherComponentSchema = z
+const WatcherComponentSchema = z
     .object({
         entry: z.string().min(1),
         runtime: z.literal("deno_worker"),
@@ -55,7 +53,6 @@ export const WatcherComponentSchema = z
         output_schema: JsonSchemaSchema,
     })
     .strict();
-export type WatcherComponent = z.infer<typeof WatcherComponentSchema>;
 
 /** Static manifest (`wyco.json`) governing an Application's capabilities and components. */
 export const ApplicationManifestSchema = z
