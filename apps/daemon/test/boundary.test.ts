@@ -119,7 +119,9 @@ describe("M6.5 forged approval", () => {
             ["POST", "/apps/app/stop"],
             ["GET", "/apps/app/status"],
             ["GET", "/apps/app/view-bundle"],
-            ["GET", "/apps/app/streams/watcher/sse"],
+            ["POST", "/apps/app/sessions"],
+            ["DELETE", "/sessions/x"],
+            ["GET", "/sessions/x/streams/watcher/sse"],
             ["POST", "/invoke/app"],
             ["POST", "/invoke/app/stream"],
             ["GET", "/requests"],
@@ -234,10 +236,10 @@ describe("M6.5 self-asserted confirmation", () => {
         gate.planApp(manifest(["t.wipe"]));
         submitStub(gate, "app");
         gate.approveApp("app");
+        const session_id = gate.openSession("app", "view").id;
         const invoke = (input: unknown, confirmation_id?: string) =>
             shell("POST", "/invoke/app", {
-                app_id: "app",
-                component: "view",
+                session_id,
                 capability_id: "t.wipe",
                 input,
                 confirmation_id,

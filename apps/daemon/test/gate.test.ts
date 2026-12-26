@@ -389,11 +389,12 @@ describe("WycoGate runtime enforcement, rate limits, output_schema, and wyco.yam
         });
         submitStub(gate, "app_combined");
         gate.approveApp("app_combined");
+        const view = gate.openSession("app_combined", "view").id;
+        const watcher = gate.openSession("app_combined", "watcher").id;
 
         // 1. Input constraint rejects 85°C (> user cap 80°C)
         const tooHot = await gate.invokeAsApp({
-            appId: "app_combined",
-            component: "view",
+            sessionId: view,
             capabilityId: "nas.fan.setTargetTemp",
             input: { targetTempC: 85 },
             nowMs: 1_000,
@@ -403,8 +404,7 @@ describe("WycoGate runtime enforcement, rate limits, output_schema, and wyco.yam
 
         // 2. Valid 75°C succeeds once, then hits max_calls_per_minute = 1
         const ok1 = await gate.invokeAsApp({
-            appId: "app_combined",
-            component: "view",
+            sessionId: view,
             capabilityId: "nas.fan.setTargetTemp",
             input: { targetTempC: 75 },
             nowMs: 1_000,
@@ -412,8 +412,7 @@ describe("WycoGate runtime enforcement, rate limits, output_schema, and wyco.yam
         assert.equal(ok1.status, "ok");
 
         const rlHit = await gate.invokeAsApp({
-            appId: "app_combined",
-            component: "view",
+            sessionId: view,
             capabilityId: "nas.fan.setTargetTemp",
             input: { targetTempC: 70 },
             nowMs: 2_000,
@@ -423,8 +422,7 @@ describe("WycoGate runtime enforcement, rate limits, output_schema, and wyco.yam
         // 3. App-level DIFC: app holds sensitive (nas.shares.list) + external (webhook.post)
         // -> forces per_invocation confirmation even though manifest omitted confirm!
         const extUnconfirmed = await gate.invokeAsApp({
-            appId: "app_combined",
-            component: "view",
+            sessionId: view,
             capabilityId: "webhook.post",
             input: { body: "ping" },
         });
@@ -433,8 +431,7 @@ describe("WycoGate runtime enforcement, rate limits, output_schema, and wyco.yam
 
         // 4. Component least-privilege: watcher cannot invoke webhook.post
         const forbidden = await gate.invokeAsApp({
-            appId: "app_combined",
-            component: "watcher",
+            sessionId: watcher,
             capabilityId: "webhook.post",
             input: { body: "sneak" },
         });

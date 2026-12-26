@@ -20,7 +20,7 @@ export class ProgramRunner {
     private readonly turns = new TurnQueue();
 
     constructor(
-        gate: WycoGate,
+        private readonly gate: WycoGate,
         private readonly supervisor: WorkerSupervisor,
         /** The program of the active revision, or null if it has none that builds. */
         private readonly build: (appId: string) => Promise<BuiltComponent | null>,
@@ -41,7 +41,11 @@ export class ProgramRunner {
     }
 
     private async startNow(appId: string): Promise<void> {
-        const program = await this.build(appId);
+        let program = await this.build(appId);
+        // Updated while it was being built
+        while (program && program.key !== this.gate.getApp(appId)?.slot.component("watcher")?.key) {
+            program = await this.build(appId);
+        }
         if (!program) {
             throw new Error(`No compiled watcher bundle found for "${appId}"`);
         }

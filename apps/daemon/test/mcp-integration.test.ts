@@ -89,11 +89,12 @@ servers:
 
             submitStub(gate, "app_nas_control_v1");
             gate.approveApp("app_nas_control_v1");
+            const view = gate.openSession("app_nas_control_v1", "view").id;
+            const watcher = gate.openSession("app_nas_control_v1", "watcher").id;
 
             // 1. Live stdio invoke of shares.list projected to metadata_only (no mountPath/quotaBytes!)
             const sharesRes = await gate.invokeAsApp({
-                appId: "app_nas_control_v1",
-                component: "watcher",
+                sessionId: watcher,
                 capabilityId: "nas.shares.list",
                 input: {},
             });
@@ -107,8 +108,7 @@ servers:
 
             // 2. Daemon rejects targetTempC=95 at the gate (from Zod .max(80) transferred via MCP!)
             const hotRes = await gate.invokeAsApp({
-                appId: "app_nas_control_v1",
-                component: "view",
+                sessionId: view,
                 capabilityId: "nas.fan.setTargetTemp",
                 input: { targetTempC: 95 },
             });
@@ -116,8 +116,7 @@ servers:
             assert.equal(hotRes.code, "INVALID_INPUT");
 
             const safeRes = await gate.invokeAsApp({
-                appId: "app_nas_control_v1",
-                component: "view",
+                sessionId: view,
                 capabilityId: "nas.fan.setTargetTemp",
                 input: { targetTempC: 65 },
             });
@@ -126,8 +125,7 @@ servers:
 
             // 3. Destructive service.restart requires confirmation, then executes over stdio
             const needConfirm = await gate.invokeAsApp({
-                appId: "app_nas_control_v1",
-                component: "view",
+                sessionId: view,
                 capabilityId: "nas.service.restart",
                 input: { name: "smb" },
             });
@@ -135,8 +133,7 @@ servers:
             await gate.decideRequest(needConfirm.request_id!, "confirmation", "approve");
 
             const restarted = await gate.invokeAsApp({
-                appId: "app_nas_control_v1",
-                component: "view",
+                sessionId: view,
                 capabilityId: "nas.service.restart",
                 input: { name: "smb" },
                 confirmationId: needConfirm.request_id,
@@ -147,8 +144,7 @@ servers:
             // 4. Live streaming of metrics.watch over stdio MCP -> Signal<T> frames, then clean cancel
             const abort = new AbortController();
             const streamRes = await gate.streamAsApp({
-                appId: "app_nas_control_v1",
-                component: "watcher",
+                sessionId: watcher,
                 capabilityId: "nas.metrics.watch",
                 input: { intervalMs: 25 },
                 signal: abort.signal,

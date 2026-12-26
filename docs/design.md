@@ -517,7 +517,7 @@ Three views, each written four times with no library, with each one, and with bo
 
 ### Application Revisions & Trace (M7)
 
-**Status — in progress.** An agent can revise a working application without disturbing it, and the user can see what changed. M7 stores no private values. Revisions are stored, only the active one runs, and an update waits when it widens access. A view that is broken in the render check is refused. The user can decline an update, and the shell lists the latest updates of each app: what changed, who allowed it, and whether the view could be tested. Running programs and open views follow the active revision. Restoring a revision, source comparison, the full trace and sessions bound to a revision are still to do.
+**Status — in progress.** An agent can revise a working application without disturbing it, and the user can see what changed. M7 stores no private values. Revisions are stored, only the active one runs, and an update waits when it widens access. A view that is broken in the render check is refused. The user can decline an update, and the shell lists the latest updates of each app: what changed, who allowed it, and whether the view could be tested. Running programs and open views follow the active revision, and calls from a replaced one are refused. Restoring a revision, source comparison and the full trace are still to do.
 
 Keep the existing discover → plan → author → verify → approve workflow. Extend `diffManifestEscalation()`, `DecisionRecord`, and the frozen manifest rather than creating a second permission system.
 
@@ -536,6 +536,12 @@ Keep the existing discover → plan → author → verify → approve workflow. 
 5. **Trace.** Preserve immutable manifests, sources and artifact identities. Link approval or denial, activation outcome, component starts and capability decisions to installation, revision, component where applicable, timestamp and decision ID. Keep values and raw diagnostics out of audit records. The shell must be able to answer which change granted access.
 
 * **Bind callers at the daemon.** Build on the shell and agent roles from M6.5. Bind iframe and worker requests to host-issued installation, revision and component sessions. Caller-supplied IDs or confirmation flags alone carry no authority. Restrict browser origins and apply the same checks to subscriptions and capability calls.
+* **Sessions.** The daemon issues a session for each open view and each running program. A call names only its session, and the daemon looks up the application, component and revision.
+    * The shell gets a session only for the exact view it loaded, and only while that is the one in use. A program gets its session when it starts. The view's own code never sees its session.
+    * A session ends when an update changes the component's code or access, or when the view closes or the program stops. An update that leaves the component as it was does not interrupt it: the session goes on in the new revision.
+    * Ending a session stops its streams, withdraws what it was asking the user, and cancels anything the user allowed that it had not done yet. A call that already started is not interrupted.
+    * What the user confirms counts for the session that asked, not for other copies of the view.
+    * Sessions are kept in memory. After a restart, a view that is still the one in use gets a new one.
 * **Slots.** Each installed application has a slot. Its revisions never change; the slot is what changes, as a stream that gives the current value and then every change: `active$`, `waiting$` and `component$(name)`. Programs and the shell keep up with updates by following it.
     * Saving an update changes `waiting$`. Only the gate changes `active$`, once the update is allowed and recorded on disk. A later source of updates, such as a shared library, may only propose them.
     * `component$` stays quiet when neither the code nor the access of that component changed, so nothing restarts without a reason.
@@ -639,7 +645,8 @@ interface WritableState<T> extends ReadableState<T> {
 * **Address.** Store each document under its installation, copy and name. Issue one default copy per installation and bind component sessions to it. Nothing in the generated API mentions copies. A fresh install with the same manifest ID starts empty.
 * **Read and observe.** A subscription emits the current committed value, then subsequent commits in order without a gap. An absent value is `undefined` in TypeScript, distinct from JSON `null`. Use an explicit absence marker on the wire. Unsubscribe on unmount, stop or revocation.
 * **Commit.** Each document has its own revision counter, managed by the daemon and independent of application revisions; a write never creates an application revision. The daemon checks the active component grant, schema, size limits and expected revision on every write. Commit the value, incremented revision, provenance and trace metadata together before publishing. Reject stale writes with a conflict so the caller can reread. Never silently overwrite a concurrent edit. A write grant permits replacement of the whole document. Explain this scope at approval.
-* **Evolve.** Preserve compatible values across updates. Reject activation if retained values fail a proposed schema, including when a removed document is declared again. Removing a declaration revokes access and retains the data. Permanent deletion of retained storage requires a separate explicit user decision in the shell. M8 can ship without automatic migrations.
+* **Evolve.** Preserve compatible values across updates. Reject activation if retained values fail a proposed schema, including when a removed document is declared again. Removing a declaration revokes access and retains the data. M8 can ship without automatic migrations.
+* **A changed schema always asks.** An update that changes the schema of a document written by the app needs a decision, even if it widens nothing. Otherwise an agent could learn a saved value by guessing: submit a schema that only one value fits, and see whether the update goes live. The agent is told that the update waits, whatever the data. Only the shell shows whether the saved values fit, and an update that cannot be activated for that reason looks to the agent like one that was not allowed.
 * **Extend M7.** Declaring a document, or widening a component's access to one, counts as widening the manifest and asks the user. Comparison shows state schemas and highlights new readers of existing data and new writers. Activation waits for old writers to finish and checks compatibility with current values. The trace records the document name and revision of each write, so the shell can answer which implementation last wrote a document. Declining an update or failing to activate it leaves values untouched. Restoring a prior revision checks compatibility with current values and never brings back old ones.
 
 #### Must-do — enforce the privacy boundary
@@ -648,6 +655,7 @@ These ship with the first stored value. None can be added later.
 
 * **Separate storage and recall.** Use a daemon-owned private store outside the recallable application record. Agents may retrieve declarations, generated types, implementation and agent-written documents. Exclude private values, value-derived previews, runtime emissions and raw validation errors from MCP, list/open responses, agent events and diagnostics. Keep state activity out of agent-visible app timestamps. The v1 ambient-access limitation still applies.
 * **Check every access.** Apply M7's component sessions to state reads, writes and subscriptions.
+* **Let the user see and delete it.** The shell shows what each app has saved, and can delete one document or everything an app holds, including documents that no revision declares any more. Deleting takes a separate decision, names what goes, and cannot be undone. Agents are not told.
 * **Preserve information flow.** Privacy applies to the application as a whole, like the rules in §4: any private data makes every external call ask. Treat state access as privileged even with zero capabilities, and an app with saved state as privileged for props updates (§4). Keep one record for the app's saved data of every source its components could read while it was written, with their labels. Keep that record across edits, restarts and upgrades, and include it in daemon-minted signals and application DIFC checks. If the record is incomplete, assume sensitive and untrusted. Removing the original capability must never make retained information safe to send externally.
 
 #### Must-do — let the user label what they enter
@@ -667,6 +675,17 @@ It is one choice for each app because one private document is enough to make eve
 * **No setting for all apps.** It would cover apps that do not exist yet.
 * **Offer it where it matters.** When a call asks only because of what the user entered, the prompt says so and links to the setting. It never changes the setting itself.
 
+#### Storage
+
+Start with plain files, not a database. One file for each document holds its value, revision counter and record of sources with their labels, and is replaced in one step, as application revisions are in M7. That commits everything a write changes together. Only the daemon's OS user can read the files. Reconsider when documents need partial updates, or when a program writes too often for whole files.
+
+#### Order of work
+
+1. Documents, storage and the whole privacy boundary, with an update refused if it changes the schema of a document that holds data.
+2. Seeing and deleting saved data. The first release needs both 1 and 2.
+3. The choice between private and not private.
+4. Updates that change the schema of a document that holds data.
+
 #### M8 verification gates
 
 | Scenario | Required result |
@@ -680,14 +699,16 @@ It is one choice for each app because one private document is enough to make eve
 | Existing apps | An app that uses `props_schema`, `output_schema` and `allowed_streams` works unchanged. |
 | Access and concurrency | Exercise view-only, program-only and shared documents. Deny forged callers, old sessions, cross-installation reads and read-only writes at runtime. Two writers using the same revision produce one commit and one conflict. |
 | Trace | A successful write traces back to the revision that made it. |
+| Guessing | An agent that submits schemas to test a saved value gets the same answer whether or not the value fits. |
+| Deletion | After the user deletes an app's saved data, neither the app nor the files on disk hold it, and no agent-visible response changes. |
 | Retention and DIFC | Remove a data source, restart and add an external sink. Retained sensitive and untrusted data still triggers typed confirmation. An incompatible schema cannot destroy the original values. |
 
 #### M8 follow-ups and open questions
 
-* Private storage inspection, export and user-controlled backups in the shell. Keep backups separate from the code history that agents can recall.
+* Export and user-controlled backups in the shell. Keep backups separate from the code history that agents can recall.
 * Isolated, capability-free migrations authored against old and new schemas. Preview the change locally, bind migration code to approval, validate results transactionally and report only sanitized failures to the agent.
 * Extend the NAS demo with editable thresholds, persisted alert acknowledgements and notification deduplication across restarts.
-* **[OPEN]** Storage engine, physical layout, encryption at rest and key recovery, quota defaults, and retention periods for orphaned documents.
+* **[OPEN]** Encryption at rest and key recovery, quota defaults, and retention periods for orphaned documents.
 * **[OPEN]** Exact generated state API, fine-grained collection updates and multi-document transactions.
 * **[OPEN]** Connecting separate applications. A privacy choice for each document would be useful here, and only here. M8 isolates installations, and M8.5 covers blocks that belong together. If two apps must stay separate, such as mail and news, the starting point is: the reading app asks for a kind of value and the user picks which app supplies it, only the owner writes, labels travel with the value, and a change to the supplying app is checked against its readers. Prefer documents to broadcasts, since a component that was closed misses a broadcast.
 

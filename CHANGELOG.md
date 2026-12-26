@@ -8,7 +8,7 @@ Agents build small applications for the user, and the user decides what those ap
 
 | Milestone | What the user gains | Status |
 | --- | --- | --- |
-| **M7: Application Revisions & Trace** | Safe updates, with a record of what changed and who allowed it | In progress, first part done |
+| **M7: Application Revisions & Trace** | Safe updates, with a record of what changed and who allowed it | In progress, first two parts done |
 | **M8: Private State** | Apps that remember what the user enters, without agents seeing it | Planned |
 | **M8.5: Building Blocks** | One app made of several tiles that share information | Planned |
 | **M9: Saved Copies** | One approved template used for many sets of data | Planned |
@@ -16,7 +16,7 @@ Agents build small applications for the user, and the user decides what those ap
 
 M7 comes first because the rest depend on it. An application can only be trusted with private data (M8) if an agent cannot quietly replace the code that reads it, and a template can only be reused (M9) if there is one known version to share.
 
-## M7, second part: following updates (in progress)
+## M7, second part: following updates (2026-12-25)
 
 Each application now has a slot: a stream that gives the version in use, then every change to it. Programs and open views follow the slot, where before each route had to remember to tell them. The same shape will carry saved documents (M8) and applications with several tiles (M8.5).
 
@@ -25,7 +25,17 @@ Each application now has a slot: a stream that gives the version in use, then ev
 - **A program restarts only for its own changes.** New access for the view alone no longer restarts it. Several quick updates cause one restart, and a program stopped during an update stays stopped.
 - **Fixed:** when an old program was slow to stop, wyco could lose track of the one that replaced it.
 
-Next: tie each open view and running program to one revision, and refuse calls from a replaced one.
+### Sessions
+
+wyco checked what a call may do, but not which version was making it. Now each open view and running program has a session, and an update that changes it ends that session.
+
+- **A replaced view or program can do nothing more.** Its calls are refused, its streams stop, and what it was asking the user is withdrawn, even if the user had allowed it and it had not happened yet.
+- **Callers no longer say who they are.** A call names its session, and the daemon looks up the app, the component and the version.
+- **A view may only follow its program if its manifest says so.** This was checked when the view was built, but not when it ran.
+- **A confirmation counts for the copy of the view that asked,** not for another one that is open.
+- **Calls are recorded with the version that made them,** which the trace will build on. The user's answers are not yet.
+
+A view that is still in use gets a new session after the daemon restarts. M8 will check every read and write of saved data against the same sessions.
 
 ## M7, first part: safe updates (2026-12-25)
 
@@ -57,10 +67,10 @@ Next: tie each open view and running program to one revision, and refuse calls f
 ### Known limits
 
 - An app cannot be removed yet, so a new app that was declined stays in the sidebar.
+- After the daemon restarts, live values such as processor load stay at their last value in views that were open, until the view is opened again. Everything else in the view keeps working.
 
 ### Still to do in M7
 
-1. Tie every open view and running program to one revision, and refuse calls from a replaced one.
+1. Link every decision, start and call to its revision, so the shell can answer which change granted access.
 2. Restore an earlier revision, asking only if it needs more access than the one in use.
 3. Compare the source of two revisions, and later show before and after previews with the same made-up data.
-4. Link every decision, start and call to its revision, so the shell can answer which change granted access.

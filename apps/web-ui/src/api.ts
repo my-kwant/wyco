@@ -172,7 +172,7 @@ export async function fetchAppStatus(appId: string): Promise<AppStatusDetail> {
 export interface ViewBundle {
     code: string;
     /** Equal to the app's `view_key` for as long as this is the view in use. */
-    key: string | null;
+    key: string;
 }
 
 export async function fetchViewBundle(appId: string): Promise<ViewBundle> {
@@ -180,8 +180,38 @@ export async function fetchViewBundle(appId: string): Promise<ViewBundle> {
     if (!res.ok) {
         throw new Error(await res.text());
     }
-    return { code: await res.text(), key: res.headers.get("X-Wyco-View-Key") };
+    const key = res.headers.get("X-Wyco-View-Key");
+    if (!key) {
+        throw new Error("The daemon did not say which version this is");
+    }
+    return { code: await res.text(), key };
 }
+
+/** Refused if the view with this key is no longer the one in use. */
+export async function openViewSession(appId: string, viewKey: string): Promise<string> {
+    const res = await fetch(`${DAEMON_URL}/apps/${encodeURIComponent(appId)}/sessions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ view_key: viewKey }),
+    });
+    if (!res.ok) {
+        throw new Error(await res.text());
+    }
+    return ((await res.json()) as { session_id: string }).session_id;
+}
+
+export async function closeViewSession(sessionId: string): Promise<void> {
+    await fetch(`${DAEMON_URL}/sessions/${encodeURIComponent(sessionId)}`, {
+        method: "DELETE",
+        keepalive: true,
+    });
+}
+
+/** The caller was replaced, or the daemon restarted. The call did not run. */
+export const SESSION_ENDED = "SESSION_ENDED";
+
+export const streamUrl = (sessionId: string, streamId: string) =>
+    `${DAEMON_URL}/sessions/${encodeURIComponent(sessionId)}/streams/${encodeURIComponent(streamId)}/sse`;
 
 export async function planApp(manifest: ApplicationManifest): Promise<unknown> {
     const res = await fetch(`${DAEMON_URL}/apps/plan`, {
@@ -264,8 +294,7 @@ export async function fetchAudit(): Promise<DecisionRecord[]> {
 }
 
 export async function invokeAppOnce(params: {
-    app_id: string;
-    component: "view" | "watcher";
+    session_id: string;
     capability_id: string;
     input: unknown;
     confirmation_id?: string;
@@ -295,8 +324,7 @@ export async function invokeAppOnce(params: {
  */
 export async function invokeAppStream(
     params: {
-        app_id: string;
-        component: "view" | "watcher";
+        session_id: string;
         capability_id: string;
         input: unknown;
         confirmation_id?: string;

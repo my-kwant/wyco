@@ -48,6 +48,8 @@ interface StoredRequest {
     shellError?: string;
     /** For `app_call`: identifies the one call a confirmation is good for. */
     binding?: string;
+    /** For `app_call`: the open view that asked. */
+    sessionId?: string;
     createdAt: number;
     expiresAt: number;
 }
@@ -65,6 +67,7 @@ export interface CreateRequestInput {
     input: unknown;
     payload?: unknown;
     binding?: string;
+    sessionId?: string;
 }
 
 /**
@@ -119,6 +122,7 @@ export class ApprovalBroker {
             inputJson: JSON.stringify(input.input ?? null),
             payloadJson: input.payload === undefined ? undefined : JSON.stringify(input.payload),
             binding: input.binding,
+            sessionId: input.sessionId,
             createdAt,
             expiresAt: createdAt + this.ttlMs,
         });
@@ -247,6 +251,15 @@ export class ApprovalBroker {
         this.requests.delete(req.id);
         this.changed();
         return true;
+    }
+
+    /** Takes back what a view was asking, or was allowed but had not done yet. */
+    withdraw(sessionId: string): void {
+        for (const req of this.requests.values()) {
+            if (req.sessionId === sessionId && OPEN_STATUSES.has(req.status)) {
+                this.finish(req, "expired");
+            }
+        }
     }
 
     private mustGet(id: string): StoredRequest {

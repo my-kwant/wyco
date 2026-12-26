@@ -5,15 +5,23 @@ import type {
     ConfirmationMode,
     DaemonFrame,
 } from "@wyco/core";
-import { DAEMON_URL, invokeAppOnce, invokeAppStream } from "../api.js";
+import {
+    closeViewSession,
+    invokeAppOnce,
+    invokeAppStream,
+    openViewSession,
+    SESSION_ENDED,
+    streamUrl,
+} from "../api.js";
+import { ViewSession } from "../viewSession.js";
 import { VIEW_SRCDOC } from "@wyco/core/view";
 
 export interface SandboxedViewHostProps {
     appId: string;
     title: string;
     bundleCode: string;
-    /** The view starts again when this changes, even if its code is the same. */
-    bundleKey: string | null;
+    /** The view starts again when this changes, even if its code is the same. Its calls name it. */
+    bundleKey: string;
     viewProps?: Record<string, unknown>;
     capabilities: ReadonlyMap<string, CapabilityDescriptor>;
     onRequestConfirmation: (
@@ -67,9 +75,32 @@ export function SandboxedViewHost({
         const port = channel.port1;
         const activeAborts = new Map<string, AbortController>();
         const activeEventSources = new Map<string, EventSource>();
+        const session = new ViewSession(appId, bundleKey, {
+            open: openViewSession,
+            close: closeViewSession,
+        });
+        /** Requests the view gave up on, which may have been waiting for a session. */
+        const cancelled = new Set<string>();
+        let isClosed = false;
 
         const send = (frame: DaemonFrame) => {
             port.postMessage(frame);
+        };
+
+        /** False if the view was replaced, or closed. */
+        const renewSession = (endedId: string) =>
+            session.renew(endedId).then(
+                () => !isClosed,
+                () => false,
+            );
+
+        const sendEnded = (reqId: string) => {
+            send({
+                type: "error",
+                req_id: reqId,
+                code: SESSION_ENDED,
+                message: "This app was updated. Reload it to continue.",
+            });
         };
 
         const handleInvoke = async (
@@ -77,28 +108,54 @@ export function SandboxedViewHost({
             capabilityId: string,
             input: unknown,
             confirmationId?: string,
-        ) => {
+            isRetry = false,
+        ): Promise<void> => {
+            const sessionId = await session.id();
+            if (isClosed) {
+                return;
+            }
+
             const cap = capabilitiesRef.current.get(capabilityId);
             if (cap?.shape === "stream") {
+                if (cancelled.has(reqId)) {
+                    return;
+                }
                 const abort = new AbortController();
                 activeAborts.set(reqId, abort);
+                let hasData = false;
                 await invokeAppStream(
                     {
-                        app_id: appId,
-                        component: "view",
+                        session_id: sessionId,
                         capability_id: capabilityId,
                         input,
                         confirmation_id: confirmationId,
                     },
                     {
-                        onData: (signal) => send({ type: "data", req_id: reqId, signal }),
+                        onData: (signal) => {
+                            hasData = true;
+                            send({ type: "data", req_id: reqId, signal });
+                        },
                         onComplete: () => {
                             activeAborts.delete(reqId);
                             send({ type: "complete", req_id: reqId });
                         },
-                        onError: (code, message) => {
+                        onError: async (code, message) => {
                             activeAborts.delete(reqId);
-                            send({ type: "error", req_id: reqId, code, message });
+                            if (code !== SESSION_ENDED) {
+                                send({ type: "error", req_id: reqId, code, message });
+                                return;
+                            }
+
+                            const isRenewed = !isRetry && (await renewSession(sessionId));
+                            if (abort.signal.aborted) {
+                                return;
+                            }
+                            if (isRenewed) {
+                                await invoke(reqId, capabilityId, input, undefined, true);
+                            } else if (!hasData) {
+                                sendEnded(reqId);
+                            }
+                            // Otherwise the last value stays on screen, and the tile offers to reload
                         },
                         onAwaitingApproval: async (required, requestId) => {
                             activeAborts.delete(reqId);
@@ -119,7 +176,7 @@ export function SandboxedViewHost({
                                 });
                                 return;
                             }
-                            await handleInvoke(reqId, capabilityId, input, requestId);
+                            await invoke(reqId, capabilityId, input, requestId);
                         },
                     },
                     abort.signal,
@@ -128,8 +185,7 @@ export function SandboxedViewHost({
             }
 
             const { body } = await invokeAppOnce({
-                app_id: appId,
-                component: "view",
+                session_id: sessionId,
                 capability_id: capabilityId,
                 input,
                 confirmation_id: confirmationId,
@@ -160,7 +216,14 @@ export function SandboxedViewHost({
                     });
                     return;
                 }
-                await handleInvoke(reqId, capabilityId, input, body.request_id);
+                await invoke(reqId, capabilityId, input, body.request_id);
+            } else if (body.code === SESSION_ENDED) {
+                // It did not run, so it is safe to send again
+                if (!isRetry && (await renewSession(sessionId))) {
+                    await invoke(reqId, capabilityId, input, undefined, true);
+                } else {
+                    sendEnded(reqId);
+                }
             } else {
                 send({
                     type: "error",
@@ -169,6 +232,43 @@ export function SandboxedViewHost({
                     message: body.message ?? "Capability invocation failed",
                 });
             }
+        };
+
+        /** Answers the view whatever goes wrong, so that it never waits for nothing. */
+        const invoke: typeof handleInvoke = async (reqId, ...rest) => {
+            try {
+                await handleInvoke(reqId, ...rest);
+            } catch {
+                sendEnded(reqId);
+            }
+        };
+
+        /** Follows the app's program. The browser reconnects by itself, but not once it is refused. */
+        const follow = async (reqId: string, streamId: string, endedId?: string): Promise<void> => {
+            const sessionId = await (endedId ? session.renew(endedId) : session.id());
+            if (isClosed || cancelled.has(reqId)) {
+                return;
+            }
+
+            const es = new EventSource(streamUrl(sessionId, streamId));
+            let wasOpen = false;
+            activeEventSources.set(reqId, es);
+            es.addEventListener("open", () => {
+                wasOpen = true;
+            });
+            es.addEventListener("data", (msgEvent) => {
+                const signal = JSON.parse((msgEvent as MessageEvent<string>).data);
+                send({ type: "data", req_id: reqId, signal });
+            });
+            es.addEventListener("error", () => {
+                if (es.readyState !== EventSource.CLOSED) {
+                    return;
+                }
+                activeEventSources.delete(reqId);
+                if (wasOpen) {
+                    follow(reqId, streamId, sessionId).catch(() => {});
+                }
+            });
         };
 
         type HostFrame = { type: "wyco:size"; height: unknown } | { type: "wyco:input" };
@@ -185,20 +285,11 @@ export function SandboxedViewHost({
             } else if (frame.type === "wyco:input") {
                 onInputRef.current?.();
             } else if (frame.type === "invoke") {
-                void handleInvoke(frame.req_id, frame.capability_id, frame.input);
+                void invoke(frame.req_id, frame.capability_id, frame.input);
             } else if (frame.type === "subscribe_stream") {
-                const es = new EventSource(
-                    `${DAEMON_URL}/apps/${encodeURIComponent(appId)}/streams/${encodeURIComponent(frame.stream_id)}/sse`,
-                );
-                activeEventSources.set(frame.req_id, es);
-                es.addEventListener("data", (msgEvent) => {
-                    const signal = JSON.parse((msgEvent as MessageEvent<string>).data);
-                    send({ type: "data", req_id: frame.req_id, signal });
-                });
-                es.onerror = () => {
-                    // EventSource auto-reconnects; Trusted Shell remains in control
-                };
+                follow(frame.req_id, frame.stream_id).catch(() => sendEnded(frame.req_id));
             } else if (frame.type === "cancel") {
+                cancelled.add(frame.req_id);
                 activeAborts.get(frame.req_id)?.abort();
                 activeAborts.delete(frame.req_id);
                 activeEventSources.get(frame.req_id)?.close();
@@ -227,6 +318,8 @@ export function SandboxedViewHost({
             for (const es of activeEventSources.values()) {
                 es.close();
             }
+            isClosed = true;
+            session.close();
             port.close();
         };
     }, [appId, bundleCode, bundleKey]);

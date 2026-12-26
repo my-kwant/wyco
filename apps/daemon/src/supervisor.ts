@@ -31,6 +31,8 @@ export interface GatedErrorEntry {
 
 interface RunningWorker {
     appId: string;
+    /** What the program acts as. Ends when it is stopped or replaced. */
+    sessionId: string;
     proc: ChildProcessWithoutNullStreams;
     bundlePath: string;
     activeRequests: Map<string, AbortController>;
@@ -135,6 +137,7 @@ export class WorkerSupervisor {
             throw new Error(`Watcher for "${appId}" is already running`);
         }
 
+        const session = this.gate.openSession(appId, "watcher");
         const bundleDir = path.join(os.tmpdir(), "wyco-workers");
         fs.mkdirSync(bundleDir, { recursive: true });
         const bundlePath = path.join(bundleDir, `${appId}_${crypto.randomUUID()}.mjs`);
@@ -165,6 +168,7 @@ export class WorkerSupervisor {
 
         const worker: RunningWorker = {
             appId,
+            sessionId: session.id,
             proc,
             bundlePath,
             activeRequests: new Map(),
@@ -208,6 +212,7 @@ export class WorkerSupervisor {
         const worker = this.workers.get(appId);
         if (!worker) return;
         worker.stopped = true;
+        this.gate.endSession(worker.sessionId);
 
         for (const ctrl of worker.activeRequests.values()) {
             ctrl.abort();
@@ -247,6 +252,7 @@ export class WorkerSupervisor {
             ctrl.abort();
         }
         worker.activeRequests.clear();
+        this.gate.endSession(worker.sessionId);
         if (this.workers.get(worker.appId) === worker) {
             this.workers.delete(worker.appId);
         }
@@ -282,6 +288,11 @@ export class WorkerSupervisor {
                 "protocol",
                 `Invalid frame from watcher: ${err instanceof Error ? err.message : String(err)}`,
             );
+            return;
+        }
+
+        // Replaced or stopped, and about to be ended: nothing it still says counts
+        if (!this.gate.callerOf(worker.sessionId)) {
             return;
         }
 
@@ -352,8 +363,7 @@ export class WorkerSupervisor {
                 const cap = this.gate.registry.get(frame.capability_id)?.descriptor;
                 if (cap?.shape === "stream") {
                     const res = await this.gate.streamAsApp({
-                        appId: worker.appId,
-                        component: "watcher",
+                        sessionId: worker.sessionId,
                         capabilityId: frame.capability_id,
                         input: frame.input,
                         signal: ctrl.signal,
@@ -421,8 +431,7 @@ export class WorkerSupervisor {
 
                 // One-shot request / fire
                 const res = await this.gate.invokeAsApp({
-                    appId: worker.appId,
-                    component: "watcher",
+                    sessionId: worker.sessionId,
                     capabilityId: frame.capability_id,
                     input: frame.input,
                 });

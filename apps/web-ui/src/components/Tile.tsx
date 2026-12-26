@@ -315,7 +315,7 @@ export function AppTile({
                         <p className="tile-panel" role="status">
                             {updates.failed
                                 ? "Couldn't load the updated view, so you still see the previous one. "
-                                : "This app was updated. Reloading clears anything you entered here. "}
+                                : "This app was updated, and this older copy has stopped working. Reloading clears anything you entered here. "}
                             <button type="button" className="link" onClick={() => void updates.reload()}>
                                 Reload
                             </button>

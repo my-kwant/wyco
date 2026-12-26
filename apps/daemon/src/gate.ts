@@ -37,6 +37,13 @@ import {
     type RevisionProposal,
     type RevisionStatus,
 } from "./revisions.js";
+import {
+    SessionRegistry,
+    untilAborted,
+    type Caller,
+    type ComponentName,
+    type ComponentSession,
+} from "./sessions.js";
 import { AppSlot, type RunnableRevision, type SlotProvider, type WaitingUpdate } from "./slots.js";
 import type { DiskAppStore, PersistedAppRecord } from "./storage.js";
 import { SchemaValidator } from "./validator.js";
@@ -265,6 +272,13 @@ export interface WycoGateOptions {
     notifyRateLimitPerMinute?: number;
 }
 
+/** The caller was replaced by an update, or closed. A view that is still current may ask again. */
+const SESSION_ENDED = {
+    status: "error",
+    code: "SESSION_ENDED",
+    message: "This version of the app is no longer in use",
+} as const;
+
 /**
  * Policy Enforcement Point (PEP) for wyco.
  * Governs planning, manifest freezing, input/output validation, FieldMask projection,
@@ -279,6 +293,8 @@ export class WycoGate {
     readonly store?: DiskAppStore;
     private readonly revisions?: RevisionStore;
     private readonly slots = new Map<string, AppSlot>();
+    /** Ending a session also withdraws the questions it was asking the user. */
+    private readonly sessions = new SessionRegistry(({ id }) => this.approvals.withdraw(id));
     private readonly newSlots = new ReplaySubject<SlotProvider>();
 
     /** The slot of every app: those known now, then each new one. */
@@ -532,6 +548,23 @@ export class WycoGate {
         this.persistApp(record, revision);
 
         this.slotOf(record.id).publish({ active: revision, waiting: null });
+    }
+
+    /**
+     * Issues a session for a component of the active revision. Pass the key of the version that
+     * will use it, to be refused if an update has replaced that one.
+     */
+    openSession(appId: string, component: ComponentName, key?: string): ComponentSession {
+        return this.sessions.open(this.mustGetApp(appId).slot, component, key);
+    }
+
+    /** Who is calling, or null if the session has ended or never existed. */
+    callerOf(sessionId: string): Caller | null {
+        return this.sessions.find(sessionId);
+    }
+
+    endSession(sessionId: string): void {
+        this.sessions.end(sessionId);
     }
 
     /** The slot of an app, created the first time the app is seen. */
@@ -1068,46 +1101,34 @@ export class WycoGate {
     }
 
     async invokeAsApp(params: {
-        appId: string;
-        component: "view" | "watcher";
+        sessionId: string;
         capabilityId: string;
         input: unknown;
         /** Id of a confirmation the user already approved for this exact call. */
         confirmationId?: string;
         nowMs?: number;
     }): Promise<GateInvokeResult> {
-        const app = this.apps.get(params.appId);
-        if (!app?.active) {
-            return {
-                status: "error",
-                code: "APP_NOT_APPROVED",
-                message: `Application "${params.appId}" is not approved`,
-            };
+        const caller = this.callerOf(params.sessionId);
+        const manifest = caller && this.apps.get(caller.appId)?.active?.manifest;
+        const comp = caller && manifest?.components[caller.component];
+        if (!caller || !manifest || !comp) {
+            return SESSION_ENDED;
         }
-
-        const manifest = app.active.manifest;
-        const comp = manifest.components[params.component];
-        if (!comp) {
-            return {
-                status: "error",
-                code: "COMPONENT_NOT_FOUND",
-                message: `Component "${params.component}" not declared in "${params.appId}"`,
-            };
-        }
+        const { appId, component, revisionId } = caller;
 
         if (!comp.allowed_capabilities.includes(params.capabilityId)) {
             this.audit.record({
                 actor: "app",
-                actor_id: params.appId,
+                actor_id: appId,
                 purpose: manifest.purpose,
                 action: `invoke:${params.capabilityId}`,
                 outcome: "denied",
-                details: { component: params.component, reason: "outside_component_scope" },
+                details: { component, revision_id: revisionId, reason: "outside_component_scope" },
             });
             return {
                 status: "error",
                 code: "FORBIDDEN_CAPABILITY",
-                message: `Component "${params.component}" is not allowed to invoke "${params.capabilityId}"`,
+                message: `Component "${component}" is not allowed to invoke "${params.capabilityId}"`,
             };
         }
 
@@ -1147,24 +1168,29 @@ export class WycoGate {
             grant,
             this.registry.descriptorsMap(),
         );
-        const pending = this.requireAppConfirmation(params, manifest, reg, grant.tier, requiredConfirm);
+        const pending = this.requireAppConfirmation(params, caller, manifest, reg, grant.tier, requiredConfirm);
         if (pending) return pending;
 
         // Enforce rate limit
         if (grant.max_calls_per_minute !== undefined) {
             const rl = this.rateLimiter.checkAndConsume(
-                `app:${params.appId}:${params.capabilityId}`,
+                `app:${appId}:${params.capabilityId}`,
                 grant.max_calls_per_minute,
                 params.nowMs,
             );
             if (!rl.allowed) {
                 this.audit.record({
                     actor: "app",
-                    actor_id: params.appId,
+                    actor_id: appId,
                     purpose: manifest.purpose,
                     action: `invoke:${params.capabilityId}`,
                     outcome: "denied",
-                    details: { reason: "rate_limited", retry_after_ms: rl.retryAfterMs },
+                    details: {
+                        component,
+                        revision_id: revisionId,
+                        reason: "rate_limited",
+                        retry_after_ms: rl.retryAfterMs,
+                    },
                 });
                 return {
                     status: "rate_limited",
@@ -1205,11 +1231,11 @@ export class WycoGate {
 
         this.audit.record({
             actor: "app",
-            actor_id: params.appId,
+            actor_id: appId,
             purpose: manifest.purpose,
             action: `invoke:${params.capabilityId}`,
             outcome: "granted",
-            details: { component: params.component, tier: grant.tier },
+            details: { component, revision_id: revisionId, tier: grant.tier },
         });
 
         return { status: "ok", signal };
@@ -1221,8 +1247,7 @@ export class WycoGate {
      * projecting every emission through FieldMask/reducers and wrapping in authoritative Signal<T>.
      */
     async streamAsApp(params: {
-        appId: string;
-        component: "view" | "watcher";
+        sessionId: string;
         capabilityId: string;
         input: unknown;
         /** Id of a confirmation the user already approved for this exact call. */
@@ -1239,30 +1264,19 @@ export class WycoGate {
         | { status: "rate_limited"; retry_after_ms: number; code: string; message: string }
         | { status: "error"; code: string; message: string }
     > {
-        const app = this.apps.get(params.appId);
-        if (!app?.active) {
-            return {
-                status: "error",
-                code: "APP_NOT_APPROVED",
-                message: `Application "${params.appId}" is not approved`,
-            };
+        const caller = this.callerOf(params.sessionId);
+        const manifest = caller && this.apps.get(caller.appId)?.active?.manifest;
+        const comp = caller && manifest?.components[caller.component];
+        if (!caller || !manifest || !comp) {
+            return SESSION_ENDED;
         }
-
-        const manifest = app.active.manifest;
-        const comp = manifest.components[params.component];
-        if (!comp) {
-            return {
-                status: "error",
-                code: "COMPONENT_NOT_FOUND",
-                message: `Component "${params.component}" not declared in "${params.appId}"`,
-            };
-        }
+        const { appId, component, revisionId } = caller;
 
         if (!comp.allowed_capabilities.includes(params.capabilityId)) {
             return {
                 status: "error",
                 code: "FORBIDDEN_CAPABILITY",
-                message: `Component "${params.component}" is not allowed to invoke "${params.capabilityId}"`,
+                message: `Component "${component}" is not allowed to invoke "${params.capabilityId}"`,
             };
         }
 
@@ -1300,12 +1314,12 @@ export class WycoGate {
             grant,
             this.registry.descriptorsMap(),
         );
-        const pending = this.requireAppConfirmation(params, manifest, reg, grant.tier, requiredConfirm);
+        const pending = this.requireAppConfirmation(params, caller, manifest, reg, grant.tier, requiredConfirm);
         if (pending) return pending;
 
         if (grant.max_calls_per_minute !== undefined) {
             const rl = this.rateLimiter.checkAndConsume(
-                `app:${params.appId}:${params.capabilityId}`,
+                `app:${appId}:${params.capabilityId}`,
                 grant.max_calls_per_minute,
                 params.nowMs,
             );
@@ -1326,14 +1340,15 @@ export class WycoGate {
 
         this.audit.record({
             actor: "app",
-            actor_id: params.appId,
+            actor_id: appId,
             purpose: manifest.purpose,
             action: `stream:${params.capabilityId}`,
             outcome: "granted",
-            details: { component: params.component, tier: grant.tier },
+            details: { component, revision_id: revisionId, tier: grant.tier },
         });
 
-        const rawOrIterable = await reg.invoker(params.input, params.signal);
+        const signal = params.signal ? AbortSignal.any([params.signal, caller.ended]) : caller.ended;
+        const rawOrIterable = await reg.invoker(params.input, signal);
         const nextSeq = () => this.seqCounter++;
 
         const stream: AsyncIterable<Signal<unknown>> = {
@@ -1343,7 +1358,8 @@ export class WycoGate {
                     typeof rawOrIterable === "object" &&
                     Symbol.asyncIterator in rawOrIterable
                 ) {
-                    for await (const raw of rawOrIterable as AsyncIterable<unknown>) {
+                    const values = rawOrIterable as AsyncIterable<unknown>;
+                    for await (const raw of untilAborted(values, signal)) {
                         yield {
                             value: projectValue(raw, tierSpec),
                             sources: [
@@ -1382,13 +1398,8 @@ export class WycoGate {
      * no way to wait for a person, so only view calls create a decision for the shell.
      */
     private requireAppConfirmation(
-        params: {
-            appId: string;
-            component: "view" | "watcher";
-            capabilityId: string;
-            input: unknown;
-            confirmationId?: string;
-        },
+        params: { capabilityId: string; input: unknown; confirmationId?: string },
+        caller: Caller,
         manifest: ApplicationManifest,
         reg: RegisteredCapability,
         tierId: string,
@@ -1399,9 +1410,9 @@ export class WycoGate {
         request_id?: string;
     } | null {
         if (required === "none") return null;
+        // The session is part of it, so an update cannot use what the user confirmed for another
         const binding = JSON.stringify([
-            params.appId,
-            params.component,
+            caller.id,
             params.capabilityId,
             tierId,
             required,
@@ -1410,7 +1421,7 @@ export class WycoGate {
         if (this.approvals.consumeAppConfirmation(params.confirmationId, binding)) return null;
 
         const result = { status: "awaiting_approval" as const, required_confirmation: required };
-        if (params.component !== "view") return result;
+        if (caller.component !== "view") return result;
         return {
             ...result,
             request_id: this.approvals.create({
@@ -1420,10 +1431,11 @@ export class WycoGate {
                 target: params.capabilityId,
                 tierId,
                 labels: reg.descriptor.labels,
-                actorId: params.appId,
+                actorId: caller.appId,
                 purpose: manifest.purpose,
                 input: params.input,
                 binding,
+                sessionId: caller.id,
             }),
         };
     }

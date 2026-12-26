@@ -33,6 +33,7 @@ import { ProgramRunner, type BuiltComponent } from "./programs.js";
 import { RenderChecker, type RenderReport } from "./render-check.js";
 import { RevisionError, type RevisionProposal } from "./revisions.js";
 import { SecretStore } from "./secrets.js";
+import { SessionError } from "./sessions.js";
 import { parseWycoYaml } from "./registry.js";
 import { DiskAppStore } from "./storage.js";
 import { WorkerSupervisor } from "./supervisor.js";
@@ -53,6 +54,7 @@ export * from "./registry.js";
 export * from "./render-check.js";
 export * from "./revisions.js";
 export * from "./secrets.js";
+export * from "./sessions.js";
 export * from "./slots.js";
 export * from "./storage.js";
 export * from "./supervisor.js";
@@ -69,11 +71,15 @@ const AgentInvokeBodySchema = z.object({
 });
 
 const AppInvokeBodySchema = z.object({
-    app_id: z.string().min(1),
-    component: z.enum(["view", "watcher"]),
+    session_id: z.string().min(1),
     capability_id: z.string().min(1),
     input: z.unknown().default({}),
     confirmation_id: z.string().min(1).optional(),
+});
+
+const OpenSessionSchema = z.object({
+    /** Which version of the view the shell loaded, from `X-Wyco-View-Key`. */
+    view_key: z.string().min(1),
 });
 
 /** Says what the user was looking at when they decided. */
@@ -277,6 +283,10 @@ export function createDaemonApp(
         }
         if (err instanceof RevisionError) {
             const status = err.code === "NOT_FOUND" ? 404 : 409;
+            return c.json({ code: err.code, error: err.message }, status);
+        }
+        if (err instanceof SessionError) {
+            const status = err.code === "NOT_INSTALLED" ? 403 : 409;
             return c.json({ code: err.code, error: err.message }, status);
         }
         if (err instanceof SyntaxError) {
@@ -730,9 +740,45 @@ export function createDaemonApp(
     });
 
     /** SSE stream of authoritative watcher Signal<O> emissions for Trusted Shell -> iframe. */
-    app.get("/apps/:id/streams/:stream_id/sse", (c) => {
+    /**
+     * Lets an open view make calls. Only the shell may ask, once it has loaded that version. A
+     * program gets its session when it starts, and never through this route.
+     */
+    app.post("/apps/:id/sessions", async (c) => {
         const appId = c.req.param("id");
+        if (!gate.getApp(appId)) {
+            return c.json({ error: `Application "${appId}" not found` }, 404);
+        }
+        const parsed = OpenSessionSchema.safeParse(await c.req.json());
+        if (!parsed.success) {
+            return c.json({ error: "view_key of the loaded view is required" }, 400);
+        }
+
+        const session = gate.openSession(appId, "view", parsed.data.view_key);
+        return c.json({ session_id: session.id });
+    });
+
+    app.delete("/sessions/:session_id", (c) => {
+        const sessionId = c.req.param("session_id");
+        if (gate.callerOf(sessionId)?.component === "view") {
+            gate.endSession(sessionId);
+        }
+        return c.json({ ok: true });
+    });
+
+    /** What the app's program sends to its view. */
+    app.get("/sessions/:session_id/streams/:stream_id/sse", (c) => {
         const streamId = c.req.param("stream_id");
+        const caller = gate.callerOf(c.req.param("session_id"));
+        if (!caller) {
+            return c.json({ code: "SESSION_ENDED", error: "This version is no longer in use" }, 410);
+        }
+
+        const { appId, ended } = caller;
+        const { view } = gate.getApp(appId)?.active?.manifest.components ?? {};
+        if (caller.component !== "view" || !view?.allowed_streams?.includes(streamId)) {
+            return c.json({ code: "FORBIDDEN_STREAM", error: `Not allowed to follow "${streamId}"` }, 403);
+        }
 
         return streamSSE(c, async (stream) => {
             for (const past of supervisor.getRecentEmissions(appId, streamId)) {
@@ -750,11 +796,13 @@ export function createDaemonApp(
             });
 
             await new Promise<void>((resolve) => {
-                stream.onAbort(() => {
-                    unsub();
+                stream.onAbort(resolve);
+                ended.addEventListener("abort", () => resolve(), { once: true });
+                if (ended.aborted) {
                     resolve();
-                });
+                }
             });
+            unsub();
         });
     });
 
@@ -767,8 +815,7 @@ export function createDaemonApp(
         const b = parsed.data;
         const abort = new AbortController();
         const res = await gate.streamAsApp({
-            appId: b.app_id,
-            component: b.component,
+            sessionId: b.session_id,
             capabilityId: b.capability_id,
             input: b.input,
             confirmationId: b.confirmation_id,
@@ -791,7 +838,13 @@ export function createDaemonApp(
                         data: JSON.stringify(sig),
                     });
                 }
-                if (!abort.signal.aborted) {
+                if (!gate.callerOf(b.session_id)) {
+                    const message = "This version of the app is no longer in use";
+                    await sse.writeSSE({
+                        event: "error",
+                        data: JSON.stringify({ code: "SESSION_ENDED", message }),
+                    });
+                } else if (!abort.signal.aborted) {
                     await sse.writeSSE({ event: "complete", data: "{}" });
                 }
             } catch (err) {
@@ -830,8 +883,7 @@ export function createDaemonApp(
         }
         const b = parsed.data;
         const result = await gate.invokeAsApp({
-            appId: b.app_id,
-            component: b.component,
+            sessionId: b.session_id,
             capabilityId: b.capability_id,
             input: b.input,
             confirmationId: b.confirmation_id,
