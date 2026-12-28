@@ -60,8 +60,8 @@ summary { cursor: pointer; }
 .shell[data-inbox="true"] { grid-template-columns: 232px minmax(0, 1fr) 364px; }
 .rail { display: flex; flex-direction: column; gap: 18px; padding: 18px 10px; overflow-y: auto; }
 .brand { font-size: 21px; font-weight: 700; letter-spacing: -0.04em; padding: 0 10px; }
-.rail li button:not(.link) { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 36px; padding: 6px 10px; border-radius: 8px; }
-.rail li button:not(.link):hover { background: var(--hover); }
+.rail li button:not(.link, .needs-you) { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 36px; padding: 6px 10px; border-radius: 8px; }
+.rail li button:not(.link, .needs-you):hover { background: var(--hover); }
 .rail [aria-current="true"], .rail [aria-current="page"] { background: var(--panel); font-weight: 600; }
 .app-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .running { width: 8px; height: 8px; border-radius: 50%; background: var(--running); flex: none; }
@@ -69,6 +69,9 @@ summary { cursor: pointer; }
 .needs-you { background: var(--ask); color: var(--ask-ink); border-radius: 5px; padding: 1px 7px; font-size: 13px; font-weight: 600; }
 .stopped { background: var(--stopped); color: var(--stopped-ink); border-radius: 5px; padding: 1px 7px; font-size: 13px; font-weight: 600; }
 .examples { padding: 0 10px; font-size: 14px; display: grid; gap: 8px; }
+.apps li { position: relative; }
+.rail li .needs-you { position: absolute; inset-block-start: 50%; inset-inline-end: 9px; translate: 0 -50%; }
+.rail li:has(.needs-you) button:not(.needs-you) { padding-inline-end: 78px; }
 .places { margin-top: auto; }
 .places button { justify-content: space-between; }
 
@@ -93,9 +96,15 @@ summary { cursor: pointer; }
 .typed { display: grid; gap: 6px; }
 .typed input { height: 40px; padding: 0 10px; border: 1.5px solid var(--muted); border-radius: 8px; background: transparent; }
 .reasons { list-style: disc; padding-inline-start: 18px; font-size: 14px; }
-.workspace > .ask { padding: 0 24px 24px; margin-bottom: 12px; max-width: 820px; }
-.workspace > .ask h3 { margin: 0 -24px; padding: 14px 24px 16px; font-size: 25px; letter-spacing: -0.02em; }
-.workspace > .ask > .ask-actions { position: sticky; bottom: -40px; background: var(--card); padding: 12px 0; margin-bottom: -12px; }
+
+/* Over the whole shell, the app list too, where no app can draw. Only wyco opens it */
+.panel { --card: var(--panel); width: min(840px, calc(100vw - 24px)); max-width: none; max-height: calc(100dvh - 48px); padding: 0; border: 2px solid var(--ask); border-radius: 14px; background: var(--card); color: var(--ink); overflow: hidden; box-shadow: 0 20px 70px rgb(0 0 0 / 0.45); }
+.panel[open] { display: flex; flex-direction: column; }
+.panel::backdrop { background: rgb(0 0 0 / 0.6); }
+.panel > h2 { background: var(--ask); color: var(--ask-ink); padding: 14px 24px 16px; font-size: 25px; line-height: 1.2; letter-spacing: -0.02em; overflow-wrap: anywhere; outline: 0; }
+.panel-body { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: 20px 24px; }
+.panel-foot { padding: 14px 24px; border-top: 1px solid var(--line); display: grid; gap: 10px; }
+.review { display: grid; gap: 14px; }
 
 /* Values */
 .value { display: grid; gap: 6px; justify-items: start; }
@@ -223,10 +232,10 @@ summary { cursor: pointer; }
     .rail { flex-direction: row; align-items: center; gap: 6px; padding: 8px; overflow-x: auto; flex: none; }
     .rail > *, .rail li { flex: none; }
     .rail ul { display: flex; margin: 0; }
-    .rail li button:not(.link) { width: auto; }
+    .rail li button:not(.link, .needs-you) { width: auto; }
     .rail .examples { white-space: nowrap; padding: 0; }
     .main { flex: 1; padding: 8px 8px 32px; }
-    .workspace > .ask { padding: 16px; }
+    .panel > h2, .panel-body, .panel-foot { padding-inline: 16px; }
     .tile[data-max] { height: calc(100dvh - 70px); }
 }
 @media (prefers-reduced-motion: reduce) {

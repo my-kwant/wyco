@@ -11,6 +11,7 @@ import {
     disclose,
     factsOf,
     humanField,
+    quoted,
     reachOf,
     type AppCapability,
     type GrantDiff,
@@ -88,14 +89,14 @@ function Grant({
     return (
         <li className="grant" data-change={change}>
             <div className="grant-title">
-                <strong>{cap?.description || grant.id}</strong>
+                <strong>{cap?.description ? quoted(cap.description) : grant.id}</strong>
                 {change !== "same" && (
                     <span className="change">{change === "new" ? "New" : "Changed"}</span>
                 )}
             </div>
             {previousTier && (
                 <p>
-                    Was “{previousTier}”, now “{grant.tier}”.
+                    Was {quoted(previousTier)}, now {quoted(grant.tier)}.
                 </p>
             )}
             {previousAsks && asks && (
@@ -175,11 +176,14 @@ export function Access({
                 <section>
                     <h4>No longer used</h4>
                     <ul>
-                        {removed.map((g) => (
-                            <li key={g.id} className="grant removed">
-                                {catalogue.get(g.id)?.description || g.id}
-                            </li>
-                        ))}
+                        {removed.map(({ id }) => {
+                            const description = catalogue.get(id)?.description;
+                            return (
+                                <li key={id} className="grant removed">
+                                    {description ? quoted(description) : id}
+                                </li>
+                            );
+                        })}
                     </ul>
                 </section>
             )}

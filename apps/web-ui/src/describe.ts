@@ -222,6 +222,23 @@ export function reveal(text: string): string {
     return text.replace(INVISIBLE, (c) => `⟨U+${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}⟩`);
 }
 
+/**
+ * Words of an agent or a source inside a sentence of wyco's. Double quotation marks within them
+ * become single ones, so they can't end the quotation early and go on in wyco's name.
+ */
+export function quoted(text: string, maxLength = Infinity): string {
+    const words = text.replace(/["“”„‟«»❝❞〝〞〟＂]/g, "'").trim();
+    return `“${reveal(words.length > maxLength ? `${words.slice(0, maxLength)}…` : words)}”`;
+}
+
+/** What became of a request that the user is still reading. */
+export function sinceRead(read: AppSummary, latest: AppSummary | undefined): "same" | "changed" | "gone" {
+    if (!latest) {
+        return "gone";
+    }
+    return latest.approval_digest === read.approval_digest ? "same" : "changed";
+}
+
 /** What became of an update, in one line. */
 export function revisionOutcome({ status, decision, origin }: RevisionSummary): string {
     const byUser = decision?.by === "user";

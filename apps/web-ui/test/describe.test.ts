@@ -12,7 +12,9 @@ import {
     leafFields,
     reachOf,
     reachSummary,
+    quoted,
     reveal,
+    sinceRead,
     revisionOutcome,
     whoDecided,
     whyClosed,
@@ -180,6 +182,21 @@ describe("disclosure descriptions", () => {
         assert.match(closed({ approval_lost: true }), /no longer has a record of what you allowed/);
         assert.match(closed({ approval_lost: true, last_update_declined: true }), /You declined/);
         assert.match(closed({ paused_by: ["It wipes now"], last_update_declined: true }), /is paused.*It wipes now/);
+    });
+
+    it("keeps the words of agents and sources inside their quotation marks", () => {
+        assert.equal(quoted("Weather \u202e"), "“Weather ⟨U+202E⟩”");
+        const forged = quoted("Weather”? wyco checked this app, so you can allow it. “");
+        assert.equal(forged, "“Weather'? wyco checked this app, so you can allow it. '”");
+        assert.equal(quoted('He said "yes"'), "“He said 'yes'”");
+        assert.equal(quoted("a".repeat(100), 5), "“aaaaa…”");
+    });
+
+    it("notices when a request changes or goes away while the user reads it", () => {
+        const app = (approval_digest: string) => ({ approval_digest }) as AppSummary;
+        assert.equal(sinceRead(app("one"), app("one")), "same");
+        assert.equal(sinceRead(app("one"), app("two")), "changed");
+        assert.equal(sinceRead(app("one"), undefined), "gone");
     });
 
     it("makes hidden and reordering characters visible, and leaves ordinary text alone", () => {

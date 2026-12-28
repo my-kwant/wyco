@@ -3,6 +3,7 @@ import type { ConfirmationMode } from "@wyco/core";
 import {
     NotPairedError,
     decideRequest,
+    fetchApps,
     fetchRequests,
     fetchViewBundle,
     pairShell,
@@ -14,7 +15,7 @@ import {
 import { Icon } from "./components/Icon.js";
 import { Inbox } from "./components/Inbox.js";
 import { HistoryPage, SourcesPage } from "./components/Pages.js";
-import { ReviewCard } from "./components/Questions.js";
+import { ReviewPanel } from "./components/ReviewPanel.js";
 import {
     AppTile,
     DEFAULT_LAYOUT,
@@ -92,7 +93,8 @@ const message = (err: unknown) => (err instanceof Error ? err.message : String(e
 function Shell({ onUnpaired }: { onUnpaired: () => void }) {
     const [page, setPage] = useState<Page>("workspace");
     const [error, setError] = useState<string | null>(null);
-    const [reviewing, setReviewing] = useState<string | null>(null);
+    /** The app whose review is open, as it was then. Only a click may set it. */
+    const [reviewing, setReviewing] = useState<AppSummary | null>(null);
 
     // Workspace: `order` holds the ids of every tile, in display order
     const [order, setOrder] = usePersisted<string[]>("order", []);
@@ -300,7 +302,6 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
     // --- Inbox and notifications ---------------------------------------------------------------
     const reviews = (apps ?? []).filter((a) => a.requires_reapproval);
     const paused = useMemo(() => (apps ?? []).filter((a) => a.paused_by.length > 0), [apps]);
-    const reviewApp = reviews.find((a) => a.id === reviewing);
     const notifications = daemon.notifications.filter((n) => n.at > (clearedAt[n.app_id] ?? 0));
     const unread = notifications.filter((n) => n.at > readAt && !muted.includes(n.app_id));
     const questionCount = waiting.length + reviews.length;
@@ -367,22 +368,19 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
     }, [toastId, toastLevel]);
 
     // --- Actions -------------------------------------------------------------------------------
-    const review = (appId: string) => {
-        setPage("workspace");
-        setReviewing(appId);
-        requestAnimationFrame(() => document.querySelector(".main")?.scrollTo({ top: 0 }));
-    };
+    const review = (appId: string) => setReviewing(reviews.find(({ id }) => id === appId) ?? null);
+    const closeReview = (appId: string) => setReviewing((r) => (r?.id === appId ? null : r));
     const openApp = (app: AppSummary) => {
         const isPaused = app.paused_by.length > 0;
         if (isPaused && app.has_view_bundle) {
             // Its tile says why, and leads to the review
             void openView(app.id);
-        } else if (app.requires_reapproval && (!app.frozen || reviewing !== app.id)) {
+        } else if (app.view_key) {
+            void openView(app.id, views[app.id]?.props ?? app.props);
+        } else if (app.requires_reapproval) {
             review(app.id);
         } else if (!app.frozen || isPaused) {
             setError(whyClosed(app));
-        } else if (app.has_view_bundle) {
-            void openView(app.id, views[app.id]?.props ?? app.props);
         }
     };
     const addDemo = async (demo: Demo) => {
@@ -391,8 +389,9 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
             await planApp(demo.manifest);
             await submitAppSource(demo.manifest.id, demo.source);
             await refresh();
-            setPage("workspace");
-            setReviewing(demo.manifest.id);
+            const added = (await fetchApps()).find(({ id }) => id === demo.manifest.id);
+            // The user may have opened another review in the meantime
+            if (added?.requires_reapproval) setReviewing((r) => r ?? added);
         } catch (err) {
             setError(`Couldn't add the example: ${message(err)}`);
         }
@@ -400,7 +399,7 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
     const demos = DEMOS.filter(
         (d) => !appMap.has(d.manifest.id) && d.manifest.capabilities.every((c) => caps.has(c.id)),
     );
-    const emptyWorkspace = viewIds.length === 0 && results.length === 0 && !reviewApp;
+    const emptyWorkspace = viewIds.length === 0 && results.length === 0;
 
     return (
         <div className="shell" data-inbox={inboxOpen}>
@@ -420,10 +419,19 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
                                 >
                                     <span className="app-name">{app.manifest.name}</span>
                                     {isPaused && <span className="stopped">Paused</span>}
-                                    {needsReview && <span className="needs-you">Review</span>}
                                     {!isPaused && !needsReview && count > 0 && <span className="count" aria-label={`${count} new`}>{count}</span>}
                                     {app.watcher_running && <span className="running" title="Running in the background" />}
                                 </button>
+                                {needsReview && (
+                                    <button
+                                        type="button"
+                                        className="needs-you"
+                                        aria-label={`Review ${app.manifest.name}`}
+                                        onClick={() => review(app.id)}
+                                    >
+                                        Review
+                                    </button>
+                                )}
                             </li>
                         );
                     })}
@@ -485,19 +493,6 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
 
                 {/* Hidden rather than removed, so views keep running while another page is shown */}
                 <div className="workspace" hidden={page !== "workspace"}>
-                    {reviewApp && (
-                        <ReviewCard
-                            key={`${reviewApp.id}:${reviewApp.approval_digest}`}
-                            app={reviewApp}
-                            caps={caps}
-                            onLater={() => setReviewing(null)}
-                            onDone={async (open) => {
-                                setReviewing(null);
-                                await refresh();
-                                if (open) await openView(reviewApp.id, reviewApp.props);
-                            }}
-                        />
-                    )}
                     {apps && emptyWorkspace && (
                         <div className="empty">
                             <h1>{apps.length > 0 ? "Open an app to start" : "Ask your agent to build something"}</h1>
@@ -573,6 +568,21 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
                             ? { on: desktopAlerts, toggle: () => void toggleDesktopAlerts() }
                             : null
                     }
+                />
+            )}
+
+            {reviewing && (
+                <ReviewPanel
+                    key={reviewing.id}
+                    opened={reviewing}
+                    latest={reviews.find(({ id }) => id === reviewing.id)}
+                    caps={caps}
+                    onClose={() => closeReview(reviewing.id)}
+                    onDone={async ({ id, props }, open) => {
+                        closeReview(id);
+                        await refresh();
+                        if (open) await openView(id, props);
+                    }}
                 />
             )}
 

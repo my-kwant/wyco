@@ -1,8 +1,8 @@
 import type { ApprovalDecision, ApprovalRequest, CapabilityDescriptor } from "@wyco/core";
 import { useState, type ReactNode } from "react";
-import { approveApp, decideRequest, declineUpdate, startApp, type AppSummary } from "../api.js";
+import { decideRequest } from "../api.js";
 import { reveal } from "../describe.js";
-import { Access, Fields } from "./Disclosure.js";
+import { Fields } from "./Disclosure.js";
 import { Value } from "./Value.js";
 
 type Caps = ReadonlyMap<string, CapabilityDescriptor>;
@@ -124,136 +124,6 @@ export function RequestCard({
                     onClick={() => void decide("approve")}
                 >
                     {text.yes}
-                </button>
-            </div>
-        </Ask>
-    );
-}
-
-/** Approval of a new program, or of an update that changes what an approved one may reach. */
-export function ReviewCard({
-    app,
-    caps,
-    onDone,
-    onLater,
-}: {
-    app: AppSummary;
-    caps: Caps;
-    onDone: (open: boolean) => Promise<void>;
-    onLater: () => void;
-}) {
-    const [busy, setBusy] = useState(false);
-    const [error, setError] = useState<string | null>(null);
-    const { manifest, approved_manifest: approved } = app;
-    const background = app.has_watcher_bundle;
-    // The access list below already shows these two
-    const otherReasons = app.escalation_reasons.filter(
-        (r) => !/^(Added new capability|Widened disclosure tier)/.test(r),
-    );
-    const ready = app.has_view_bundle || app.has_watcher_bundle;
-    const isPaused = app.paused_by.length > 0;
-    let title = `Allow ${manifest.name}?`;
-    if (approved) {
-        title = isPaused ? `Let ${manifest.name} go on?` : `${manifest.name} wants different access`;
-    }
-
-    const approve = async (start: boolean) => {
-        setBusy(true);
-        setError(null);
-        try {
-            await approveApp(app.id, app.approval_digest);
-            if (start && background && !app.watcher_running) await startApp(app.id);
-            await onDone(start && app.has_view_bundle);
-        } catch (err) {
-            setError(message(err));
-            setBusy(false);
-        }
-    };
-
-    const decline = async () => {
-        setBusy(true);
-        setError(null);
-        try {
-            await declineUpdate(app.id, app.approval_digest);
-            await onDone(false);
-        } catch (err) {
-            setError(message(err));
-            setBusy(false);
-        }
-    };
-
-    return (
-        <Ask title={title}>
-            <p>{manifest.purpose}</p>
-            {app.approval_lost && (
-                <p>
-                    You allowed this app before, but wyco no longer has a record of what that covered. It
-                    has stopped until you allow it again.
-                </p>
-            )}
-            {!approved && <p>If you allow it, it can:</p>}
-            {approved && isPaused && (
-                <p>
-                    A source it uses has changed, so it has stopped until you decide. What is different from
-                    what you allowed is marked.
-                </p>
-            )}
-            {approved && !isPaused && (
-                <p>
-                    Changes from version {approved.version} to {manifest.version} are marked. It keeps its
-                    current access until you decide.
-                </p>
-            )}
-            {otherReasons.length > 0 && (
-                <ul className="reasons">
-                    {otherReasons.map((r) => (
-                        <li key={r}>{r}</li>
-                    ))}
-                </ul>
-            )}
-            <Access
-                manifest={manifest}
-                approved={approved}
-                access={app.access}
-                approvedAccess={app.approved_access}
-                catalogue={caps}
-            />
-            {app.view_check === "not_checked" && (
-                <p>wyco couldn't test this view before showing it to you, so it may not work.</p>
-            )}
-            {Object.keys(app.props).length > 0 && (
-                <details>
-                    <summary>Starting values the agent gave it</summary>
-                    <Value value={app.props} />
-                </details>
-            )}
-            <details>
-                <summary>Full manifest</summary>
-                <pre>{reveal(JSON.stringify(manifest, null, 2))}</pre>
-            </details>
-            <p className="faint">
-                You are allowing this access, not one version of the code. An agent can change the code
-                later without asking, as long as it stays within this access.
-            </p>
-            {error && <p role="alert">{error}</p>}
-            <div className="ask-actions">
-                <button type="button" className="secondary" onClick={onLater}>
-                    Not now
-                </button>
-                <button type="button" className="secondary" disabled={busy} onClick={() => void decline()}>
-                    Decline
-                </button>
-                {ready && background && !app.watcher_running && (
-                    <button type="button" className="secondary" disabled={busy} onClick={() => void approve(false)}>
-                        Allow without starting
-                    </button>
-                )}
-                <button type="button" disabled={busy} onClick={() => void approve(ready)}>
-                    {!ready || (approved && app.watcher_running)
-                        ? "Allow"
-                        : background
-                          ? "Allow and start"
-                          : "Allow and open"}
                 </button>
             </div>
         </Ask>

@@ -21,6 +21,18 @@ M8 was added to 1.0 on 2026-12-27, after using the first apps that agents built 
 
 M7 comes first because the rest depend on it. An application can only be trusted with private data (M8) if an agent cannot quietly replace the code that reads it, and a template can only be reused (M9) if there is one known version to share.
 
+## Reviews open in a panel (2026-12-28)
+
+A review used to push your apps down to make room. It now opens over the whole shell, and your tiles stay where they are.
+
+- **It is clearly wyco's.** The panel dims everything, the app list too. An app can only draw in its own tile, so it can't imitate that.
+- **It waits for your click.** Agents and apps can only add a row to the inbox. Closing the panel answers nothing, and the request stays in the inbox.
+- **You allow what you read.** If the agent sends another version while you read, you can no longer allow the old one, and the new one appears when you ask for it. A double click can't allow anything by accident.
+- **Words that aren't wyco's are in quotation marks:** the app's name and purpose, and how a source describes its tools. Before, they looked as if wyco had written them.
+- **"Review" in the app list is a button of its own.** A click on the name opens the app, also while an update waits.
+
+**Known fault, older than this:** once you have clicked into an app, it can take over the keyboard and catch what you type into another one. That also works while the panel is open, and Escape then doesn't close it.
+
 ## M7.5, ninth part: an app pauses when a source changes (2026-12-28)
 
 You approve an app because of what its sources say: this tool only reads, that one returns nothing private. A source can change its mind. Until now wyco only printed that to its log.

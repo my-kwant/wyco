@@ -33,7 +33,7 @@ Two things follow from this picture:
 | Part | Lines | Job |
 | --- | --- | --- |
 | `apps/daemon` | 8,851 | Rules, storage, building and checking views, running programs, HTTP |
-| `apps/web-ui` | 3,570 | The shell: approvals, questions, tiles, history |
+| `apps/web-ui` | 4,030 | The shell: approvals, questions, tiles, history |
 | `apps/mcp-server` | 543 | Turns agents' MCP calls into HTTP calls, and starts the daemon if needed |
 | `packages/core` | 651 | Shared types, wire frames, the sandbox document, the guide for writing views |
 | `packages/sdk` | 685 | For writing sources: `request`, `stream`, `fire` |
@@ -203,13 +203,13 @@ Sorted into folders on 2026-12-26. No file imports another in a circle. The test
 
 ## 8. Faults
 
-wyco didn't do what it said in these places. F1, F2, F3 and F5 weakened consent, and F4 let an agent hide an app you approved. **All five were fixed on 2026-12-26.** Each was reproduced before and tried again after. The tests are in [consent.test.ts](../apps/daemon/test/gate/consent.test.ts), and for F5 in [sessions.test.ts](../apps/daemon/test/apps/sessions.test.ts) and [slots.test.ts](../apps/daemon/test/apps/slots.test.ts). The smaller ones are still open.
+wyco didn't do what it said in these places. F1, F2, F3 and F5 weakened consent, and F4 let an agent hide an app you approved. **Those five were fixed on 2026-12-26.** F6 is open. Each was reproduced before and tried again after. The tests are in [consent.test.ts](../apps/daemon/test/gate/consent.test.ts), and for F5 in [sessions.test.ts](../apps/daemon/test/apps/sessions.test.ts) and [slots.test.ts](../apps/daemon/test/apps/slots.test.ts). The smaller ones are still open.
 
 ### F1. An app could loosen the input limits you set (fixed)
 
 If `wyco.yaml` and the manifest both limited a capability's input, the two were merged and only the merged version was checked. For `pattern`, `enum` and `const` the app's value replaced yours, and limits the merge didn't know, such as `maxItems`, were dropped. With `pattern: ^/media/` in `wyco.yaml`, an app that asked for `pattern: .*` got `/etc/passwd` through to the source.
 
-**Now** the input is checked against each set of limits by itself ([gate.ts:1378](../apps/daemon/src/gate/gate.ts#L1378)). The merged one is only for the types agents see. The approval screen still says only "Its input is limited" ([Disclosure.tsx:83](../apps/web-ui/src/components/Disclosure.tsx#L83)).
+**Now** the input is checked against each set of limits by itself ([gate.ts:1378](../apps/daemon/src/gate/gate.ts#L1378)). The merged one is only for the types agents see. The approval screen still says only "Its input is limited" ([Disclosure.tsx:84](../apps/web-ui/src/components/Disclosure.tsx#L84)).
 
 ### F2. Labels you set for a whole source were ignored (fixed)
 
@@ -236,6 +236,14 @@ Characters that don't suit a file name become `_`, so `home/nas` and `home_nas` 
 You are asked before an app that reads private data sends anything out. An update that drops the private data goes live unasked, and the asking stops with it. A view that was open at the time went on, although the program may already have passed it private values. It could then send them out unasked. A new view could do the same if the program had been stopped before the update, because its last values were still handed to every view that opened.
 
 **Now** what you are asked before a component's calls is part of its key ([slots.ts:165](../apps/daemon/src/apps/slots.ts#L165)). When an update changes that, the open view stops working and is loaded again. What the old program sent is dropped at the same moment, running or not ([programs.ts:52](../apps/daemon/src/apps/programs.ts#L52)).
+
+### F6. A view can catch what you type into another one (open)
+
+**Tried** on 2026-12-28. Once you have clicked into a view, its code can take the keyboard back at any time. A test app did so several times a second. After one click into it, a text typed into another app's field arrived in the test app. It could also catch what you type into wyco's own fields. An app with a connection to the outside could then send it on.
+
+The panel for reviews doesn't stop it. The browser blocks clicks on what is behind the panel, but a view there can still take the keyboard. If you used the test app just before you opened the panel, it caught what you typed after that, and Escape didn't close the panel.
+
+By default, Chrome lets a view take the focus for about 5 seconds after you clicked or typed in it, and each key it catches starts that time again. A trial that waits longer before it types finds nothing. The shell has to end that time when you go elsewhere, and give the focus back if a view takes it without a click or the Tab key.
 
 ### Smaller ones
 
@@ -348,7 +356,7 @@ Nothing leaks: the value is what counts, and it never holds more than the tier. 
 
 The shell retypes about ten of the daemon's answers by hand ([api.ts:41](../apps/web-ui/src/api.ts#L41)). The largest, the list of apps, has no type in the daemon either ([http/app-routes.ts:84](../apps/daemon/src/http/app-routes.ts#L84)). A renamed field would compile and fail in the browser.
 
-One link is hidden: the daemon writes the reasons for asking as English sentences ([escalation.ts:97](../apps/daemon/src/gate/escalation.ts#L97)), and the shell filters them by their wording ([Questions.tsx:151](../apps/web-ui/src/components/Questions.tsx#L151)).
+One link is hidden: the daemon writes the reasons for asking as English sentences ([escalation.ts:97](../apps/daemon/src/gate/escalation.ts#L97)), and the shell filters them by their wording ([ReviewPanel.tsx:39](../apps/web-ui/src/components/ReviewPanel.tsx#L39)).
 
 **I would** make reasons into data, such as `{ kind: "wider_tier", capability, from, to }`, and let the shell word them. Then move the answer types to a place both can import.
 

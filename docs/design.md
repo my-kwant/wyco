@@ -452,6 +452,12 @@ M1 and M2 record what was built, including the agent-session exposure model that
 
 * **Workspace.** Open views are tiles the user can reorder, resize or maximize. A view reports its content height, which the shell treats as untrusted and clamps. Layout is kept in the browser. The sizes of tiles are in `packages/core/src/shell.ts`, which the shell, the render check and the guide for agents share. Views share base styles for plain HTML elements in light and dark, so generated views look consistent.
 * **wyco asks, programs tell.** One colour is reserved for wyco's own questions and appears outside view frames, where a view cannot draw. A question raised by a view appears attached to that view; every other question appears in the inbox. Notifications are plain text under the program's name, grouped per program, and never styled as a question. Desktop notifications name the sender and omit the content.
+* **The panel (2026-12-28).** Reviews open in one panel over the whole shell, the app list included, where no view can draw. It is the place for any later question that needs room, such as the preview in M10. The daemon sends facts, and the shell words and lays out each kind of question itself. There is no way to show arbitrary content in it, because an agent's or a source's words would then appear in wyco's name. Its rules:
+    * Only a click of the user opens it. Agents and applications can add a row to the inbox, and nothing more.
+    * There is one at a time. Closing it, with Escape too, answers nothing.
+    * If the request changes while it is open, the old version stays in view and can't be allowed. The user asks for the new one. The second half of a double click is ignored, since the button to allow may appear under the pointer.
+    * What an agent or a source wrote stands in quotation marks, and can't close them.
+    * A question about something the user just did in an application stays in its tile.
 * **Disclosure.** Approval lists each grant in plain language by its most consequential effect, with the fields its tier withholds blacked out. An update shows changed access first. Previews render every field, reveal invisible characters, and offer the exact JSON.
 * **Sources.** Every source is an MCP server listed in `wyco.yaml`, with its own process. There is no second authoring format. A narrower view that a FieldMask cannot express, such as an unread count, is registered as its own capability with its own labels. A source that fails to start is reported in the shell and does not stop the daemon.
 * **Keys.** `wyco.yaml` lists the names of the keys a source needs under `secrets`, never their values. Values are kept in `<stateDir>/secrets.json`, readable only by the OS user and not encrypted, or taken from the daemon's environment. A source receives only the keys it lists and a short list of basic variables. The daemon replaces key values in source errors and logs. No route returns key values. Invariant 1 still applies: a process running as the same OS user can read the file.
@@ -608,6 +614,7 @@ servers:
 
 * [ ] The two smaller faults left in M7.5, step 1.
 * [ ] The render check does not blame a view for a busy computer. Under heavy load it called two working test views stuck, and wyco refuses updates whose view it finds broken.
+* [ ] A view cannot take the keyboard from another one. Today it can, once the user has clicked into it, and also while the panel is open (found 2026-12-28). Before M8, since people will then type private things into views.
 * [ ] A view can tell that it is waiting for the user (status frames).
 * [ ] The README matches the code. It says that the render check never blocks a view.
 
