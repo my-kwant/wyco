@@ -33,9 +33,9 @@ Two things follow from this picture:
 | Part | Lines | Job |
 | --- | --- | --- |
 | `apps/daemon` | 8,851 | Rules, storage, building and checking views, running programs, HTTP |
-| `apps/web-ui` | 4,030 | The shell: approvals, questions, tiles, history |
+| `apps/web-ui` | 4,234 | The shell: approvals, questions, tiles, history |
 | `apps/mcp-server` | 543 | Turns agents' MCP calls into HTTP calls, and starts the daemon if needed |
-| `packages/core` | 651 | Shared types, wire frames, the sandbox document, the guide for writing views |
+| `packages/core` | 759 | Shared types, wire frames, the sandbox document, the guide for writing views |
 | `packages/sdk` | 685 | For writing sources: `request`, `stream`, `fire` |
 | `packages/evals` | 2,000 | Measures how well models write apps |
 
@@ -203,7 +203,7 @@ Sorted into folders on 2026-12-26. No file imports another in a circle. The test
 
 ## 8. Faults
 
-wyco didn't do what it said in these places. F1, F2, F3 and F5 weakened consent, and F4 let an agent hide an app you approved. **Those five were fixed on 2026-12-26.** F6 is open. Each was reproduced before and tried again after. The tests are in [consent.test.ts](../apps/daemon/test/gate/consent.test.ts), and for F5 in [sessions.test.ts](../apps/daemon/test/apps/sessions.test.ts) and [slots.test.ts](../apps/daemon/test/apps/slots.test.ts). The smaller ones are still open.
+wyco didn't do what it said in these places. F1, F2, F3 and F5 weakened consent, and F4 let an agent hide an app you approved. **Those five were fixed on 2026-12-26.** F6 let an app catch what you type elsewhere, and was found and fixed on 2026-12-28. Each was reproduced before and tried again after. The tests are in [consent.test.ts](../apps/daemon/test/gate/consent.test.ts), and for F5 in [sessions.test.ts](../apps/daemon/test/apps/sessions.test.ts) and [slots.test.ts](../apps/daemon/test/apps/slots.test.ts). The smaller ones are still open.
 
 ### F1. An app could loosen the input limits you set (fixed)
 
@@ -237,19 +237,34 @@ You are asked before an app that reads private data sends anything out. An updat
 
 **Now** what you are asked before a component's calls is part of its key ([slots.ts:165](../apps/daemon/src/apps/slots.ts#L165)). When an update changes that, the open view stops working and is loaded again. What the old program sent is dropped at the same moment, running or not ([programs.ts:52](../apps/daemon/src/apps/programs.ts#L52)).
 
-### F6. A view can catch what you type into another one (open)
+### F6. A view could catch what you type elsewhere (fixed)
 
-**Tried** on 2026-12-28. Once you have clicked into a view, its code can take the keyboard back at any time. A test app did so several times a second. After one click into it, a text typed into another app's field arrived in the test app. It could also catch what you type into wyco's own fields. An app with a connection to the outside could then send it on.
+A view's code can ask the browser for the keyboard at any time. In Chrome that works for 5 seconds after you last clicked or typed in the view, and each key it catches renews them. In Firefox it works always, even if you never clicked into it. A test app that asked several times a second got everything typed into another app's field, and into the field where you type a name to allow a dangerous action. An app with a connection to the outside could have sent it on.
 
-The panel for reviews doesn't stop it. The browser blocks clicks on what is behind the panel, but a view there can still take the keyboard. If you used the test app just before you opened the panel, it caught what you typed after that, and Escape didn't close the panel.
+A modal dialog was no protection. The browser blocks the page behind it, but a view there still got every key typed into a field in the dialog. The panel for reviews had the same fault, and Escape didn't close it. Hiding a view or marking it `inert` didn't help either.
 
-By default, Chrome lets a view take the focus for about 5 seconds after you clicked or typed in it, and each key it catches starts that time again. A trial that waits longer before it types finds nothing. The shell has to end that time when you go elsewhere, and give the focus back if a view takes it without a click or the Tab key.
+**Now** only a press or the Tab key moves the keyboard into a view ([viewFocus.ts](../apps/web-ui/src/viewFocus.ts)). It works in two ways:
+
+* **Chrome:** when you leave a view, the shell ends what is left of the 5 seconds. After that it can't take the keyboard at all, not even for a moment.
+* **All browsers:** if a view gets the keyboard and you didn't go there, the shell gives it back to where it was, down to the field.
+
+The shell can't see clicks inside a view. The view's page reports them, on a line of its own that is set up before the app's code runs ([view.ts](../packages/core/src/view.ts)). The app can't use that line or fake a click.
+
+Blocking keys inside each view instead would not be enough. An app that opens a page inside its view, or replaces its own page, gets rid of wyco's script there and still catches everything. The shell sees which view has the keyboard, whatever runs in it. Clicks in such a page are not reported, so the app can't keep the keyboard at all.
+
+**Tried** in Chrome 159 and Firefox 154, with the test app, with one that asked every millisecond, and in Chrome with one that froze just when it was clicked. In Chrome none of them caught anything typed elsewhere. Apps that used those two tricks caught nothing either. The rules have tests in [viewFocus.test.ts](../apps/web-ui/test/viewFocus.test.ts), but no test starts a browser.
+
+**What remains:**
+
+* **Firefox, from one view to another.** A view that keeps trying still catches a key now and then. The app that asked several times a second caught 1 of 480 characters, and the one that asked every millisecond up to 5 of 48. With that one, 3 to 10 of 48 were missing from the field you typed in, so some reached neither view. The shell's own fields lost none. To end this, wyco would have to close a view that keeps trying.
+* **Chrome, during the click itself.** Between pressing and letting go in another view, the old one can still take the keyboard for a moment, and lose it again.
+* **Other browsers, older versions and screen readers** were not tried. A screen reader that moves the keyboard into a view without a click or the Tab key would be sent back.
 
 ### Smaller ones
 
 * ~~**Lost capability.** Submitting source for a plan whose capability is no longer connected gives "Internal error" instead of the reason.~~ Fixed on 2026-12-28.
 * **Last value lost.** A program that finishes right after sending a value can lose it ([compiler.ts:425](../apps/daemon/src/build/compiler.ts#L425)). Seen in 6 of 30 runs under load.
-* **Wrong reason.** If the daemon can't be reached, a view is told "This app was updated" ([SandboxedViewHost.tsx:242](../apps/web-ui/src/components/SandboxedViewHost.tsx#L242)).
+* **Wrong reason.** If the daemon can't be reached, a view is told "This app was updated" ([SandboxedViewHost.tsx:247](../apps/web-ui/src/components/SandboxedViewHost.tsx#L247)).
 
 ## 9. Tensions
 

@@ -304,6 +304,7 @@ Release is final. Once an agent has a payload, wyco cannot recall it or govern w
 * **Props Updates:** An agent may freely update `props` on a view whose app holds no privileged capability. Updating `props` on an app that holds a `sensitive`, `external`, `mutating` or `destructive` capability always requires `per_invocation` approval showing the new values, so an injected agent cannot silently steer privileged inputs.
 * **Purpose:** A human-readable reason shown at approval and recorded in the audit log. It is the agent's claim, not a security boundary.
 * **Iframe Isolation:** `sandbox="allow-scripts"` (no `allow-same-origin`, `allow-popups`, `allow-top-navigation`) + CSP `default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline'; img-src data: blob:; form-action 'none';` + dedicated `MessageChannel`.
+* **Keyboard:** Only a press or the Tab key moves the focus into a view. The sandbox does not ensure this, and neither does a modal dialog, so the shell does (F6 in [current-state.md](current-state.md)).
 * **Deno Containment:** `--deny-all` with `stdin`/`stdout` NDJSON IPC and locally pre-bundled `esbuild` output (zero filesystem, env, or network permissions).
 
 ---
@@ -614,7 +615,7 @@ servers:
 
 * [ ] The two smaller faults left in M7.5, step 1.
 * [ ] The render check does not blame a view for a busy computer. Under heavy load it called two working test views stuck, and wyco refuses updates whose view it finds broken.
-* [ ] A view cannot take the keyboard from another one. Today it can, once the user has clicked into it, and also while the panel is open (found 2026-12-28). Before M8, since people will then type private things into views.
+* [x] A view cannot take the keyboard from another one, or from the shell (F6, found and fixed 2026-12-28). Needed before M8, since people will then type private things into views. In Firefox, a view that keeps trying can still catch a key now and then that was meant for another view.
 * [ ] A view can tell that it is waiting for the user (status frames).
 * [ ] The README matches the code. It says that the render check never blocks a view.
 

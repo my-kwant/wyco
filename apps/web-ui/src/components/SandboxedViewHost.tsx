@@ -13,8 +13,11 @@ import {
     SESSION_ENDED,
     streamUrl,
 } from "../api.js";
+import { ViewFocus } from "../viewFocus.js";
 import { ViewSession } from "../viewSession.js";
 import { VIEW_SRCDOC } from "@wyco/core/view";
+
+const viewFocus = new ViewFocus(window);
 
 export interface SandboxedViewHostProps {
     appId: string;
@@ -73,6 +76,8 @@ export function SandboxedViewHost({
 
         const channel = new MessageChannel();
         const port = channel.port1;
+        const focusChannel = new MessageChannel();
+        viewFocus.watch(iframe, focusChannel.port1);
         const activeAborts = new Map<string, AbortController>();
         const activeEventSources = new Map<string, EventSource>();
         const session = new ViewSession(appId, bundleKey, {
@@ -307,7 +312,7 @@ export function SandboxedViewHost({
             iframe.contentWindow?.postMessage(
                 { type: "wyco:init", bundle: bundleCode, props: viewPropsRef.current ?? {} },
                 "*",
-                [channel.port2],
+                [channel.port2, focusChannel.port2],
             );
         };
 
@@ -325,6 +330,7 @@ export function SandboxedViewHost({
             isClosed = true;
             session.close();
             port.close();
+            focusChannel.port1.close();
         };
     }, [appId, bundleCode, bundleKey]);
 
@@ -341,6 +347,7 @@ export function SandboxedViewHost({
             ref={iframeRef}
             title={title}
             sandbox="allow-scripts"
+            allow="focus-without-user-activation 'none'"
             className="view-frame"
         />
     );

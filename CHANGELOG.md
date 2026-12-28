@@ -21,6 +21,16 @@ M8 was added to 1.0 on 2026-12-27, after using the first apps that agents built 
 
 M7 comes first because the rest depend on it. An application can only be trusted with private data (M8) if an agent cannot quietly replace the code that reads it, and a template can only be reused (M9) if there is one known version to share.
 
+## Apps can't take the keyboard (2026-12-28)
+
+An app could take over the keyboard and catch what you typed into another app, or into wyco itself. M8 will let apps store what you type, so this had to come first.
+
+- **The keyboard stays where you put it.** Only a click or the Tab key moves it into an app. If an app takes it anyway, wyco gives it back to the field you were in.
+- **This covers wyco's own fields and dialogs,** such as the one where you type a name to allow a dangerous action. It also covers the panel for reviews, which did not stop such an app by itself.
+- **An app can't put the cursor in its own field while you are elsewhere,** for example when it opens. Click into it first.
+
+**Still open:** in Firefox, an app that keeps trying can still catch a key now and then that you type into another app. In Chrome none got through. Details are in [F6](docs/current-state.md#f6-a-view-could-catch-what-you-type-elsewhere-fixed).
+
 ## Reviews open in a panel (2026-12-28)
 
 A review used to push your apps down to make room. It now opens over the whole shell, and your tiles stay where they are.
@@ -30,8 +40,6 @@ A review used to push your apps down to make room. It now opens over the whole s
 - **You allow what you read.** If the agent sends another version while you read, you can no longer allow the old one, and the new one appears when you ask for it. A double click can't allow anything by accident.
 - **Words that aren't wyco's are in quotation marks:** the app's name and purpose, and how a source describes its tools. Before, they looked as if wyco had written them.
 - **"Review" in the app list is a button of its own.** A click on the name opens the app, also while an update waits.
-
-**Known fault, older than this:** once you have clicked into an app, it can take over the keyboard and catch what you type into another one. That also works while the panel is open, and Escape then doesn't close it.
 
 ## M7.5, ninth part: an app pauses when a source changes (2026-12-28)
 

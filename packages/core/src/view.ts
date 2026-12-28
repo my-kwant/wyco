@@ -118,11 +118,35 @@ export const VIEW_SRCDOC = `<!doctype html>
 <body>
   <div id="root"></div>
   <script>
+    // Tells the shell whether the user went here, so that no view can take the keyboard. Runs before
+    // the app's code, which can't reach this port or make an event that is trusted.
+    function reportFocus(port) {
+      const report = port.postMessage.bind(port);
+      const now = performance.now.bind(performance);
+      const { apply } = Reflect;
+      const time = Object.getOwnPropertyDescriptor(Event.prototype, "timeStamp").get;
+      for (const type of ["pointerdown", "pointerup", "focus", "blur"]) {
+        window.addEventListener(type, (event) => {
+          if (event.isTrusted) report({ type, late: now() - apply(time, event, []) });
+        }, true);
+      }
+      // The shell gave the focus back to this view, but not to the field that had it
+      let field = null;
+      const refocus = () => field?.focus();
+      window.addEventListener("pointerdown", () => { field = null; }, true);
+      window.addEventListener("focusin", (event) => { field = event.target; }, true);
+      port.onmessage = () => {
+        if (document.hasFocus()) refocus();
+        // The message can be faster than the focus
+        window.addEventListener("focus", () => setTimeout(refocus), { once: true });
+      };
+    }
     window.addEventListener("message", function init(ev) {
       if (ev.data && ev.data.type === "wyco:init" && ev.ports && ev.ports[0]) {
         window.removeEventListener("message", init);
         const port = globalThis.__wycoPort = ev.ports[0];
         globalThis.__wycoProps = ev.data.props ?? {};
+        if (ev.ports[1]) reportFocus(ev.ports[1]);
         const root = document.getElementById("root");
         new ResizeObserver(() =>
           port.postMessage({ type: "wyco:size", height: Math.ceil(root.getBoundingClientRect().height) })
