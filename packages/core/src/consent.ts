@@ -59,7 +59,21 @@ export const ApprovalRequestSchema = z
     .strict();
 export type ApprovalRequest = z.infer<typeof ApprovalRequestSchema>;
 
-export const DecisionActorSchema = z.enum(["agent", "app"]);
+/** Who asked for something. `user` is the person using the Trusted Shell. */
+export const RequesterSchema = z
+    .object({
+        actor: z.enum(["agent", "app", "user"]),
+        /** An agent chooses its own name, so this proves nothing. */
+        actor_id: z.string().min(1),
+    })
+    .strict();
+export type Requester = z.infer<typeof RequesterSchema>;
+
+/**
+ * Who a record is about: the agent or app that made a call, or whoever decided on a request.
+ * `policy` is wyco following its own rules, without asking the user.
+ */
+export const DecisionActorSchema = z.enum(["agent", "app", "user", "policy"]);
 export type DecisionActor = z.infer<typeof DecisionActorSchema>;
 
 export const DecisionOutcomeSchema = z.enum(["granted", "denied"]);
@@ -93,6 +107,8 @@ export const DecisionRecordSchema = z
         purpose: z.string(),
         action: z.string().min(1),
         outcome: DecisionOutcomeSchema,
+        /** Who had asked, where somebody else decided. Not known for every older update. */
+        requested_by: RequesterSchema.optional(),
         /** Missing on agents' own calls, and on records from before revisions existed. */
         trace: RevisionTraceSchema.optional(),
         details: z.record(z.unknown()).optional(),

@@ -100,7 +100,10 @@ export class WorkerSupervisor {
         );
     }
 
-    /** Drops what an older version of a program sent, which a newer view may not understand. */
+    /**
+     * Drops what an older version of a program sent. A newer view may not understand it, or may be
+     * allowed to send it on without asking.
+     */
     forgetEmissions(appId: string): void {
         this.recentEmissions.delete(`${appId}:watcher`);
     }

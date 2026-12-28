@@ -72,6 +72,12 @@ if (restored.length > 0) {
     console.log(`wyco daemon restored ${restored.length} persisted app(s) from ${stateDir}`);
 }
 
+for (const { app_id, capability_id, changed } of gate.changedAccess()) {
+    console.log(
+        `wyco daemon found that "${capability_id}" is no longer as "${app_id}" was approved for: ${changed.join(", ")}`,
+    );
+}
+
 const auth = new DaemonAuth({ stateDir });
 const devOrigins = process.env.WYCO_DEV_ORIGIN ? [process.env.WYCO_DEV_ORIGIN] : [];
 const app = createDaemonApp(gate, supervisor, {

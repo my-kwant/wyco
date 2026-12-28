@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, it, type TestContext } from "node:test";
-import type { ApplicationManifest, CapabilityDescriptor } from "@wyco/core";
+import { COMPONENT_NAMES, type ApplicationManifest, type CapabilityDescriptor } from "@wyco/core";
 import { lastValueFrom, Observable, tap, toArray } from "rxjs";
 import {
     createDaemonApp,
@@ -21,6 +21,7 @@ interface Version {
     view?: string;
     watcher?: string;
     viewUses?: string[];
+    programUses?: string[];
     /** False if the view may not follow the program. */
     follows?: boolean;
 }
@@ -42,24 +43,30 @@ function capability(id: string, over: Partial<CapabilityDescriptor>): Capability
     };
 }
 
-function manifestOf({ viewUses = ["t.read"], follows = true }: Version): ApplicationManifest {
+function manifestOf({
+    viewUses = ["t.read"],
+    programUses = [],
+    follows = true,
+}: Version): ApplicationManifest {
     return {
         id: APP_ID,
         name: "Session",
         version: "1.0.0",
         purpose: "Test sessions",
-        capabilities: viewUses.map((id) => ({ id, tier: "full" })),
+        capabilities: [...new Set([...viewUses, ...programUses])].map((id) => ({
+            id,
+            tier: "full",
+            used_by: COMPONENT_NAMES.filter((name) => (name === "view" ? viewUses : programUses).includes(id)),
+        })),
         components: {
             view: {
                 entry: "view.tsx",
                 runtime: "browser_iframe",
-                allowed_capabilities: viewUses,
                 ...(follows ? { allowed_streams: ["watcher"] } : {}),
             },
             watcher: {
                 entry: "watcher.ts",
                 runtime: "deno_worker",
-                allowed_capabilities: [],
                 output_schema: { type: "object", properties: {}, additionalProperties: false },
             },
         },
@@ -84,6 +91,16 @@ function setup(t: TestContext) {
             return "done";
         },
     );
+    gate.registry.register(capability("t.send", { labels: ["external"] }), async () => {
+        calls.push("send");
+        return "sent";
+    });
+    gate.registry.register(capability("t.change", { effect: "mutating" }), async () => {
+        calls.push("change");
+        return "changed";
+    });
+    gate.registry.register(capability("t.private", { labels: ["sensitive"] }), async () => "private");
+    gate.registry.register(capability("t.web", { labels: ["untrusted"] }), async () => "page");
     // Never ends by itself
     const watch$ = new Observable((subscriber) => {
         subscriber.next("first");
@@ -152,6 +169,53 @@ describe("Component sessions (M7)", () => {
         assert.equal(watcher.ended.aborted, true);
         assert.equal((await read(view.id)).status, "ok");
         assert.equal(gate.callerOf(view.id)?.revisionId, slot.active!.id);
+    });
+
+    it("ends a view whose calls would now ask less often, since it may hold what they asked about", async (t) => {
+        const { gate, install, calls } = setup(t);
+        const send = (sessionId: string) =>
+            gate.invokeAsApp({ sessionId, capabilityId: "t.send", input: {} });
+        const version = { viewUses: ["t.send"], programUses: ["t.private", "t.web"] };
+        const slot = install(version);
+        const first = gate.openSession(APP_ID, "view");
+        const firstKey = slot.component("view")!.key;
+        assert.equal((await send(first.id)).required_confirmation, "typed_confirm");
+
+        // Still asks, but the user no longer has to type anything
+        install({ ...version, programUses: ["t.private"] });
+        assert.equal(first.ended.aborted, true);
+        const second = gate.openSession(APP_ID, "view").id;
+        assert.equal((await send(second)).required_confirmation, "per_invocation");
+
+        install({ ...version, programUses: [] });
+        assert.equal((await send(second)).code, "SESSION_ENDED");
+        assert.throws(() => gate.openSession(APP_ID, "view", firstKey), isError("OUTDATED"));
+        assert.deepEqual(calls, []);
+        assert.equal((await send(gate.openSession(APP_ID, "view").id)).status, "ok");
+    });
+
+    it("ends a view that may hold what others wrote, once its changes would no longer ask", async (t) => {
+        const { gate, install, calls } = setup(t);
+        const change = (sessionId: string) =>
+            gate.invokeAsApp({ sessionId, capabilityId: "t.change", input: {} });
+        const version = { viewUses: ["t.change"], programUses: ["t.web"] };
+        install(version);
+        const old = gate.openSession(APP_ID, "view").id;
+        assert.equal((await change(old)).status, "awaiting_approval");
+
+        install({ ...version, programUses: [] });
+        assert.equal((await change(old)).code, "SESSION_ENDED");
+        assert.deepEqual(calls, []);
+        assert.equal((await change(gate.openSession(APP_ID, "view").id)).status, "ok");
+    });
+
+    it("keeps a view when the program changes what it reads, if the view's calls ask as before", (t) => {
+        const { gate, install } = setup(t);
+        const version = { viewUses: ["t.send"], programUses: ["t.read", "t.web"] };
+        install(version);
+        const view = gate.openSession(APP_ID, "view").id;
+        install({ ...version, programUses: ["t.read"] });
+        assert.ok(gate.callerOf(view));
     });
 
     it("does not bring a session back when the app returns to an earlier version", async (t) => {

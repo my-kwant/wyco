@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { ApplicationManifest, CapabilityDescriptor } from "@wyco/core";
+import type { ApplicationManifest, CapabilityDescriptor, ConfirmationMode, DecisionRecord } from "@wyco/core";
 import type { RevisionSummary } from "../src/api.ts";
 import {
     accessOrigin,
@@ -12,7 +12,7 @@ import {
     reachOf,
     reveal,
     revisionOutcome,
-    traceLine,
+    whoDecided,
 } from "../src/describe.ts";
 
 const cap = (over: Partial<CapabilityDescriptor> = {}): CapabilityDescriptor => ({
@@ -100,6 +100,28 @@ describe("disclosure descriptions", () => {
         assert.ok(diffGrants(null, after).grants.every((g) => g.change === "same"));
     });
 
+    it("marks access whose questions change because of something else in the app", () => {
+        const fan = { id: "nas.fan", tier: "full", used_by: ["view" as const] };
+        const chat = { id: "chat.read", tier: "full", used_by: ["view" as const] };
+        const [before, after] = [manifest([fan]), manifest([fan, chat])];
+        const asks = (fanAsks: ConfirmationMode) => ({ "nas.fan": fanAsks, "chat.read": "none" as const });
+        const changes = (was: ConfirmationMode, is: ConfirmationMode) =>
+            diffGrants(before, after, { before: asks(was), after: asks(is) }).grants.map((g) => [
+                g.grant.id,
+                g.change,
+                g.previousAsks,
+            ]);
+
+        assert.deepEqual(changes("none", "per_invocation"), [
+            ["nas.fan", "changed", "none"],
+            ["chat.read", "new", undefined],
+        ]);
+        assert.deepEqual(changes("none", "none")[0], ["nas.fan", "same", undefined]);
+
+        // On a first install there is nothing to compare with
+        assert.ok(diffGrants(null, after, { before: null, after: asks("none") }).grants.every((g) => g.change === "same"));
+    });
+
     it("makes hidden and reordering characters visible, and leaves ordinary text alone", () => {
         assert.equal(reveal("a\u202eb\u200bc"), "a⟨U+202E⟩b⟨U+200B⟩c");
         assert.equal(reveal("x\u{E0041}"), "x⟨U+E0041⟩");
@@ -163,17 +185,57 @@ describe("Saying which update granted access (M7)", () => {
         assert.match(say({ ...update, origin: "imported" })!, /before wyco kept a list/);
         assert.equal(say(null), null);
     });
+});
+
+describe("Saying who decided (M7)", () => {
+    const say = (over: Partial<DecisionRecord>, from?: number) =>
+        whoDecided(
+            {
+                id: "dec_1",
+                at: 1,
+                actor: "app",
+                actor_id: "app",
+                purpose: "",
+                action: "invoke:mail.inbox",
+                outcome: "granted",
+                trace: {
+                    app_id: "app",
+                    installation_id: "inst_1",
+                    revision_id: "rev_3",
+                    revision_number: 3,
+                    ...(from ? { access_from: { revision_id: `rev_${from}`, revision_number: from } } : {}),
+                },
+                ...over,
+            },
+            (appId) => `name of ${appId}`,
+        );
+    const agent = { actor: "agent" as const, actor_id: "claude" };
+
+    it("names whoever decided, who had asked, and the app it is about", () => {
+        const user = { actor: "user" as const, actor_id: "user" };
+        assert.deepEqual(say({ ...user, requested_by: agent }), {
+            who: "You",
+            lines: ["Requested by Agent (claude)", "name of app: Update 3"],
+        });
+
+        const policy = { actor: "policy" as const, actor_id: "policy" };
+        assert.deepEqual(say({ ...policy, requested_by: agent }), {
+            who: "wyco",
+            lines: ["You weren't asked", "Requested by Agent (claude)", "name of app: Update 3"],
+        });
+        const refused = say({ ...policy, outcome: "denied", requested_by: agent });
+        assert.ok(!refused.lines.includes("You weren't asked"));
+        assert.deepEqual(say({ ...agent, trace: undefined }), { who: "Agent (claude)", lines: [] });
+    });
+
+    it("names an app once", () => {
+        assert.deepEqual(say({}), { who: "name of app", lines: ["Update 3"] });
+        const asked = say({ actor: "user", actor_id: "user", requested_by: { actor: "app", actor_id: "app" } });
+        assert.deepEqual(asked.lines, ["Requested by name of app", "Update 3"]);
+    });
 
     it("mentions the granting update only when it is another one", () => {
-        const trace = (from?: number) => ({
-            app_id: "app",
-            installation_id: "inst_1",
-            revision_id: "rev_3",
-            revision_number: 3,
-            ...(from ? { access_from: { revision_id: `rev_${from}`, revision_number: from } } : {}),
-        });
-        assert.equal(traceLine(trace(2)), "Update 3, access from update 2");
-        assert.equal(traceLine(trace(3)), "Update 3");
-        assert.equal(traceLine(trace()), "Update 3");
+        assert.deepEqual(say({}, 2).lines, ["Update 3, access from update 2"]);
+        assert.deepEqual(say({}, 3).lines, ["Update 3"]);
     });
 });

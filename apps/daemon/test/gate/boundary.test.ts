@@ -98,10 +98,8 @@ const manifest = (caps: string[]) => ({
     name: "App",
     version: "1",
     purpose: "test",
-    capabilities: caps.map((id) => ({ id })),
-    components: {
-        view: { entry: "view.tsx", runtime: "browser_iframe", allowed_capabilities: caps },
-    },
+    capabilities: caps.map((id) => ({ id, used_by: ["view"] })),
+    components: { view: {} },
 });
 
 describe("M6.5 forged approval", () => {
@@ -440,15 +438,8 @@ describe("app listing", () => {
             name: "Reader",
             version: "1.0.0",
             purpose: "Read",
-            capabilities: [{ id: "t.read", tier: "full" }],
-            components: {
-                view: {
-                    entry: "view.tsx",
-                    runtime: "browser_iframe",
-                    allowed_capabilities: ["t.read"],
-                    props_schema: { type: "object" },
-                },
-            },
+            capabilities: [{ id: "t.read", tier: "full", used_by: ["view"] }],
+            components: { view: { props_schema: { type: "object" } } },
         });
         submitStub(gate, "a1");
         const expected = {

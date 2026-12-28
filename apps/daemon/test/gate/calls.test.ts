@@ -41,10 +41,8 @@ function setup(kind: Kind, invoker: CapabilityInvoker) {
         name: "Calls",
         version: "1.0.0",
         purpose: "Test calls",
-        capabilities: [{ id: "t.call", tier: "full" }],
-        components: {
-            view: { entry: "view.tsx", runtime: "browser_iframe", allowed_capabilities: ["t.call"] },
-        },
+        capabilities: [{ id: "t.call", tier: "full", used_by: ["view"] }],
+        components: { view: {} },
     });
     submitStub(gate, "app_calls");
     gate.approveApp("app_calls");
@@ -122,6 +120,34 @@ describe("calls of every shape", () => {
         assert.equal(signatureOf(WATCH), "Observable<string>");
         assert.equal(signatureOf(ACT), "Promise<string>");
         assert.equal(signatureOf(FIRE), "Promise<void>");
+    });
+
+    it("checks input by the JSON Schema version that its source uses", async () => {
+        const check = async (version: string | undefined, schema: object, input: object) => {
+            const { gate, params } = setup(READ, async () => "a");
+            const { descriptor } = gate.registry.get("t.call")!;
+            const input_schema = { ...(version ? { $schema: version } : {}), type: "object", ...schema };
+            gate.registry.register({ ...descriptor, input_schema }, async () => "a");
+            const { status, code } = await gate.invokeAsApp({ ...params, input });
+            return code ?? status;
+        };
+
+        const text = { properties: { q: { type: "string" } } };
+        const versions = [
+            undefined,
+            "http://json-schema.org/draft-07/schema#",
+            "https://json-schema.org/draft/2019-09/schema",
+            "https://json-schema.org/draft/2020-12/schema",
+            "https://json-schema.org/draft/2020-12/schema#",
+        ];
+        for (const version of versions) {
+            assert.equal(await check(version, text, { q: "a" }), "ok", version);
+            assert.equal(await check(version, text, { q: 1 }), "INVALID_INPUT", version);
+        }
+
+        // Only this version knows the word
+        const pair = { properties: { pair: { type: "array", prefixItems: [{ type: "string" }] } } };
+        assert.equal(await check(versions[3], pair, { pair: [1] }), "INVALID_INPUT");
     });
 
     it("tells a source which call was cancelled", { timeout: 10_000 }, async () => {

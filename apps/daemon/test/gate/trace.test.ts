@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, it, type TestContext } from "node:test";
-import type { ApplicationManifest, DecisionRecord } from "@wyco/core";
+import { COMPONENT_NAMES, type ApplicationManifest, type DecisionRecord } from "@wyco/core";
 import {
     AuditLog,
     DiskAppStore,
@@ -27,25 +27,24 @@ interface Version {
 
 function manifestOf({ view, watcher, sends, limit }: Version): ApplicationManifest {
     const tier = view ?? watcher;
+    const readers = COMPONENT_NAMES.filter((name) => (name === "view" ? view : watcher) !== undefined);
     return {
         id: APP_ID,
         name: "Trace",
         version: "1.0.0",
         purpose: "Trace access",
         capabilities: [
-            ...(tier ? [{ id: "mail.read", tier, ...(limit ? { max_calls_per_minute: limit } : {}) }] : []),
-            ...(sends ? [{ id: "mail.send", tier: "full" }] : []),
+            ...(tier ? [{ id: "mail.read", tier, used_by: readers, ...(limit ? { max_calls_per_minute: limit } : {}) }] : []),
+            ...(sends ? [{ id: "mail.send", tier: "full", used_by: ["view" as const] }] : []),
         ],
         components: {
             view: {
                 entry: "view.tsx",
                 runtime: "browser_iframe",
-                allowed_capabilities: [...(view ? ["mail.read"] : []), ...(sends ? ["mail.send"] : [])],
             },
             watcher: {
                 entry: "watcher.ts",
                 runtime: "deno_worker",
-                allowed_capabilities: watcher ? ["mail.read"] : [],
                 output_schema: { type: "object", properties: {}, additionalProperties: false },
             },
         },
@@ -91,6 +90,18 @@ function open(stateDir: string) {
         async () => {
             throw new Error(SECRET);
         },
+    );
+    gate.registry.register(
+        {
+            ...mail,
+            id: "mail.private",
+            description: "Read private mail",
+            labels: ["sensitive"],
+            effect: "none",
+            tiers: { full: { reduce: "full" } },
+            tier_order: ["full"],
+        },
+        async () => [SECRET],
     );
     gate.registry.register(
         {
@@ -254,6 +265,33 @@ describe("Tracing records to a revision (M7)", () => {
         assert.equal(last().trace?.access_from?.revision_number, 1);
     });
 
+    it("names the user who answered a call, and who had asked to make it", async (t) => {
+        const { gate, install, call } = setup(t);
+        install({ view: "count", sends: true });
+        const answers = () =>
+            gate.audit
+                .list()
+                .filter(({ action }) => /^(confirm|release|invoke):/.test(action))
+                .map((r) => [r.action, r.actor, r.requested_by?.actor, r.requested_by?.actor_id]);
+
+        const { request_id: byApp } = await call("view", "mail.send", { to: SECRET });
+        await gate.decideRequest(byApp!, "confirmation", "decline");
+        assert.deepEqual(answers(), [["confirm:mail.send", "user", "app", APP_ID]]);
+
+        const { request_id: byAgent } = await gate.invokeAsAgent({
+            capabilityId: "mail.private",
+            channel: "agent",
+            input: {},
+            purpose: "Read it",
+            actorId: "claude",
+        });
+        await gate.decideRequest(byAgent!, "release", "approve");
+        assert.deepEqual(answers().slice(1), [
+            ["invoke:mail.private", "agent", undefined, undefined],
+            ["release:mail.private", "user", "agent", "claude"],
+        ]);
+    });
+
     it("records a call that fails, because it may still have had effects", async (t) => {
         const { stateDir, gate, install, last } = setup(t);
         install({ sends: true });
@@ -286,6 +324,7 @@ describe("Tracing records to a revision (M7)", () => {
         assert.equal(last().action, `activate_revision:${APP_ID}`);
         assert.equal(last().outcome, "denied");
         assert.equal(last().trace?.revision_id, revision.id);
+        assert.equal(last().actor, "policy", "wyco refused it, although the user had allowed it");
         assert.deepEqual(last().details, { by: "user", reason: "CORRUPT" });
         assert.equal(gate.getApp(APP_ID)!.active?.id, first.id);
     });

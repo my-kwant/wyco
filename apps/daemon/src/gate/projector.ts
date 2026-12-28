@@ -5,7 +5,7 @@ interface PathSegment {
     isArray: boolean;
 }
 
-function parseFieldPath(pathExpr: string): PathSegment[] {
+export function parseFieldPath(pathExpr: string): PathSegment[] {
     return pathExpr
         .split(".")
         .filter((s) => s.length > 0)

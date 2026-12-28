@@ -64,16 +64,14 @@ const ASKS: Record<ConfirmationMode, string> = {
 };
 
 function Grant({
-    diff: { grant, change, previousTier },
+    diff: { grant, change, previousTier, previousAsks },
     cap,
     asks,
-    inBackground,
     origin,
 }: {
     diff: GrantDiff;
     cap: CapabilityDescriptor | undefined;
     asks: ConfirmationMode | undefined;
-    inBackground: boolean;
     origin: AccessOrigin | undefined;
 }) {
     const allowedIn = origin && accessOrigin(origin);
@@ -81,7 +79,7 @@ function Grant({
         ...factsOf(cap),
         ...(grant.max_calls_per_minute ? [`At most ${grant.max_calls_per_minute} times a minute`] : []),
         ...(grant.input_constraints ? ["Its input is limited"] : []),
-        ...(inBackground && asks && asks !== "none"
+        ...(grant.used_by.includes("watcher") && asks && asks !== "none"
             ? ["Won't work in the background, because it has to ask"]
             : []),
     ];
@@ -98,12 +96,18 @@ function Grant({
                     Was “{previousTier}”, now “{grant.tier}”.
                 </p>
             )}
+            {previousAsks && asks && (
+                <p>
+                    {ASKS[asks]}. Before: {ASKS[previousAsks].toLowerCase()}.
+                </p>
+            )}
             {/* What an action reports back only matters when it is private */}
             {(!cap || cap.effect === "none" || cap.labels.includes("sensitive")) && (
                 <Fields cap={cap} tier={grant.tier} />
             )}
             <p className="faint">
-                {[...(asks ? [ASKS[asks]] : []), ...facts].join(". ")}. <code>{grant.id}</code>
+                {[...(asks && !previousAsks ? [ASKS[asks]] : []), ...facts].map((f) => `${f}. `)}
+                <code>{grant.id}</code>
             </p>
             {allowedIn && <p className="faint">{allowedIn}.</p>}
         </li>
@@ -117,18 +121,23 @@ export function Access({
     manifest,
     approved,
     confirmations,
+    approvedConfirmations = null,
     caps,
     origins = [],
 }: {
     manifest: ApplicationManifest;
     approved: ApplicationManifest | null;
     confirmations: Record<string, ConfirmationMode>;
+    /** What its calls ask now, to point out what an update changes. */
+    approvedConfirmations?: Record<string, ConfirmationMode> | null;
     caps: Caps;
     /** Which update gave it each kind of access, when it already has it. */
     origins?: AccessOrigin[];
 }) {
-    const { grants, removed } = diffGrants(approved, manifest);
-    const background = new Set(manifest.components.watcher?.allowed_capabilities);
+    const { grants, removed } = diffGrants(approved, manifest, {
+        before: approvedConfirmations,
+        after: confirmations,
+    });
 
     const sections = (shown: GrantDiff[]) =>
         ORDER.map((reach) => {
@@ -144,7 +153,6 @@ export function Access({
                                 diff={g}
                                 cap={caps.get(g.grant.id)}
                                 asks={confirmations[g.grant.id]}
-                                inBackground={background.has(g.grant.id)}
                                 origin={origins.find((o) => o.capability_id === g.grant.id)}
                             />
                         ))}

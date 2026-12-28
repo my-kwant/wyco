@@ -149,6 +149,10 @@ export interface ViewJsonEntry {
 export interface SourceStatus {
     id: string;
     error?: string;
+    /** Why it is not running, although it was. The next call starts it again. */
+    stopped?: string;
+    /** The user has not said whether it returns private data. */
+    privacy_unknown?: true;
     missing_secrets?: string[];
 }
 

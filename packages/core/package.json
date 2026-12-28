@@ -10,6 +10,10 @@
             "types": "./dist/index.d.ts",
             "default": "./dist/index.js"
         },
+        "./shell": {
+            "types": "./dist/shell.d.ts",
+            "default": "./dist/shell.js"
+        },
         "./view": {
             "types": "./dist/view.d.ts",
             "default": "./dist/view.js"

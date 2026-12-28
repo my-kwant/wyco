@@ -37,7 +37,6 @@ describe("M6: Agent-seeded props views, DIFC props guard, disk persistence & cro
                         view: {
                             entry: "view.tsx",
                             runtime: "browser_iframe",
-                            allowed_capabilities: [],
                             props_schema: {
                                 type: "object",
                                 properties: {
@@ -185,12 +184,11 @@ export default function CompareView(props: ViewProps): JSX.Element {
             name: "Private File Viewer",
             version: "1.0.0",
             purpose: "View a NAS file",
-            capabilities: [{ id: "nas.files.read", tier: "full" }],
+            capabilities: [{ id: "nas.files.read", tier: "full", used_by: ["view"] }],
             components: {
                 view: {
                     entry: "view.tsx",
                     runtime: "browser_iframe",
-                    allowed_capabilities: ["nas.files.read"],
                     props_schema: {
                         type: "object",
                         properties: { defaultPath: { type: "string" } },
@@ -206,7 +204,7 @@ export default function CompareView(props: ViewProps): JSX.Element {
         const blocked = gate.updateAppProps({
             appId: "app_priv_viewer",
             props: { defaultPath: "/etc/shadow" },
-            actor: "agent",
+            by: { actor: "agent", actor_id: "agent" },
         });
         assert.ok(blocked.status === "awaiting_approval");
         assert.deepEqual(gate.getApp("app_priv_viewer")!.props, {});
@@ -230,7 +228,7 @@ export default function CompareView(props: ViewProps): JSX.Element {
         const sneaky = gate.updateAppProps({
             appId: "app_priv_viewer",
             props: { defaultPath: "/root" },
-            actor: "agent",
+            by: { actor: "agent", actor_id: "agent" },
         });
         assert.equal(sneaky.status, "awaiting_approval");
     });

@@ -46,6 +46,8 @@ const ServerConfigSchema = z
         secrets: z
             .array(z.string().regex(SECRET_NAME, "list only the key's name, not its value"))
             .optional(),
+        /** Whether it returns private data. Until the user says, wyco assumes so. */
+        private: z.boolean().optional(),
         defaults: z
             .object({
                 labels: z.array(CapabilityLabelSchema).optional(),
@@ -69,7 +71,10 @@ export type WycoYamlConfig = z.infer<typeof WycoYamlSchema>;
 export type CapabilityInvoker = (input: unknown) => Observable<unknown> | Promise<unknown>;
 
 export interface RegisteredCapability {
+    /** With the user's settings and wyco's guesses. */
     descriptor: CapabilityDescriptor;
+    /** Without them. */
+    declared: Declared & Pick<CapabilityDescriptor, "tiers">;
     inputConstraints?: JsonSchema;
     agentAccess?: AgentAccess;
     invoker?: CapabilityInvoker;
@@ -86,8 +91,27 @@ export interface Declared {
     effect?: CapabilityEffect;
 }
 
-/** For tools whose source says nothing about where their input goes or who wrote their output. */
-const CAUTIOUS_LABELS: readonly CapabilityLabel[] = ["untrusted", "external"];
+/** For tools whose source says nothing about what they return, or where their input goes. */
+export const CAUTIOUS_LABELS: readonly CapabilityLabel[] = ["sensitive", "untrusted", "external"];
+
+/** The labels of a capability, unless the user set them for this one. */
+function labelsFor(
+    descriptor: CapabilityDescriptor,
+    declared: Declared,
+    config: ServerConfig | undefined,
+): CapabilityLabel[] {
+    const isUnlabelled = !descriptor.attested && descriptor.labels.length === 0;
+    let guessed = isUnlabelled ? CAUTIOUS_LABELS : descriptor.labels;
+    if (config?.private === false) {
+        guessed = guessed.filter((label) => label !== "sensitive");
+    }
+
+    const labels = new Set([...declared.labels, ...guessed, ...(config?.defaults?.labels ?? [])]);
+    if (config?.private) {
+        labels.add("sensitive");
+    }
+    return [...labels];
+}
 
 function strictestEffect(a: CapabilityEffect, b: CapabilityEffect): CapabilityEffect {
     const order = CapabilityEffectSchema.options;
@@ -115,7 +139,10 @@ export class CapabilityRegistry {
 
     /**
      * Registers a capability with the user's settings for its source from `wyco.yaml`:
-     * - `defaults` take the place of what wyco guessed, but never lower what the source declared.
+     * - `private` answers whether the source returns private data. It cannot take back what the
+     *   source declared.
+     * - `defaults` add labels, and take the place of the effect that wyco guessed. They never lower
+     *   what the source declared.
      * - `overrides` name one tool, so they are the last word on it.
      */
     register(
@@ -129,10 +156,7 @@ export class CapabilityRegistry {
             : rawDescriptor.id;
         const override = srvCfg?.overrides?.[localToolName] ?? srvCfg?.overrides?.[rawDescriptor.id];
 
-        const isUnlabelled = !rawDescriptor.attested && rawDescriptor.labels.length === 0;
-        const guessed = isUnlabelled ? CAUTIOUS_LABELS : rawDescriptor.labels;
-        const defaultLabels = srvCfg?.defaults?.labels ?? guessed;
-        const labels = override?.labels ?? [...new Set([...declared.labels, ...defaultLabels])];
+        const labels = override?.labels ?? labelsFor(rawDescriptor, declared, srvCfg);
 
         const defaultEffect = srvCfg?.defaults?.effect ?? rawDescriptor.effect;
         const effect = override?.effect ?? strictestEffect(declared.effect ?? "none", defaultEffect);
@@ -167,6 +191,7 @@ export class CapabilityRegistry {
 
         this.entries.set(validated.id, {
             descriptor: validated,
+            declared: { ...declared, tiers: rawDescriptor.tiers },
             inputConstraints: override?.input_constraints,
             agentAccess: access,
             invoker,

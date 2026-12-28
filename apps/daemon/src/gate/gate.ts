@@ -1,6 +1,8 @@
 import crypto from "node:crypto";
 import {
     ApplicationManifestSchema,
+    COMPONENT_NAMES,
+    grantsOf,
     isAction,
     type ApplicationLifecycle,
     type ApplicationManifest,
@@ -9,9 +11,11 @@ import {
     type ApprovalStatus,
     type CallerChannel,
     type CapabilityDescriptor,
+    type ComponentName,
     type ConfirmationMode,
     type DecisionRecord,
     type NotificationLevel,
+    type Requester,
     type RevisionTrace,
     type Signal,
     type SignalSource,
@@ -29,6 +33,7 @@ import {
     throwIfEmpty,
     type Observable,
 } from "rxjs";
+import { EnvironmentStore } from "../apps/environment-store.js";
 import {
     RevisionError,
     RevisionStore,
@@ -39,12 +44,7 @@ import {
     type RevisionProposal,
     type RevisionStatus,
 } from "../apps/revisions.js";
-import {
-    SessionRegistry,
-    type Caller,
-    type ComponentName,
-    type ComponentSession,
-} from "../apps/sessions.js";
+import { SessionRegistry, type Caller, type ComponentSession } from "../apps/sessions.js";
 import { AppSlot, type RunnableRevision, type SlotProvider, type WaitingUpdate } from "../apps/slots.js";
 import { appIdProblem, type DiskAppStore, type PersistedAppRecord } from "../apps/storage.js";
 import {
@@ -54,8 +54,15 @@ import {
 } from "../build/codegen.js";
 import { CapabilityRegistry, type RegisteredCapability } from "../sources/registry.js";
 import { ApprovalBroker, ApprovalError } from "./approvals.js";
-import { AuditLog } from "./audit.js";
-import { agentCallPolicy, requiredConfirmationForApp } from "./difc.js";
+import { AuditLog, POLICY, USER } from "./audit.js";
+import { agentCallPolicy, confirmationForApp } from "./difc.js";
+import {
+    changedTerms,
+    resolveEnvironments,
+    type CapabilityUse,
+    type ChangedTerm,
+    type Environment,
+} from "./environments.js";
 import { diffManifestEscalation, widensAccess } from "./escalation.js";
 import { projectValue } from "./projector.js";
 import { SlidingWindowRateLimiter } from "./ratelimit.js";
@@ -71,7 +78,7 @@ export interface AppRecord {
 
     /** The draft: the agent's latest manifest and source, which may be unfinished. */
     plannedManifest: ApplicationManifest;
-    environments: Partial<Record<"view" | "watcher", GeneratedComponentEnvironment>>;
+    environments: Partial<Record<ComponentName, GeneratedComponentEnvironment>>;
     sources: { watcher?: string; view?: string };
 
     /** Where the other two parts live, and how to follow them. */
@@ -117,6 +124,13 @@ export interface AccessOrigin {
     granted_by: Pick<RevisionSummary, "id" | "number" | "origin" | "decision"> | null;
 }
 
+/** A capability in use that no longer means what the user approved. */
+export interface ChangedAccess {
+    app_id: string;
+    capability_id: string;
+    changed: ChangedTerm[];
+}
+
 export interface SubmitUpdateResult {
     status: "active" | "awaiting_approval";
     revision: RunnableRevision;
@@ -135,7 +149,7 @@ export interface ViewJsonEntry {
 export interface PlanResult {
     manifest: ApplicationManifest;
     lifecycle: ApplicationLifecycle;
-    environments: Partial<Record<"view" | "watcher", GeneratedComponentEnvironment>>;
+    environments: Partial<Record<ComponentName, GeneratedComponentEnvironment>>;
     requires_reapproval: boolean;
     escalation_reasons: string[];
 }
@@ -231,6 +245,7 @@ export class WycoGate {
     readonly audit: AuditLog;
     readonly store?: DiskAppStore;
     private readonly revisions?: RevisionStore;
+    private readonly environments?: EnvironmentStore;
     private readonly slots = new Map<string, AppSlot>();
     /** Which update granted what. Revisions never change, so neither does an answer. */
     private readonly origins = new Map<string, RunnableRevision | null>();
@@ -256,6 +271,7 @@ export class WycoGate {
         this.audit = opts.audit ?? new AuditLog();
         this.store = opts.store;
         this.revisions = opts.store && new RevisionStore(opts.store.rootDir);
+        this.environments = opts.store && new EnvironmentStore(opts.store.rootDir);
         this.notifyRateLimitPerMinute = opts.notifyRateLimitPerMinute ?? 30;
     }
 
@@ -367,7 +383,7 @@ export class WycoGate {
             manifest.capabilities.flatMap((g) => {
                 const desc = descriptors.get(g.id);
                 return desc
-                    ? [[g.id, requiredConfirmationForApp(manifest, desc, g, descriptors)]]
+                    ? [[g.id, confirmationForApp(manifest, desc, g, descriptors).mode]]
                     : [];
             }),
         );
@@ -426,7 +442,7 @@ export class WycoGate {
      * Saves a complete, built update as a revision. It becomes active at once when it needs no more
      * access than the active one. Otherwise it waits, in place of any update that waited before.
      */
-    submitUpdate(appId: string, update: RevisionProposal & { actorId?: string }): SubmitUpdateResult {
+    submitUpdate(appId: string, update: RevisionProposal): SubmitUpdateResult {
         const record = this.mustGetApp(appId);
         const parent = record.active;
         if (update.parentId !== (parent?.id ?? null)) {
@@ -446,11 +462,11 @@ export class WycoGate {
 
         this.activate(record, revision, "policy");
         this.audit.record({
-            actor: "agent",
-            actor_id: update.actorId ?? "agent",
+            ...POLICY,
             purpose: revision.manifest.purpose,
             action: `activate_revision:${appId}`,
             outcome: "granted",
+            requested_by: revision.submitted_by,
             trace: this.traceOf(appId, revision),
             details: { parent_id: parent.id, version: revision.manifest.version },
         });
@@ -458,8 +474,9 @@ export class WycoGate {
     }
 
     private saveRevision(appId: string, proposal: RevisionProposal): RunnableRevision {
-        if (this.revisions) {
-            return this.revisions.propose(appId, proposal);
+        if (this.revisions && this.environments) {
+            const resolved = resolveEnvironments(proposal.manifest, this.registry);
+            return this.revisions.propose(appId, proposal, this.environments.saveAll(resolved));
         }
 
         const slot = this.slotOf(appId);
@@ -471,6 +488,7 @@ export class WycoGate {
             manifest: structuredClone(proposal.manifest),
             files: structuredClone(proposal.files),
             view_check: proposal.viewCheck,
+            submitted_by: proposal.submittedBy,
         };
     }
 
@@ -485,11 +503,12 @@ export class WycoGate {
             this.revisions?.activate(record.id, revision.id, by);
         } catch (err) {
             this.audit.record({
-                actor: "app",
-                actor_id: record.id,
+                // Also when the user allowed it: wyco is what refused. `by` says who allowed it
+                ...POLICY,
                 purpose: revision.manifest.purpose,
                 action: `activate_revision:${record.id}`,
                 outcome: "denied",
+                requested_by: revision.submitted_by,
                 trace: this.traceOf(record.id, revision),
                 details: { by, reason: err instanceof RevisionError ? err.code : "not_saved" },
             });
@@ -587,6 +606,57 @@ export class WycoGate {
         return origin;
     }
 
+    /**
+     * What a component of the active revision could use when that was saved. Null for one from
+     * before this was kept. Throws if the record is lost or damaged, and never makes up another.
+     */
+    approvedEnvironment(appId: string, component: ComponentName): Environment | null {
+        const id = this.mustGetApp(appId).active?.environments?.[component];
+        return id && this.environments ? this.environments.get(id) : null;
+    }
+
+    /**
+     * Compares what was approved with what the sources and `wyco.yaml` say now. A source that is
+     * not connected says nothing, so its capabilities are left out.
+     */
+    changedAccess(): ChangedAccess[] {
+        return this.listApps().flatMap(({ id: appId, active }) => {
+            const changes = new Map<string, Set<ChangedTerm>>();
+            for (const component of COMPONENT_NAMES) {
+                for (const approved of this.savedUses(appId, component)) {
+                    const grant = active?.manifest.capabilities.find(({ id }) => id === approved.id);
+                    const registered = this.registry.get(approved.id);
+                    if (!grant || !registered) {
+                        continue;
+                    }
+
+                    const known = changes.get(approved.id) ?? [];
+                    const changed = changedTerms(approved, registered, grant);
+                    if (changed.length > 0) {
+                        changes.set(approved.id, new Set([...known, ...changed]));
+                    }
+                }
+            }
+            return [...changes].map(([id, changed]) => ({
+                app_id: appId,
+                capability_id: id,
+                changed: [...changed],
+            }));
+        });
+    }
+
+    private savedUses(appId: string, component: ComponentName): CapabilityUse[] {
+        try {
+            return this.approvedEnvironment(appId, component)?.capabilities ?? [];
+        } catch (err) {
+            if (!(err instanceof RevisionError)) {
+                throw err;
+            }
+            console.error(`wyco daemon could not read what "${appId}" was approved for: ${err.message}`);
+            return [];
+        }
+    }
+
     /** For each capability in use, which update gave the app that access. */
     accessOrigins(appId: string): AccessOrigin[] {
         const { active } = this.mustGetApp(appId);
@@ -622,7 +692,7 @@ export class WycoGate {
     private slotOf(appId: string): AppSlot {
         let slot = this.slots.get(appId);
         if (!slot) {
-            slot = new AppSlot(appId);
+            slot = new AppSlot(appId, (manifest) => this.confirmationsFor(manifest));
             this.slots.set(appId, slot);
             this.newSlots.next(slot);
         }
@@ -659,21 +729,20 @@ export class WycoGate {
     updateAppProps(params: {
         appId: string;
         props: Record<string, unknown>;
-        actor: "agent" | "shell";
-        actorId?: string;
+        by: Requester;
         /** Open the app in the shell once the update is applied. */
         open?: boolean;
     }): PropsUpdateResult {
         const check = this.checkProps(params.appId, params.props);
         if (!check.ok) return check.error;
 
-        if (params.actor === "agent" && this.isRecordPrivileged(check.record)) {
+        if (params.by.actor !== "user" && this.isRecordPrivileged(check.record)) {
             const request_id = this.approvals.create({
                 kind: "props",
                 status: "awaiting_confirmation",
                 required: "per_invocation",
                 target: params.appId,
-                actorId: params.actorId ?? "agent",
+                actorId: params.by.actor_id,
                 purpose: this.shownManifest(check.record).purpose,
                 input: { props: params.props, open: params.open ?? false },
                 trace: this.activeTrace(params.appId),
@@ -681,12 +750,7 @@ export class WycoGate {
             return { status: "awaiting_approval", required_confirmation: "per_invocation", request_id };
         }
 
-        return this.applyProps(
-            check.record,
-            params.props,
-            params.open ?? false,
-            params.actorId ?? params.actor,
-        );
+        return this.applyProps(check.record, params.props, params.open ?? false, params.by);
     }
 
     private checkProps(
@@ -718,14 +782,13 @@ export class WycoGate {
         record: AppRecord,
         props: Record<string, unknown>,
         open: boolean,
-        actorId: string,
+        by: Requester,
     ): PropsUpdateResult {
         record.props = structuredClone(props);
         record.updatedAt = Date.now();
         this.persistApp(record);
         this.audit.record({
-            actor: "agent",
-            actor_id: actorId,
+            ...by,
             purpose: this.shownManifest(record).purpose,
             action: `update_props:${record.id}`,
             outcome: "granted",
@@ -909,11 +972,11 @@ export class WycoGate {
         const { manifest } = waiting.revision;
 
         const decision = this.audit.record({
-            actor: "app",
-            actor_id: appId,
+            ...USER,
             purpose: manifest.purpose,
             action: "approve_manifest",
             outcome: "granted",
+            requested_by: waiting.revision.submitted_by,
             trace: this.traceOf(appId, waiting.revision),
             details: {
                 version: manifest.version,
@@ -940,11 +1003,11 @@ export class WycoGate {
         this.slotOf(appId).publish({ active: record.active, waiting: null });
 
         const decision = this.audit.record({
-            actor: "app",
-            actor_id: appId,
+            ...USER,
             purpose: revision.manifest.purpose,
             action: "decline_update",
             outcome: "denied",
+            requested_by: revision.submitted_by,
             trace: this.traceOf(appId, revision),
             details: { version: revision.manifest.version },
         });
@@ -1095,12 +1158,10 @@ export class WycoGate {
             };
         }
 
-        const grantsById = new Map(app.active.manifest.capabilities.map((g) => [g.id, g]));
         const sources: SignalSource[] = [];
-        for (const capId of watcher.allowed_capabilities) {
-            const cap = this.registry.get(capId)?.descriptor;
-            const grant = grantsById.get(capId);
-            if (!cap || !grant) continue;
+        for (const grant of grantsOf(app.active.manifest, "watcher")) {
+            const cap = this.registry.get(grant.id)?.descriptor;
+            if (!cap) continue;
             sources.push({
                 capability_id: cap.id,
                 disclosure_tier_id: grant.tier,
@@ -1196,7 +1257,8 @@ export class WycoGate {
             return { ok: false as const, refusal: { status: "error" as const, code, message } };
         };
 
-        if (!comp.allowed_capabilities.includes(capabilityId)) {
+        const grant = grantsOf(manifest, component).find((g) => g.id === capabilityId);
+        if (!grant) {
             return refuse(
                 "outside_component_scope",
                 "FORBIDDEN_CAPABILITY",
@@ -1204,8 +1266,7 @@ export class WycoGate {
             );
         }
 
-        const grant = manifest.capabilities.find((g) => g.id === capabilityId);
-        if (!grant || !reg) {
+        if (!reg) {
             return refuse(
                 "not_registered",
                 "CAPABILITY_NOT_FOUND",
@@ -1232,7 +1293,7 @@ export class WycoGate {
         }
 
         // Enforce app-level DIFC & manifest confirmation rules before consuming rate-limit quota
-        const requiredConfirm = requiredConfirmationForApp(
+        const { mode: requiredConfirm } = confirmationForApp(
             manifest,
             reg.descriptor,
             grant,
@@ -1240,6 +1301,9 @@ export class WycoGate {
         );
         const pending = this.requireAppConfirmation(params, caller, manifest, reg, grant.tier, requiredConfirm);
         if (pending) {
+            if (!pending.request_id) {
+                record("denied", { reason: "nobody_to_ask" });
+            }
             return { ok: false, refusal: pending };
         }
 
@@ -1576,12 +1640,16 @@ export class WycoGate {
         typed?: string,
     ): Promise<{ status: ApprovalStatus }> {
         const req = this.approvals.decide(id, stage, decision, typed);
-        this.audit.record({
+        const requester: Requester = {
             actor: req.kind === "app_call" ? "app" : "agent",
             actor_id: req.actorId,
+        };
+        this.audit.record({
+            ...USER,
             purpose: req.purpose,
             action: `${stage === "release" ? "release" : "confirm"}:${req.target}`,
             outcome: decision === "approve" ? "granted" : "denied",
+            requested_by: requester,
             trace: req.trace,
             details: { kind: req.kind, ...(req.tierId ? { tier: req.tierId } : {}) },
         });
@@ -1597,7 +1665,7 @@ export class WycoGate {
                 this.approvals.fail(id, check.error.message);
                 return { status: "failed" };
             }
-            this.applyProps(check.record, props, open, req.actorId);
+            this.applyProps(check.record, props, open, requester);
             this.approvals.complete(id, "released");
             return { status: "released" };
         }

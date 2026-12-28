@@ -1,3 +1,5 @@
+import { MAX_AUTO_TILE_HEIGHT, NARROWEST_TILE_WIDTH, USUAL_TILE_WIDTHS } from "./shell.js";
+
 /** Libraries a view may use besides React and RxJS. */
 export type ViewLibrary = "recharts" | "tailwind";
 export const VIEW_LIBRARIES: readonly ViewLibrary[] = ["recharts", "tailwind"];
@@ -8,23 +10,37 @@ export const VIEW_COLORS = [
     "series-1", "series-2", "series-3", "series-4", "series-5", "series-6",
 ] as const;
 
+/** The class `grid` starts a new column whenever each can be this wide, in pixels. */
+export const MIN_COLUMN_WIDTH = 170;
+
 /** Classes defined by the base styles below. */
 export const VIEW_CLASSES = [
     "row", "grid", "card", "big", "muted", "good", "warn", "bad", "quiet", "danger",
 ] as const;
 
-/** How to write a view, for agents. Describes the base styles and libraries in this file. */
-export function viewGuide(libraries: readonly ViewLibrary[] = VIEW_LIBRARIES): string {
+/**
+ * How to write a view, for agents, one rule in each entry. Describes the base styles and libraries
+ * in this file, and the tile that the shell shows a view in.
+ */
+export function viewGuide(libraries: readonly ViewLibrary[] = VIEW_LIBRARIES): string[] {
     const rules = [
+        "Write `export default function View(props)` in React 19. Import only from react, rxjs, @wyco/core, the @wyco modules in the declarations, and the libraries named here. A view cannot reach the network, load images or fonts from the web, or use localStorage.",
+        "Capabilities that read return an Observable, which makes the call when it is subscribed to. Subscribe in useEffect and unsubscribe in its cleanup. Those with an effect return a Promise: call them from a click.",
+        "wyco asks the user to confirm a call by itself, above the view, so do not build your own confirmation. Disable the button until the Promise settles. It rejects if the user declines or the call fails.",
+        `The view is one tile among others. It is usually ${USUAL_TILE_WIDTHS.from} to ${USUAL_TILE_WIDTHS.to}px wide, and has to work from ${NARROWEST_TILE_WIDTH}px up to the whole window. It grows with its content up to ${MAX_AUTO_TILE_HEIGHT}px high and then scrolls, so put what matters most at the top.`,
+        "The title bar above the view shows the app's name, what it can reach, the Background switch if it has a watcher, and buttons to resize, maximize and close. Do not repeat them, and add a header of your own only if the user wants one.",
+        `Let the number of columns follow the width: the class grid alone makes as many columns of at least ${MIN_COLUMN_WIDTH}px as fit. Do not add a fixed number of columns to it.`,
+        "Do not set a page background, a min-height, or a height that depends on the window.",
         "Views already have base styles that follow the user's light or dark setting, so write plain HTML elements and few inline styles. Classes: row, grid, card, big (large number), muted, good, warn, bad; on buttons: quiet, danger.",
         `Colours are CSS variables: ${VIEW_COLORS.map((c) => `--${c}`).join(", ")}. Use only these, so the view is readable in light and dark.`,
-        "Do not set a page background or min-height. Views resize from about 280px wide, and wyco shows the app's name above them.",
         "Forms cannot be submitted in the sandbox: use onClick and onKeyDown.",
         "Props can arrive or change after the view opens. Handle missing props, and do not copy props into useState.",
     ];
     if (libraries.includes("tailwind")) {
         rules.push(
             "For layout, spacing and type beyond those classes, use Tailwind in className instead of inline styles, such as className=\"flex justify-between gap-2 mb-3\". Its colours are only the names above, such as bg-surface, text-muted, border-line, text-good; there is no slate, gray, blue or white, and dark: is not needed.",
+            "sm:, md: and lg: go by the width of the tile, not of the screen. Most tiles are narrower than sm: (640px), so a layout must not depend on them. For wider columns, such as charts side by side, use className=\"grid grid-cols-[repeat(auto-fit,minmax(240px,1fr))]\".",
+            "Headings have a margin above them, and a label puts its text and its control side by side. Add m-0 to a heading inside a row, and flex-col items-start to a label that should be above its control.",
         );
     }
     if (libraries.includes("recharts")) {
@@ -32,7 +48,7 @@ export function viewGuide(libraries: readonly ViewLibrary[] = VIEW_LIBRARIES): s
             'Draw charts with "recharts" (LineChart, BarChart, AreaChart, PieChart). Wrap each in <ResponsiveContainer width="100%" height={220}> and colour series with var(--series-1) to var(--series-6). Axes, grid and tooltip are already styled.',
         );
     }
-    return rules.join(" ");
+    return rules;
 }
 
 /**
@@ -70,7 +86,7 @@ progress{appearance:none;border:0;border-radius:4px;overflow:hidden;background:v
 progress::-webkit-progress-bar{background:var(--line)}progress::-webkit-progress-value{background:var(--accent)}progress::-moz-progress-bar{background:var(--accent)}
 pre{background:var(--surface);border-radius:8px;padding:12px;overflow-x:auto;font-size:13px}
 ul,ol{padding-inline-start:20px;margin:0 0 12px}
-.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}.grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(170px,1fr))}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}.grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(${MIN_COLUMN_WIDTH}px,1fr))}
 .card{background:var(--surface);border-radius:10px;padding:14px}
 .big{font-size:32px;line-height:1.1;font-weight:600;letter-spacing:-.02em}
 .muted{color:var(--muted)}.good{color:var(--good)}.warn{color:var(--warn)}.bad{color:var(--bad)}

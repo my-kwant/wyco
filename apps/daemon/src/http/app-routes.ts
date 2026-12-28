@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { Submission } from "../apps/submissions.js";
 import type { AppRecord } from "../gate/gate.js";
+import { requesterOf } from "./auth.js";
 import { newRoutes, type DaemonRoutes, type RouteContext } from "./context.js";
 
 /** Says what the user was looking at when they decided. */
@@ -142,9 +143,10 @@ export function appRoutes({
         if (!gate.getApp(appId)) {
             return c.json({ error: `Application "${appId}" not found` }, 404);
         }
-        const body = (await c.req.json()) as Submission;
+        const body = (await c.req.json()) as Submission & { session_id?: unknown };
 
-        const { status, response } = await submissions.submit(appId, c.get("role"), body);
+        const by = requesterOf(c.get("role"), body.session_id);
+        const { status, response } = await submissions.submit(appId, by, body);
         return c.json(response, status);
     });
 
@@ -156,7 +158,7 @@ export function appRoutes({
         }
         const body = (await c.req.json().catch(() => ({}))) as {
             props?: Record<string, unknown>;
-            session_id?: string;
+            session_id?: unknown;
         };
 
         if (!record.active) {
@@ -168,8 +170,7 @@ export function appRoutes({
             const propsRes = gate.updateAppProps({
                 appId,
                 props: body.props,
-                actor: c.get("role"),
-                actorId: body.session_id,
+                by: requesterOf(c.get("role"), body.session_id),
                 open: true,
             });
             if (propsRes.status !== "ok") {

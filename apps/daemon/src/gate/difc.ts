@@ -6,6 +6,7 @@ import type {
     CapabilityLabel,
     ConfirmationMode,
     ManifestCapabilityGrant,
+    TaintLabel,
 } from "@wyco/core";
 import type { AgentAccess } from "../sources/registry.js";
 
@@ -70,36 +71,48 @@ export function agentCallPolicy(
 }
 
 /**
- * Computes required confirmation level for a capability called by a running Application.
- * Combining any `sensitive` capability with any `external` capability in `wyco.json` forces
- * `per_invocation` on the external call; adding `untrusted` raises it to `typed_confirm`.
+ * What the user is asked before an application makes this call, and which of the application's
+ * labels are a reason for it. It depends on everything the
+ * application is allowed to read, in any of its parts, and not on what it has read so far:
+ * wyco cannot follow a value once a component has it.
+ *
+ * - `untrusted`: others may have steered what it does, so every change asks.
+ * - `sensitive`: private data may be in what it sends, so every `external` call asks.
+ * - Both: the user types the name for calls that are `external` or `destructive`.
  */
-export function requiredConfirmationForApp(
+export function confirmationForApp(
     manifest: ApplicationManifest,
     cap: { labels: readonly CapabilityLabel[]; effect: CapabilityEffect },
     grant: ManifestCapabilityGrant,
     registry: ReadonlyMap<string, CapabilityDescriptor>,
-): ConfirmationMode {
-    let required: ConfirmationMode = grant.confirm ?? "none";
-
-    if (cap.effect === "destructive") {
-        required = maxConfirmation(required, "per_invocation");
-    }
-
-    const appHas = (label: CapabilityLabel) =>
+): { mode: ConfirmationMode; because: TaintLabel[] } {
+    const canRead = (label: CapabilityLabel) =>
         manifest.capabilities.some((g) => registry.get(g.id)?.labels.includes(label));
+    const canReadUntrusted = canRead("untrusted");
+    const canReadPrivate = canRead("sensitive");
+
+    const isChange = cap.effect !== "none";
+    const isDestructive = cap.effect === "destructive";
     const isExternal = cap.labels.includes("external");
 
-    if (appHas("sensitive") && isExternal) {
-        required = maxConfirmation(required, "per_invocation");
+    const isSteeredChange = canReadUntrusted && isChange;
+    const canSendPrivate = canReadPrivate && isExternal;
+    const isBoth = canReadUntrusted && canReadPrivate && (isExternal || isDestructive);
+
+    let mode: ConfirmationMode = grant.confirm ?? "none";
+    if (isDestructive || isSteeredChange || canSendPrivate) {
+        mode = maxConfirmation(mode, "per_invocation");
     }
-    if (
-        appHas("sensitive") &&
-        appHas("untrusted") &&
-        (isExternal || cap.effect === "destructive")
-    ) {
-        required = maxConfirmation(required, "typed_confirm");
+    if (isBoth) {
+        mode = maxConfirmation(mode, "typed_confirm");
     }
 
-    return required;
+    const because: TaintLabel[] = [];
+    if (canSendPrivate || isBoth) {
+        because.push("sensitive");
+    }
+    if (isSteeredChange || isBoth) {
+        because.push("untrusted");
+    }
+    return { mode, because };
 }

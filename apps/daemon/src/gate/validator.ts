@@ -1,31 +1,41 @@
 import type { JsonSchema } from "@wyco/core";
 import Ajv, { type ValidateFunction } from "ajv";
+import Ajv2019 from "ajv/dist/2019.js";
+import Ajv2020 from "ajv/dist/2020.js";
 
 export interface ValidationResult {
     ok: boolean;
     errors: string[];
 }
 
-const AjvCtor = Ajv as unknown as new (opts?: Record<string, unknown>) => {
+interface Compiler {
     compile(schema: Record<string, unknown>): ValidateFunction;
-};
+}
+
+function compiler(ajv: unknown): Compiler {
+    const AjvCtor = ajv as new (opts: Record<string, unknown>) => Compiler;
+    return new AjvCtor({ allErrors: true, strict: false });
+}
 
 /**
  * JSON Schema validator for capability inputs (base schema + every set of input_constraints)
  * and watcher component outputs (`output_schema`, strict by default).
  */
 export class SchemaValidator {
-    private readonly ajv = new AjvCtor({
-        allErrors: true,
-        strict: false,
-    });
+    private readonly draft07 = compiler(Ajv);
+    /** Sources choose the version of JSON Schema that they write, and name it in `$schema`. */
+    private readonly newer = new Map([
+        ["https://json-schema.org/draft/2019-09/schema", compiler(Ajv2019)],
+        ["https://json-schema.org/draft/2020-12/schema", compiler(Ajv2020)],
+    ]);
     private readonly cache = new Map<string, ValidateFunction>();
 
     validate(schema: JsonSchema, data: unknown): ValidationResult {
         const key = JSON.stringify(schema);
         let validateFn = this.cache.get(key);
         if (!validateFn) {
-            validateFn = this.ajv.compile(schema);
+            const version = String(schema.$schema ?? "").replace(/#$/, "");
+            validateFn = (this.newer.get(version) ?? this.draft07).compile(schema);
             this.cache.set(key, validateFn);
         }
 

@@ -1,8 +1,9 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { ApplicationManifestSchema, type ApplicationManifest } from "@wyco/core";
+import { RequesterSchema, type ApplicationManifest, type Requester } from "@wyco/core";
 import { z } from "zod";
+import { SavedManifestSchema } from "./saved-manifest.js";
 import { safeAppDirName, type PersistedAppRecord } from "./storage.js";
 
 const DecisionSchema = z.object({
@@ -38,7 +39,14 @@ const RevisionMetaSchema = z.object({
     /** Imported revisions come from apps saved before revisions existed. */
     origin: z.enum(["submitted", "imported"]),
     created_at: z.number().int().nonnegative(),
+    /** Missing on imported revisions, and on those saved before this was kept. */
+    submitted_by: RequesterSchema.optional(),
     components: z.array(z.string()),
+    /**
+     * What each component could use when this was saved, by component name. Missing on imported
+     * revisions, and on those saved before this was kept.
+     */
+    environments: z.record(z.string(), z.string().startsWith("env_")).optional(),
     /** What the render check found. Missing on imported revisions and those without a view. */
     view_check: z.enum(["ok", "problems", "not_checked"]).optional(),
     digest: z.string().length(64),
@@ -75,6 +83,7 @@ export interface RevisionProposal {
     manifest: ApplicationManifest;
     files: Record<string, Required<RevisionComponent>>;
     viewCheck?: RevisionMeta["view_check"];
+    submittedBy?: Requester;
 }
 
 export type RevisionErrorCode = "NOT_FOUND" | "STALE_PARENT" | "NOT_WAITING" | "INCOMPLETE" | "CORRUPT";
@@ -106,19 +115,23 @@ export function canonicalJson(value: unknown): string {
 }
 
 function digestOf(
-    meta: Pick<RevisionMeta, "installation_id" | "parent_id">,
+    meta: Pick<RevisionMeta, "installation_id" | "parent_id" | "environments">,
     manifest: unknown,
     files: Record<string, RevisionComponent>,
 ): string {
-    const content = canonicalJson([meta.installation_id, meta.parent_id, manifest, files]);
-    return crypto.createHash("sha256").update(content).digest("hex");
+    const content: unknown[] = [meta.installation_id, meta.parent_id, manifest, files];
+    // Left out when there are none, so that older digests still match
+    if (meta.environments) {
+        content.push(meta.environments);
+    }
+    return crypto.createHash("sha256").update(canonicalJson(content)).digest("hex");
 }
 
-function writeJson(file: string, value: unknown): void {
+export function writeJson(file: string, value: unknown): void {
     fs.writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`, { encoding: "utf8", flush: true });
 }
 
-function readJson(file: string): unknown {
+export function readJson(file: string): unknown {
     return JSON.parse(fs.readFileSync(file, "utf8"));
 }
 
@@ -153,10 +166,15 @@ export class RevisionStore {
 
     /**
      * Saves a complete, verified update and leaves it waiting, in place of any update that was
-     * waiting before. It changes nothing that runs until it is activated.
+     * waiting before. It changes nothing that runs until it is activated. Save the environments
+     * first: a revision must never name one that does not exist.
      */
-    propose(appId: string, proposal: RevisionProposal): Revision {
-        const manifest = ApplicationManifestSchema.parse(proposal.manifest);
+    propose(
+        appId: string,
+        proposal: RevisionProposal,
+        environments?: RevisionMeta["environments"],
+    ): Revision {
+        const manifest = SavedManifestSchema.parse(proposal.manifest);
         if (manifest.id !== appId) {
             throw new RevisionError("INCOMPLETE", `The manifest belongs to "${manifest.id}"`);
         }
@@ -180,7 +198,9 @@ export class RevisionStore {
             origin: "submitted",
             manifest,
             files,
+            environments,
             viewCheck: proposal.viewCheck,
+            submittedBy: proposal.submittedBy,
         });
         this.saveInstallation({ ...installation, waiting_revision: revision.id });
         return revision;
@@ -256,14 +276,14 @@ export class RevisionStore {
             throw new RevisionError("CORRUPT", `Revision "${revisionId}" is damaged`);
         }
 
-        // The digest covers the manifest as stored: a newer schema may fill in new defaults
+        // The digest covers the manifest as stored: reading it can change its form
         const storedManifest = this.readOrCorrupt(path.join(dir, "manifest.json"));
         const files = this.readFiles(dir, meta);
         if (digestOf(meta, storedManifest, files) !== meta.digest) {
             throw new RevisionError("CORRUPT", `Revision "${revisionId}" changed after it was saved`);
         }
 
-        return { ...meta, manifest: ApplicationManifestSchema.parse(storedManifest), files };
+        return { ...meta, manifest: SavedManifestSchema.parse(storedManifest), files };
     }
 
     /** Newest first. Contents are not read or checked, so use `get` before relying on one. */
@@ -356,10 +376,12 @@ export class RevisionStore {
             origin: RevisionMeta["origin"];
             manifest: ApplicationManifest;
             files: Record<string, RevisionComponent>;
+            environments?: RevisionMeta["environments"];
             viewCheck?: RevisionMeta["view_check"];
+            submittedBy?: Requester;
         },
     ): Revision {
-        const { manifest, files } = content;
+        const { manifest, files, environments } = content;
         const names = Object.keys(files);
         for (const name of names) {
             if (!COMPONENT_NAME.test(name)) {
@@ -367,7 +389,11 @@ export class RevisionStore {
             }
         }
 
-        const identity = { installation_id: installation.id, parent_id: content.parentId };
+        const identity = {
+            installation_id: installation.id,
+            parent_id: content.parentId,
+            ...(environments ? { environments } : {}),
+        };
         const newest = this.listFor(installation)[0];
         const meta: RevisionMeta = {
             id: `rev_${crypto.randomUUID()}`,
@@ -376,6 +402,7 @@ export class RevisionStore {
             app_id: installation.app_id,
             origin: content.origin,
             created_at: Date.now(),
+            ...(content.submittedBy ? { submitted_by: content.submittedBy } : {}),
             components: names,
             ...(content.viewCheck ? { view_check: content.viewCheck } : {}),
             digest: digestOf(identity, manifest, files),

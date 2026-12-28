@@ -27,6 +27,9 @@ export class ProgramRunner {
     ) {
         gate.slots$.subscribe((slot) => {
             slot.component$("watcher").subscribe(() => {
+                // At once, and also if it is not running: a new view must not get what the old
+                // program sent, and may open before that program has stopped
+                supervisor.forgetEmissions(slot.appId);
                 void this.turns.run(slot.appId, () => this.catchUp(slot));
             });
         });
@@ -63,7 +66,6 @@ export class ProgramRunner {
 
         try {
             await this.supervisor.stopWatcher(appId);
-            this.supervisor.forgetEmissions(appId);
             if (wanted) {
                 await this.startNow(appId);
             }

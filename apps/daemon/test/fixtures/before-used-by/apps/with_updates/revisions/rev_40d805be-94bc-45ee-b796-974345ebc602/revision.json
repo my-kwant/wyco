@@ -1,0 +1,14 @@
+{
+  "id": "rev_40d805be-94bc-45ee-b796-974345ebc602",
+  "number": 1,
+  "installation_id": "inst_da9a17f5-3987-4cd5-a9ac-eb853bb2af31",
+  "parent_id": null,
+  "app_id": "with_updates",
+  "origin": "submitted",
+  "created_at": 1798332084150,
+  "components": [
+    "view",
+    "watcher"
+  ],
+  "digest": "b2c47bdb342e46bb0c1ca3af7dc7132312d85af7357721501cb3db00b48e3a86"
+}

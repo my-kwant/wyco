@@ -1,6 +1,6 @@
 # wyco — v1 Design Specification
 
-> **Status:** Locked v1 baseline with the agent release policy in §4 (M6.5) and planned milestones M7–M10 in §7. Items marked **[OPEN]** are explicitly deferred beyond v1.
+> **Status:** Locked v1 baseline with the agent release policy in §4 (M6.5) and M7 revisions, the M7.5 Environment draft and planned milestones M8–M10 in §7. Items marked **[OPEN]** are explicitly deferred beyond v1.
 > **Date:** 2026-12-21
 
 ---
@@ -27,7 +27,7 @@ A user writes a custom MCP server for their home NAS (`shares.list`, `files.read
 1. **Honest Boundary, Not Total Gate:** wyco only governs calls routed through it. Ambient harness access (e.g., an agent's direct shell/filesystem access) is *reported* via boundary attestation, never falsely claimed to be blocked.
 2. **DIFC Confidentiality vs. Integrity:** `sensitive` (confidentiality), `untrusted` (integrity), and `external` (egress sink) are strictly orthogonal. Labels are never cleared. A user may **release** one exact `sensitive` payload to an agent after previewing it (§4), which does not change the label on its source. Nobody can mark `untrusted` data as trusted (humans cannot reliably audit text for hidden prompt injections).
 3. **Vanilla TS/React/RxJS + Static Manifest (No Custom IR or DSL):** Agents write standard TypeScript, standard React, and standard RxJS paired with `wyco.json`. Custom DSLs, custom RxJS operators, and custom React hooks degrade quality on 27–35B local models and are intentionally avoided.
-4. **Environment is DX, Daemon is the Gate:** Generated `@wyco/*` virtual modules catch LLM hallucinations and tier violations at compile time and provide link-time containment, while the daemon enforces the frozen `wyco.json`, output schemas, DIFC rules, and rate limits at runtime.
+4. **The daemon enforces what it describes.** Generated `@wyco/*` modules guide authors. The daemon checks every call. M7.5 derives the modules, approval display and runtime checks from the same saved Environment.
 5. **Browser Isolation Over In-Iframe Crypto:** Never sign messages inside an iframe. Use `sandbox="allow-scripts"` (no `allow-same-origin`, `allow-popups`, or `allow-top-navigation`), strict `default-src 'none'` CSP, and a dedicated `MessageChannel` owned by the Trusted Shell for unforgeable `app_id` attribution.
 6. **Trusted Shell Owns Consent & Observability:** Approval modals, taint/provenance badges, runtime error logs, `/view/json` inspection, and watcher kill-switches *always* render in the Trusted Shell, never inside a generated iframe.
 
@@ -140,8 +140,8 @@ await nas.serve(); // stdio MCP + wyco metadata in v1
 wyco does **not** require a big-bang migration of existing MCP configs:
 
 1. **Additive Day-1 Wedge (`@wyco/sdk`):** Users add `wyco` as one MCP server for sensitive local capabilities (e.g., home NAS, personal files/metrics) where schema-only local dashboards & watchers deliver immediate value with 0 bytes sent to the LLM.
-2. **Read-Only Boundary Attestation + Atomic `wyco wrap` / `unwrap`:** Instead of weakly shadowing un-enriched direct tools or expecting users to remember to delete old MCP entries, wyco inspects standard client configs (`claude_desktop_config.json`, `.cursor/mcp.json`, `~/.claude.json`) read-only to report ungoverned servers in the Trusted Shell, and provides an atomic `wyco wrap <server>` (with backup + `wyco unwrap`) to move selected servers into `wyco.yaml` and remove direct duplicates.
-3. **Auto-Mapped MCP Metadata + Just-in-Time Enrichment:** Wrapped brownfield servers automatically map standard MCP `ToolAnnotations` (`readOnlyHint` → `effect: "none"`, `destructiveHint` → `effect: "destructive"`, `openWorldHint` → `labels: ["untrusted", "external"]`) and MCP `outputSchema` when present, defaulting unannotated tools fail-closed to `["untrusted", "external"]` + `mutating`. Users can refine tiers, labels, or `input_constraints` directly from Trusted Shell approval modals (persisted back to `wyco.yaml`). Local `$ref`s in their schemas are inlined on arrival, so types, disclosure and sample data see the real shape. A tool that replies with `isError` fails the call; its text never reaches a view as data.
+2. **Connect, then Manage** (not built yet, see [What 1.0 Needs](#what-10-needs))**:** wyco reads standard client configs (`claude_desktop_config.json`, `.cursor/mcp.json`, `~/.claude.json`). `wyco connect` starts wyco's own copy of the servers the user picks, so that applications can use them, and leaves the agent's direct tools alone. `wyco wrap <server>` also removes the direct entry, with a backup and `wyco unwrap`, so that the agent's own calls go through wyco. The Trusted Shell reports which servers the agent can still reach directly.
+3. **Auto-Mapped MCP Metadata + Just-in-Time Enrichment:** Brownfield servers automatically map standard MCP `ToolAnnotations` (`readOnlyHint` → `effect: "none"`, `destructiveHint` → `effect: "destructive"`, `openWorldHint` → `labels: ["untrusted", "external"]`) and MCP `outputSchema` when present, defaulting unannotated tools fail-closed to `["untrusted", "external"]` + `mutating`. All of them count as `sensitive` too, until the user says with `private: false` that the source returns nothing private. Users can refine tiers, labels, or `input_constraints` in `wyco.yaml`. Doing so from Trusted Shell approval modals is not built yet. Local `$ref`s in their schemas are inlined on arrival, so types, disclosure and sample data see the real shape. A tool that replies with `isError` fails the call; its text never reaches a view as data.
 
 ```yaml
 servers:
@@ -149,8 +149,7 @@ servers:
     command: ["node", "examples/mock-nas/dist/index.js"]
   github:
     command: ["npx", "-y", "@modelcontextprotocol/server-github"]
-    defaults:
-      labels: ["untrusted", "external"]
+    private: false # only used for public repositories
     overrides:
       list_issues:
         effect: "none"
@@ -158,9 +157,10 @@ servers:
           metadata_only: { fields: ["number", "title", "state"] }
 ```
 
-* **`defaults`** apply to every tool of a source. They replace what wyco would guess, but never lower what the source declares about itself: labels are added, and the stricter effect counts.
+* **`private`** says whether the source returns private data. `true` adds `sensitive` to every tool. `false` takes back wyco's guess, but not a label that the source declares. A source that has no answer and labels nothing itself counts as private, and the shell says so.
+* **`defaults`** apply to every tool of a source. Labels are added to what the source declares and what wyco guesses. An effect replaces wyco's guess, but never lowers what the source declares.
 * **`overrides`** name one tool, and are the last word on it.
-* **`tier_order`** lists the narrowest tier first. Tiers added without one go before the first wider tier.
+* **`tier_order`** lists the narrowest tier first. Tiers added without one go before the first that shows more. `exists` and `count` come before chosen fields.
 
 ---
 
@@ -235,16 +235,14 @@ export default merge(tempAlerts$, shareAlerts$).pipe(
 );
 ```
 
-### Application Lifecycle & Frozen Manifest
+### Application lifecycle
 
-* **Lifecycle:** `draft → planned → approved → running → stopped / errored`.
-* **Authoring Loop:**
-  1. **Discover:** Agent reads capability schemas from daemon (0 bytes of user data).
-  2. **Plan (`draft → planned`):** Agent submits `wyco.json`. Daemon validates against registry, generates per-component Environments, and returns exact `.d.ts` declarations.
-  3. **Author & Verify:** Agent writes `watcher.ts` and `view.tsx`. Daemon typechecks (inputs + output harness) and bundles `view.tsx` and `watcher.ts` (`esbuild`). Compiler errors return to agent cleanly.
-  4. **Consent (`planned → approved`):** Trusted Shell renders the manifest diff/summary for approval and freezes it.
-  5. **Run (`approved → running`):** Daemon spawns `--deny-all` worker and serves bundled iframe.
-* **Modification Escalation (v1 baseline, refined by M7 in §7):** Any edit adding a capability, widening a disclosure tier, expanding a component's `allowed_capabilities`, raising rate limits, changing `output_schema`, or touching `mutating`/`destructive` calls requires re-approval. A tier is wider if it can show anything the old one did not. That is worked out from what the two show, not from `tier_order`.
+1. **Discover and plan.** An agent reads capability schemas and submits a manifest. Under M7.5 the daemon resolves a candidate Environment for each component and returns its TypeScript declarations. Planning grants no access.
+2. **Build.** Verify and bundle the complete revision against those Environments. Use synthetic values for preview. The running revision stays in place.
+3. **Decide.** The Trusted Shell shows effective access on first install and changes thereafter. The daemon records the user's decision or the policy that permits an update automatically (§7, M7 and M7.5).
+4. **Run.** The installation selects the active revision. A view or program needs a current daemon session. A waiting update, a pause and whether a program is running are separate facts. An installed program can be stopped while its view remains open.
+
+
 * **Error-Log Gating:** Runtime errors and `console` output from `view.tsx` / `watcher.ts` surface only in the Trusted Shell—never auto-forwarded raw to the LLM (preventing sensitive data leakage via stack traces).
 
 ---
@@ -296,7 +294,12 @@ Release is final. Once an agent has a payload, wyco cannot recall it or govern w
 
 ### Application-Level DIFC & Sandbox Controls
 
-* **Application DIFC:** If an approved app's `wyco.json` combines any `sensitive` capability with any `external` capability, the daemon forces `confirm: "per_invocation"` on the `external` capability and highlights the combination in the approval modal. If the app also holds any `untrusted` capability, its `external` and `destructive` calls require `typed_confirm`.
+* **Application DIFC:** Two rules, one for each label, decide when an app's call needs `per_invocation`:
+  * **Integrity.** If any part of the app can read `untrusted` data, every `mutating` or `destructive` call asks. Others may have steered what it does.
+  * **Confidentiality.** If any part of the app can read `sensitive` data, every `external` call asks, reads included. Private data may be in what it sends.
+  * If both hold, `external` and `destructive` calls need `typed_confirm`. A `destructive` call always asks. The manifest can ask for more, never for less.
+  * **"Can read", not "has read".** wyco cannot follow a value inside a component, so it goes by what the app may read. The approval screen can then say in advance which calls will ask. An app that may still hold such data after an update counts too: its open view and its program's output are dropped when an update changes what asks, and saved data keeps its labels (M8).
+  * **A program cannot ask.** Nobody is there to answer, so such a call fails in a program and is recorded as denied. The approval screen says so beforehand, and so do the instructions for agents.
 * **No Declassification:** Users cannot clear an application's `sensitive` or `untrusted` labels. From M8, a user decides whether what they enter themselves is private. That choice never clears a label inherited from a source.
 * **Props Updates:** An agent may freely update `props` on a view whose app holds no privileged capability. Updating `props` on an app that holds a `sensitive`, `external`, `mutating` or `destructive` capability always requires `per_invocation` approval showing the new values, so an injected agent cannot silently steer privileged inputs.
 * **Purpose:** A human-readable reason shown at approval and recorded in the audit log. It is the agent's claim, not a security boundary.
@@ -312,12 +315,12 @@ Release is final. Once an agent has a payload, wyco cannot recall it or govern w
 ### Core Domain Types
 
 * **`CapabilityDescriptor`:** `id`, `server_id`, `description`, `shape` (`request | stream | fire`), `labels` (`sensitive | untrusted | external`), `effect` (`none | mutating | destructive`), `input_schema`, `output_schema`, `tiers` (`{ reduce } | { fields }`), `tier_order`, `attested`.
-* **`ApplicationManifest` (`wyco.json`):** `id`, `name`, `version`, `purpose`, `capabilities[]` (`id`, `tier`, `confirm?`, `max_calls_per_minute?`, `input_constraints?`), `components` (`view?` with `entry`, `runtime`, `allowed_capabilities`, `allowed_streams?`, `props_schema?`; `watcher?` with `entry`, `runtime`, `allowed_capabilities`, `output_schema`).
+* **`ApplicationManifest` (`wyco.json`):** `id`, `name`, `version`, `purpose`, `capabilities[]` (`id`, `tier`, `used_by`, `confirm?`, `max_calls_per_minute?`, `input_constraints?`), `components` (`view?` with `allowed_streams?`, `props_schema?`; `watcher?` with `output_schema`). `entry` and `runtime` follow from a component's name and may be left out.
 * **`SignalSource`:** `capability_id`, `disclosure_tier_id`, `labels` (`("sensitive" | "untrusted")[]`).
 * **`Signal<T>`:** `value`, `sources: SignalSource[]`, `timestamp`.
 * **`StreamStatus`:** `idle | pending | awaiting_approval | live | stale | rate_limited | completed | errored`.
 * **`ApprovalRequest`** (Trusted Shell only): `id`, `kind` (`agent_call | app_call | props`), `status` (`awaiting_confirmation | running | awaiting_release | released | collected | declined | failed | expired`), `required`, `target`, `disclosure_tier_id?`, `channel?`, `labels`, `actor_id`, `purpose`, `input`, `payload?`, `shell_error?`, `created_at`, `expires_at`. It carries private values, so it is held in memory and never returned to an agent or audited. Agents see only `pending`, `released`, `collected`, `declined`, `failed` or `expired`.
-* **`DecisionRecord`:** `id`, `at`, `actor` (`agent | app`), `actor_id`, `purpose`, `action`, `outcome` (`granted | denied`), `details`. A release is recorded as a `granted` or `denied` decision with a `release:<capability_id>` action.
+* **`DecisionRecord`:** `id`, `at`, `actor` (`agent | app | user | policy`), `actor_id`, `purpose`, `action`, `outcome` (`granted | denied`), `requested_by?` (`actor`, `actor_id`), `trace?`, `details?`. The actor is the agent or app that made a call, or whoever decided: `policy` is wyco following its own rules without asking. `requested_by` names who had asked, where somebody else decided. A release is recorded as a `granted` or `denied` decision with a `release:<capability_id>` action.
 
 ### Unified Wire Frame Protocol
 
@@ -346,22 +349,16 @@ Shared across Deno `stdin`/`stdout` NDJSON IPC, Trusted Shell ↔ Iframe `Messag
   "version": "1.0.0",
   "purpose": "Monitor share capacity, browse local files, and restart NAS services",
   "capabilities": [
-    { "id": "nas.shares.list", "tier": "metadata_only" },
-    { "id": "nas.metrics.watch", "tier": "full" },
-    { "id": "nas.files.read", "tier": "full" },
-    { "id": "nas.service.restart", "tier": "full", "confirm": "per_invocation", "max_calls_per_minute": 2 }
+    { "id": "nas.shares.list", "tier": "metadata_only", "used_by": ["view", "watcher"] },
+    { "id": "nas.metrics.watch", "tier": "full", "used_by": ["view", "watcher"] },
+    { "id": "nas.files.read", "tier": "full", "used_by": ["view"] },
+    { "id": "nas.service.restart", "tier": "full", "used_by": ["view"], "confirm": "per_invocation", "max_calls_per_minute": 2 }
   ],
   "components": {
     "view": {
-      "entry": "view.tsx",
-      "runtime": "browser_iframe",
-      "allowed_capabilities": ["nas.shares.list", "nas.metrics.watch", "nas.files.read", "nas.service.restart"],
       "allowed_streams": ["watcher"]
     },
     "watcher": {
-      "entry": "watcher.ts",
-      "runtime": "deno_worker",
-      "allowed_capabilities": ["nas.shares.list", "nas.metrics.watch"],
       "output_schema": {
         "type": "object",
         "properties": {
@@ -453,7 +450,7 @@ M1 and M2 record what was built, including the agent-session exposure model that
 
 **Status — implemented.**
 
-* **Workspace.** Open views are tiles the user can reorder, resize or maximize. A view reports its content height, which the shell treats as untrusted and clamps. Layout is kept in the browser. Views share base styles for plain HTML elements in light and dark, so generated views look consistent.
+* **Workspace.** Open views are tiles the user can reorder, resize or maximize. A view reports its content height, which the shell treats as untrusted and clamps. Layout is kept in the browser. The sizes of tiles are in `packages/core/src/shell.ts`, which the shell, the render check and the guide for agents share. Views share base styles for plain HTML elements in light and dark, so generated views look consistent.
 * **wyco asks, programs tell.** One colour is reserved for wyco's own questions and appears outside view frames, where a view cannot draw. A question raised by a view appears attached to that view; every other question appears in the inbox. Notifications are plain text under the program's name, grouped per program, and never styled as a question. Desktop notifications name the sender and omit the content.
 * **Disclosure.** Approval lists each grant in plain language by its most consequential effect, with the fields its tier withholds blacked out. An update shows changed access first. Previews render every field, reveal invisible characters, and offer the exact JSON.
 * **Sources.** Every source is an MCP server listed in `wyco.yaml`, with its own process. There is no second authoring format. A narrower view that a FieldMask cannot express, such as an unread count, is registered as its own capability with its own labels. A source that fails to start is reported in the shell and does not stop the daemon.
@@ -467,13 +464,13 @@ The original M7 grew to cover several projects. It is now split so that each mil
 | --- | --- | --- |
 | **M6.7: View Toolkit** (done) | Better-looking views, and agents that can tell when a view is broken | Nothing new |
 | **M7: Application Revisions & Trace** | Safe updates, with a record of what changed and who allowed it | M6.5 |
-| **M7.5: Groundwork** | Approvals that still hold when a source changes, and a simpler manifest | M7 |
+| **M7.5: Environments** | Build, approve and run against the same saved contracts, and invalidate their dependents when they change | M7 |
 | **M8: Private State** | Apps that remember what the user enters, without agents seeing it | M7.5 |
 | **M8.5: Combined Applications** | Larger apps made of smaller ones that share information | M8 |
 | **M9: Saved Copies** | One approved template used for many sets of data | M8 |
 | **M10: Send to Agent** | A way to hand an app's data back to an agent, on purpose | M8 |
 
-M8.5, M9 and M10 do not depend on each other. Parts that belong together are combined into one application (M8.5). Connecting separate applications stays an open question (M8).
+1.0 comes after M8, with the work listed under [What 1.0 Needs](#what-10-needs). M8.5 to M10 follow as 1.x. M8.5, M9 and M10 do not depend on each other. Parts that belong together are combined into one application (M8.5). Connecting separate applications stays an open question (M8).
 
 Three decisions belong to an earlier milestone than the feature they serve, because changing them later would mean migrating stored records or private data:
 
@@ -481,12 +478,185 @@ Three decisions belong to an earlier milestone than the feature they serve, beca
 * M8 stores every document under an installation **and a copy**, although only one copy exists until M9.
 * M8 records for each document, from the first write, which sources its data may have come from. This cannot be reconstructed afterwards.
 
+### What 1.0 Needs
+
+**Status — draft.** 1.0 is the first version that people other than its author can rely on. It makes three promises:
+
+* An approval keeps the meaning it had when it was given.
+* Saved applications, what they remember, approvals and history survive an upgrade.
+* The manifest, `wyco.yaml` and `@wyco/sdk` stay compatible until 2.0.
+
+**Who it is for first.** Someone whose agent already uses several MCP servers. They connect those servers to wyco, ask the agent for an application, and go on using it in the browser without the agent.
+
+**M8 is part of 1.0** (decided 2026-12-27). The first plan left it out, because "the tools already hold the data". The first applications that agents built over real sources showed otherwise. A market desk forgot the tickers its user had added, a recorder its incidents, and a news watch which stories it had already reported. No tool holds any of that.
+
+**M8.5 to M10 are not needed,** and follow as 1.x. One set of props for each application is enough to start with (M9). Before 1.0, check that nested applications (M8.5) can be added to the manifest without breaking it.
+
+#### 1. Using the servers people already have
+
+wyco has two jobs here, and only one of them competes with the agent's direct tool calls. So there are two levels, chosen for each server:
+
+| | Connect | Manage |
+| --- | --- | --- |
+| **What the user gains** | Applications in the browser over tools they already use | Control over what the agent itself reads and does |
+| **What happens** | wyco starts its own copy of the server | The agent's direct entry is removed as well |
+| **The agent's direct calls** | Go on as before | Go through wyco |
+| **Command** | `wyco connect` | `wyco wrap`, and `wyco unwrap` to go back |
+
+**Connect comes first.** An agent that can call a tool directly will do so, and for a single answer that is fine. An application cannot: its code reaches tools only through wyco. Anything the user wants to see, keep or use again therefore comes to wyco without taking a tool away from the agent. wyco's own instructions to agents say so, and name the connected sources. Only the names, which the user chose: descriptions are written by the servers.
+
+**What Connect does not promise.** An approval covers the application, not the agent, which can still reach the same server directly. The shell says this beside each connected server, as invariant 1 requires.
+
+**Connecting**
+
+1. Read the agent's settings and list its servers. Start nothing yet. Name the servers that cannot be connected, and why. Connectors hosted by the agent's provider have no entry to read, so the user adds that service to wyco and signs in there.
+2. The user picks servers, and says which ones return private data. A server without an answer counts as private.
+3. Copy the command of each one into `wyco.yaml` and its keys into wyco's saved keys. It is a copy, because an agent can often edit its own settings. If the two differ later, the shell says so.
+4. Start wyco's own copies and collect their tools. wyco cannot attach to a server that the agent has started. Some servers cannot run twice, and are reported like any source that does not start.
+5. Add wyco to the agent's settings, after a backup and after showing the change.
+
+Only the user connects or manages servers, from a terminal or the Trusted Shell. An agent can suggest it, and has no route that does it.
+
+**Managing** removes the direct entry in the same step, with a backup. The agent keeps the tools it knows: the same names and inputs, now offered by wyco. A call that needs the user waits for the answer, instead of returning a request to collect. If a direct entry comes back, the shell names it.
+
+**Two files,** so that collecting tools again never overwrites what the user wrote:
+
+```yaml
+# wyco.yaml: the user's own word, and short
+servers:
+  mail:
+    command: ["npx", "some-mail-server"]
+    secrets: [MAIL_TOKEN]
+    private: true
+```
+
+* **`private: true`** adds `sensitive` to everything the source returns, and takes no other label away.
+* **The other file is generated,** one for each source. It holds the tools with their inputs, hints and output shapes, where each shape came from, and when. M7.5 saves the same facts for each application, to notice when a source changes, so both formats are settled together.
+
+**Where output shapes come from.** Every MCP tool describes its input. That is enough to list, limit, approve and call it. Describing the output is optional, and a view needs it. In this order:
+
+| From | When | Trusted? |
+| --- | --- | --- |
+| The server | It declares an output schema | As its other claims are |
+| The agent | It has seen an answer, usually from a direct call, and sends the shape with its plan | No. It is checked against every real answer |
+| One call that the user runs in the shell | The agent has not seen an answer, or the source is private | It is wyco's own reading of one answer. The user sees the field names before any agent does |
+
+* A tool that answers in prose has the type text. wyco does not guess a structure.
+* A shape grants nothing. Labels, effect and tiers never come from it.
+* Fields that a shape does not mention are left out, also under `full`, until the shape is widened. An answer that does not fit fails the call: the user sees what differed, and the agent learns only that it did not fit.
+* A missing field always fits, and the generated types say that it can be missing. Only the type of what is there is checked. The trial below shows why.
+* A shape covers only fields that someone has seen. A guess about the others is what made answers fail in the trial.
+* A proposed shape belongs to the application that brought it. Others are offered it once a real answer has fitted.
+* One answer does not show everything, such as fields that are sometimes missing or a list that happened to be empty. Later answers can widen a learned shape, and the user sees any new field names first.
+* Names can be data too, as in an object with one entry for each address. The user can mark it as a list of entries, and the names are left out.
+* Only tools without effects are called to learn a shape. wyco never asks an agent to call a private tool for this.
+
+**What is there today.** Neither command exists. A server is written into `wyco.yaml` by hand, and its keys are saved one at a time with `pnpm secret`. On 2026-12-26 a stand-in for an ordinary third-party server was connected that way: no output schemas, few hints, and tools listed in pages. What it showed, with the fixes of the same day ticked:
+
+* [x] An application that was approved once could read mail and send it on, and was never asked about again. wyco did not know that the mail was private. Now a source counts as private until the user says otherwise.
+* [x] `defaults: { labels: ['sensitive'] }`, the example in the README, did not help. It replaced the cautious `external` label, so the sending tool was still not asked about. Now default labels are added.
+* [ ] Remote servers do not work. A `url` in `wyco.yaml` is refused, and the daemon does not start. They need HTTP and a sign-in.
+* [ ] A tool without an output schema has the type `unknown`, and the render check fills it with a made-up piece of text.
+* [ ] Most of the server's tools are not offered to the agent as tools. It has to find them in the catalogue, call `wyco.invoke` and then collect the answer.
+* [x] Only the first page of a server's tools was read.
+* [x] Only the first part of an answer was passed on. An answer of several parts is now a list, with one value for each part.
+* [x] A server that checked whether wyco was still there (`ping`) got no answer. If its message had the same number as a call that was under way, that call failed.
+* [x] A server that stopped stayed unavailable until the daemon restarted, and the shell still listed it as connected. Now the shell says that it stopped, and the next call starts it again. A lost call is never repeated. If a tool changed in the meantime, wyco refuses that tool until the user restarts wyco.
+* [x] Every call failed to a tool whose schema names a newer version of JSON Schema (2019-09 or 2020-12).
+
+**The trial of proposed shapes** (2026-12-26). Six tools of two real servers were called with public data: five of GitHub's and a search for connectors. Each proposer saw one answer, and its shape was then checked against 16 later answers from other inputs.
+
+| Who wrote the shape | Fits as written | Fits if a missing field is fine |
+| --- | --- | --- |
+| A plain rule that reads the one answer | 9 of 16 | 16 of 16 |
+| The local Qwen model, three tries | 27 of 48 | 45 of 48 |
+| The same, told that fields can be missing | 34 of 48 | 45 of 48 |
+| One capable agent (Claude), not told | 16 of 16 | 16 of 16 |
+
+* Nearly every misfit was a missing field. Real servers leave out what is empty, zero or unknown: old commits without an `author`, repositories without a `description`, the last page without an `endCursor`.
+* The other three were one wrong guess, made in each try: the type of a list that the seen answer did not contain.
+* So an agent's shape is good enough to build on, and so is wyco's own reading of one answer. The user's own call stays the exception, for private sources and for tools nobody has called.
+* It was a small trial, mostly of one server. It says nothing about tools whose answers change their structure with the input, or that answer in prose.
+
+**To decide**
+
+* **Decided (2026-12-27):** reading counts as sending, with no exception. An application over private mail asks before every search. Letting a source's own reads through was considered, but wyco cannot check where a tool sends its input: one that opens links can send it anywhere. The user can say so for a tool they know, with `effect: none` and labels without `external` in `overrides`. Connect should offer that as a simple choice.
+* **[OPEN]** Whether an agent may reopen an application with new props without asking. Any application that uses such a tool counts as privileged today, so "show me the issues of that other repository" is a question every time.
+
+#### 2. Approvals that hold
+
+* [ ] M7.5, steps 4 to 6. Compare sources at startup, and when a stopped one starts again. The second is there in a simple form: wyco refuses a tool that changed, until it is restarted.
+* [ ] A manifest that names no tier is refused when there is more than one. Today it gets `full` (T12).
+* [ ] Someone else tries to get past the approvals. F5 was found only by checking the plan, and the private mail in section 1 only by trying an ordinary server.
+
+#### 3. Applications that remember
+
+* [ ] M8, steps 1 to 3 of its order of work. The choice between private and not private cannot wait for a later version: without it, a market desk that remembers its tickers asks before every quote, and a news watch that remembers its stories cannot search at all, because a program cannot ask.
+* [ ] The form of `state` in the manifest and the generated `@wyco/state` module are settled, since both have to stay compatible until 2.0.
+* [ ] Limits for the size of a document and of everything an application saves.
+
+#### 4. Installing and upgrading
+
+* [ ] One command installs wyco without a source checkout. The next one is `wyco connect`.
+* [ ] Saved files carry a format version. An upgrade makes a backup first, and an older wyco refuses newer files instead of misreading them.
+* [ ] An upgrade from a real 0.9 folder is tested, and so is going back.
+* [ ] Tests run for every change, and releases are tagged.
+* [ ] One version number. The root package says 1.0.0 and the others 0.1.0. Use 0.9.0 until 1.0.
+
+#### 5. Loose ends
+
+* [ ] The three smaller faults in M7.5, step 1.
+* [ ] The render check does not blame a view for a busy computer. Under heavy load it called two working test views stuck, and wyco refuses updates whose view it finds broken.
+* [ ] A view can tell that it is waiting for the user (status frames).
+* [ ] The README matches the code. It says that the render check never blocks a view.
+
+#### 6. Fewer questions from agents
+
+Too many questions teach people to click through them, or to go back to calling the tools directly. Two settings help. They affect direct agent calls only (§4), so applications keep their rules, and neither depends on M7.5.
+
+* [ ] **"Let agents read private data without asking".** One switch in the shell for all agents, off by default. For people whose agents run on local models, or who don't mind their provider seeing the data. Private results then reach the agent without a release.
+    * `external`, mutating and destructive calls still ask. A search changes nothing, but its input can carry private data out, whichever model wrote it.
+    * `agent_access: deny` still wins.
+    * Only the user can change it, in the shell. No agent or application can change it or ask for it.
+    * The shell shows that it is on. History records each read as allowed by this setting. Switching it off counts from the next call, and cannot take back what an agent has read.
+    * The setup asks: "Does everything your agents read stay on this computer?" wyco cannot check the answer.
+* [ ] **"Don't ask again for this tool".** Offered with the question before an `external` or mutating call, never for a `destructive` one. The shell lists these choices and can undo them.
+    * It skips only that question. `allow_tiers` cannot be used for it as it is, because it also releases private results.
+    * It is kept apart from `wyco.yaml`, which wyco does not rewrite. `agent_access: deny` there still wins.
+    * It ends when the tool's labels, effect or input schema change.
+
+There is no "allow everything" mode. When an agent's own harness has stopped asking, wyco may be the only one left that does. A switch for each agent can come later, once wyco can reliably tell agents apart.
+
+#### 1.0 verification gates
+
+| Scenario | Required result |
+| --- | --- |
+| Reading without asking | With the switch on, a private read reaches the agent and is in History. A search, a change and a deletion still ask, and a denied tool stays denied. Switched off, the next private read waits for a release. |
+| Don't ask again | The next call of that tool runs, and its private result still waits for a release. Other tools still ask. If the tool becomes `destructive`, it asks again. |
+| First application | Someone who did not write wyco connects two of their own servers and has an approved application open in the browser, with only the README to help. |
+| Connect | The agent's settings gain one entry, wyco, and no other entry changes. The shell says that the agent can still reach the server directly. |
+| Manage and back | After `wyco wrap` and `wyco unwrap`, the agent's settings are the same as before. A managed server that is also back in them is named in the shell. |
+| Private by default | A server whose question was not answered is treated as private. |
+| Collecting again | The generated file changes and `wyco.yaml` does not. |
+| Wrong shape | A real answer that does not fit the agent's shape fails the call. Nothing from the answer reaches the agent. |
+| Private names | No agent sees a field name learned from a private answer before the user allowed it. |
+| Keys | No key value appears in `wyco.yaml`, on screen or in a log. |
+| Private mail | An application that reads mail and sends mail asks before each message it sends, without the user editing `wyco.yaml`. |
+| Steered change | An application that can read what others wrote asks before every change, also with `private: false`, and its program cannot make one. |
+| Stopped source | The shell says that it stopped. The next call starts it again, and other applications go on. |
+| Changed source | A source that adds a label or a stricter effect pauses the applications that use it (M7.5). |
+| Remembering | After a restart, a market desk still has the tickers its user added, and once marked not private it gets quotes without asking. A news watch goes on in the background and does not report the same story twice. |
+| Upgrade | A 0.9 folder opens with the same applications, props, saved data and history, and asks for no new approval. |
+| Daily use | A few weeks with real sources and no new way around an approval. |
+
+**Suggested order.** The faults in section 1 that needed no new design came first, with the trial of proposed shapes. Both are done. Next comes M7.5, while there are few saved manifests to convert, with the generated file as part of it. Then M8, which builds on the saved environments. Then Connect with output shapes, then remote servers, then Manage. Installing and the outside review come last, on the version meant for release.
+
 ### View Toolkit (M6.7)
 
 **Status — implemented.** Before M6.7, views could import only React and RxJS, and an agent learned whether its code compiled but not whether it worked.
 
 * **Charts.** Views may import `recharts`. It is bundled only when it is used, since the frame loads nothing from the network. Series colours are the shared variables `--series-1` to `--series-6`, checked for contrast and colour blindness in light and dark.
-* **Render check.** After a view compiles, the daemon opens it in a headless browser under the same document, sandbox and CSP as the shell. It returns the visible text, the number of lines and shapes drawn, what the view called, and problems: errors, a blank view, a chart without data, text that is hard to read in light or dark, sideways scrolling, an attempt to open another page, and props that are ignored when they arrive late.
+* **Render check.** After a view compiles, the daemon opens it in a headless browser under the same document, sandbox and CSP as the shell. It returns the visible text, the number of lines and shapes drawn, what the view called, and problems: errors, a blank view, a chart without data, text that is hard to read in light or dark, text drawn over other text, sideways scrolling, an attempt to open another page, and props that are ignored when they arrive late.
     * Every capability, stream and prop value is made up from its schema at the granted tier, or supplied by the agent as `sample_data`. The check never calls a source and never reads runtime data or saved props, so its report holds nothing private.
     * The report is mostly advice, because made-up data can look wrong where real data would not. Since M7, one result refuses a submission: a view that shows nothing, stops responding or leaves its page is `broken`. An agent whose view only shows something for particular values supplies them as `sample_data`. Before calling a view broken for being blank or not responding, the check opens a plain view: if the computer is too busy to show even that, the result is `not_checked`, and the submission goes ahead.
     * wyco uses an installed Chrome or Chromium and never downloads one. Without one, the report says `not_checked`, never a pass.
@@ -525,7 +695,7 @@ Three views, each written four times with no library, with each one, and with bo
 
 Keep the existing discover → plan → author → verify → approve workflow. Extend `diffManifestEscalation()`, `DecisionRecord`, and the frozen manifest rather than creating a second permission system.
 
-**The manifest diff decides when to ask.** An update whose manifest adds or widens a dependency (a capability, tier, limit, stream or component) requires Trusted Shell approval. A source-only update, or one that only reduces access, activates without asking. It is still a new revision, recorded in the trace and shown in the shell. The remaining risk is accepted: new code can use existing access differently. Existing per-invocation confirmations still apply after installation.
+**The manifest diff decides when to ask in M7.** M7.5 moves this comparison to resolved Environments. An update whose manifest adds or widens a dependency (a capability, tier, limit, stream or component) requires Trusted Shell approval. A source-only update, or one that only reduces access, activates without asking. It is still a new revision, recorded in the trace and shown in the shell. The remaining risk is accepted: new code can use existing access differently. Existing per-invocation confirmations still apply after installation.
 
 | Identity | Meaning |
 | --- | --- |
@@ -533,7 +703,7 @@ Keep the existing discover → plan → author → verify → approve workflow. 
 | Installation ID | Stable daemon-issued identity for one user's installed application and its active revision. |
 | Revision ID | Immutable daemon-issued identity for a verified candidate, bound to its installation, parent revision, complete normalized manifest, sources and executable artifacts by digest. |
 
-1. **Propose.** Target an installation and its current revision explicitly for updates. Keep draft manifests, generated environments, sources and bundles separate from the active revision. An approved program may continue running during review. Runtime grants, props checks and component dispatch use only the active revision.
+1. **Propose.** Target an installation and its current revision explicitly for updates. Keep draft manifests, generated environments, sources and bundles separate from the active revision. An approved program may continue running during review. Runtime grants, props checks and component dispatch use only the active revision. M7.5 also checks its current dependencies.
 2. **Verify and compare.** Compile and validate the complete candidate. Show the parent and proposed versions, purpose, changed components and source diff, capability grants, tiers, constraints, confirmations, rates, streams, and output and props schemas. Highlight new egress paths. Source comparison is a follow-up, because a decision covers access and not code. Distinguish daemon-computed changes from the agent's description. Show first-install authority in full.
 3. **Decide, when the diff requires it.** Bind the user's decision to the exact candidate and parent. Editing a candidate invalidates its pending approval. Reject stale approvals if another update has activated. Declining an update leaves active code and grants untouched, and returns the draft to the active revision, so that a later small fix does not ask for the declined access again. A newer draft is kept. Agents can see that the last update was declined. Ordinary props updates follow runtime policy without creating revisions.
 4. **Activate.** Stop old components, recheck the parent and artifact digests, then atomically switch the active revision and record activation. Revoke old component sessions and subscriptions. On failure, preserve the previous revision and resume prior service where possible. Recovery after interruption must select one complete revision. Restoring an installation does not implicitly start a stopped program.
@@ -541,11 +711,12 @@ Keep the existing discover → plan → author → verify → approve workflow. 
     * The update that granted an access is the last one that widened it, by the same rules that decide when to ask. It is worked out from the saved revisions, not from the log, for the application as a whole and for each component. If an older revision is damaged, or the source is not connected, the shell says nothing instead of guessing.
     * A call is recorded once it is allowed and before it runs, because a call that fails may still have had effects. Refusals are recorded with a reason, never with the input. A call from an ended session is refused but not recorded, because the daemon no longer knows whose it was.
     * Records of agents' own calls have no revision. Records from before M7 have none either.
+    * A decision names who made it and who had asked. Only the shell's credential counts as the user. A revision keeps who submitted it, so the answer survives a restart. The name an agent gives itself is a label and proves nothing. Records from before 2026-12-26 name the app or the agent, also where the user decided.
 
 * **Bind callers at the daemon.** Build on the shell and agent roles from M6.5. Bind iframe and worker requests to host-issued installation, revision and component sessions. Caller-supplied IDs or confirmation flags alone carry no authority. Restrict browser origins and apply the same checks to subscriptions and capability calls.
 * **Sessions.** The daemon issues a session for each open view and each running program. A call names only its session, and the daemon looks up the application, component and revision.
     * The shell gets a session only for the exact view it loaded, and only while that is the one in use. A program gets its session when it starts. The view's own code never sees its session.
-    * A session ends when an update changes the component's code or access, or when the view closes or the program stops. An update that leaves the component as it was does not interrupt it: the session goes on in the new revision.
+    * A session ends when an update changes the component's code or access, or what the user is asked before its calls. It also ends when the view closes or the program stops. Any other update does not interrupt it: the session goes on in the new revision.
     * Ending a session stops its streams, withdraws what it was asking the user, and cancels anything the user allowed that it had not done yet. A call that already started is not interrupted.
     * What the user confirms counts for the session that asked, not for other copies of the view.
     * Sessions are kept in memory. After a restart, a view that is still the one in use gets a new one.
@@ -556,8 +727,7 @@ Keep the existing discover → plan → author → verify → approve workflow. 
     * An open view reloads when it changes, unless the user is in it or has entered something. Then the shell offers to reload it.
     * Slots are internal. Generated code and agents do not see them, and they carry no user data, unlike `Signal<T>`.
 * **Existing apps.** Import each approved app as the first revision of a new installation, without asking again: its approval already covers the manifest and not the source. An app that was never approved stays a candidate.
-* **One list of components.** `components` becomes a map from a name to a component, and `runtime` says whether it is a view (`browser_iframe`) or a program (`deno_worker`). Revisions, sessions, sources and the trace use the name. Existing manifests are already valid: their entries are named `view` and `watcher`. An application holds at most one of each. One that needs more contains other applications (M8.5).
-* Keep approval status separate from execution status.
+* **Component names.** An application has at most one `view` and one `watcher`. Combined applications qualify these names by path (M8.5).
 
 #### M7 verification gates
 
@@ -573,28 +743,33 @@ Keep the existing discover → plan → author → verify → approve workflow. 
 
 * Shell history with side-by-side source comparison.
 * Before and after previews. Open the active and proposed views side by side on the same made-up data, reusing the M6.7 render check, so the user can see an update as well as read its changes. Label the data as made up. The previews make no real calls.
-* Restore a prior revision, asking only if its manifest needs more access than the active one.
+* Restore a prior revision as a new proposal against current dependencies and active access (M7.5). A past approval alone cannot reactivate it.
 * **[OPEN]** Release-label ordering and retention periods for historical artifacts and the audit log. The log only grows. The daemon keeps the latest 5000 records in memory.
 * **[OPEN]** Scheduling and automatic restart policy for programs.
 
-### Groundwork (M7.5)
+### Environments (M7.5)
 
-**Status — started.** The four faults F1 to F4 are fixed, and the daemon's files are sorted. M8 stores private data according to what an approval said. First, an approval has to mean the same thing the day after, and the manifest should say each thing once. There is nothing new to see here, except an app that pauses when one of its sources changes. The evidence for each item is in [current-state.md](current-state.md), by the number given.
+**Status — design draft.** The five fixes in step 1, the file moves in step 2 and the list of access in step 3 are complete. Remaining cleanup is listed below. The first part of step 4 is done: Environments are saved, but nothing goes by them yet. The rest of steps 4–6 describes the proposed change to M7. See [current-state.md](current-state.md) for the implementation and the original findings.
 
-Work in this order. Each step can be committed on its own.
+An agent asks for access in a manifest. The daemon resolves what that access means into an immutable **Environment** for each component. The compiler, approval screen and gate use that same record. A source can change while every line of application code stays the same. The daemon must then know which builds, decisions and running sessions still hold.
+
+For example, changing the colours of a NAS dashboard makes a new revision with the same Environments. Changing the effect of its fan control can require a decision with no code change. Removing the watcher's access to private files can require a fresh view even when the view still builds and needs no new permission.
 
 #### 1. Keep the promises made today
 
-F1 to F4 are fixed:
+F1 to F5 are fixed:
 
 | Fault | What was wrong | Fix |
 | --- | --- | --- |
 | F1 | An app's own input limits could replace the user's `pattern`, `enum` or `const`. | Check the input against each set of limits in turn. Use the merged one only for the types agents see. |
-| F2 | `defaults.labels` in `wyco.yaml` did nothing for real sources, and `defaults.effect` could hide a `destructive` tool. | The user's defaults replace wyco's guess, and never lower what a source declares about itself. |
-| F3 | A wider tier could go live without asking, because it depended on the order in which the tiers were written. | Compare what the two tiers show, and ask unless the old one showed all of it. No order has to be trusted. |
+| F2 | `defaults.labels` in `wyco.yaml` did nothing for real sources, and `defaults.effect` could hide a `destructive` tool. | The user's defaults never lower what a source declares about itself. Default labels are added to wyco's guess, and a default effect replaces it. |
+| F3 | A wider tier could go live without asking, because it depended on the order in which the tiers were written. | Compare what the two tiers show, and ask unless values that looked the same under the old one still do. No order has to be trusted. |
 | F4 | Two application IDs could share a folder, so planning one could hide the other. | A new ID uses only characters that are safe in a file name, and is refused if it leads to another application's folder. |
+| F5 | An open view kept private values from the program, and could send them out unasked once an update dropped the private input. | End a session when an update changes what the user is asked before its calls, and drop what the replaced program sent. This is the part of step 6 that updates need today. |
 
-Still to do: the three smaller faults listed there, a lost capability reported as an internal error, a program's lost last value, and a network failure shown as an update. Also let the history say who decided (T11): today an approval is recorded as the app's own act. Step 4 relies on it.
+The history also says who decided and who had asked (T11), which grants (step 4) rely on.
+
+Still to do: the three smaller faults listed there, a lost capability reported as an internal error, a program's lost last value, and a network failure shown as an update.
 
 #### 2. Sort the daemon's files
 
@@ -602,7 +777,7 @@ Still to do: the three smaller faults listed there, a lost capability reported a
 
 #### 3. One list of access
 
-The application holds the grant, and each grant names the components that use it. This replaces `allowed_capabilities`, which repeated the list for each component.
+**Done.** Each requested capability names the components that use it. Only a decision for the installation can grant it. This replaces `allowed_capabilities`, which repeated the list for each component. This excerpt shows only the access declarations.
 
 ```json
 {
@@ -615,26 +790,125 @@ The application holds the grant, and each grant names the components that use it
 }
 ```
 
-* **Why not one grant for all.** `nas.fan.setTargetTemp` runs without asking when the user presses a button. The program that watches the NAS must not get it as a side effect.
+* **Why not one grant for all.** `nas.fan.setTargetTemp` may be available to the view alone. That limits which code can act. A view can also call it on a timer. Require shell confirmation if each action needs consent.
 * **Why not a grant for each component.** The user approves an application, not its parts, and would read `nas.shares.list` twice.
 * **`used_by` cannot be empty,** so an application cannot ask for something that nothing uses. Naming a component that does not exist is an error.
-* **Widening.** Adding a component to `used_by` asks the user, as widening `allowed_capabilities` does today.
+* **Widening.** Adding a component to `used_by` asks the user. Taking one away doesn't, also for a capability with an effect, and leaves the other component's session alone.
 * **`entry` and `runtime` are implied** by the names `view` and `watcher`, and may be left out.
-* **Existing manifests** are read as before and turned into the new form when they are next revised. A grant that nothing uses is dropped. Neither widens access, so neither asks.
+* **Existing manifests** are converted each time they are read. Saved files and their digests stay as they are, and the next revision is saved in the new form. The format change alone never asks.
+* **An unused grant from the old form** is kept with an empty `used_by`. Nothing can call it, but it still counts for what the user is asked, so reading an old application never makes it ask less. Its next manifest has to leave the grant out. That removes access like any other update (M7), and is safe: no component could read through it.
+* **The old form is refused** in new manifests, with an answer that says what to write instead. The daemon's own instructions to agents use the new one.
 
-#### 4. A source that changes
+#### 4. Resolve once, save the result
 
-Today an approval stores names, and the source decides later what they mean. A tool that becomes `destructive` keeps running unasked, and a tier can come to cover more (T1). The history changes with it: past updates are compared by what the names mean now, so the same record can credit a different update after a source changes.
+**First part done (2026-12-27).** Every update is saved with an Environment for each component, next to the checks wyco already had. Those checks still decide.
 
-* **Save the meaning.** Each revision keeps what its capabilities meant when it was approved: shape, labels, effect, the tiers in use, and schemas.
-* **Compare at start.** When a source connects, the daemon compares what it says with what the active revisions of the apps that use it saved. A source that is offline has not changed. Revisions from before this step take what their sources say at the first start after the upgrade, since nothing older is known.
-* **What counts.** Any change to the labels, effect, shape or tiers that an app uses. A changed schema counts only if the app no longer builds against it.
-* **Pause.** The app's program stops and its view does not open. In its place the shell shows which capability changed, from what to what, and three ways on:
-    * *Accept it as it is,* if the code still builds. The user approves the new meaning.
-    * *Have it revised.* An agent submits a new revision for the new meaning.
-    * *Undo the change in the source.* wyco cannot do that. If the source goes back to what was approved, the app resumes without asking.
-* **A new chain.** The first two start a new chain of revisions with a full approval, because the old ones were allowed under another meaning. It begins with a reference to the revision it came from. The installation stays the same, so saved data (M8) and its record of sources survive.
+* **The ID is the digest of the content,** in JSON with sorted keys and a `format` number, so a record can't change and equal contracts share one. The IDs are part of the revision's digest. Records are saved, and read back, before the revision that names them.
+* **Rewording changes nothing.** Titles, descriptions, examples and comments are left out of schemas, and the order of `required`, `enum` and `type` doesn't count. A field that the tier holds back is not in the record at all, so a change to it doesn't count either.
+* **What a call asks is saved with its reason,** `sensitive` or `untrusted`, and never with the name of a capability that only another component uses.
+* **A stream carries the labels of everything its program may read.**
+* **`declared` keeps what the source said** apart from what applies. A setting in `wyco.yaml` changes only the second, so the two kinds of change can be told apart.
+* **Compared.** For ten combinations of apps and settings, a component rebuilt from its saved record alone gets the same types, questions, passed-on values and input checks as today.
+* **At the start,** wyco prints each capability that is no longer as it was approved. A source that is offline is left out.
+* **The approval screen marks a question that changes** because of something else in the update. Adding a news feed makes the fan control ask every time, and the fan stood under "Access that stays the same".
+
+**Left in this step:**
+
+1. Give updates from before this an inferred record, kept apart, that says it was inferred.
+2. Switch builds, the approval screen and the gate to the saved record together. From then on a lost or damaged record stops the app. Today it is only reported.
+3. Save with each decision where every kind of access came from.
+
+| Record | What it keeps |
+| --- | --- |
+| Manifest | The author's request, including purpose and which components use each capability. |
+| Environment | The resolved contract of one component. Identical contracts can share a record across revisions and installations. |
+| Revision | The immutable manifest, sources, component Environment IDs and executable artifacts. Include the IDs in the revision digest. |
+| Installation decision | The existing activation or refusal record, extended with the basis for access. A grant belongs to this installation alone. |
+| Session | One running component, bound by the daemon to its installation, executable, Environment and current protections. |
+
+**What goes into an Environment**
+
+* The component role and interfaces it consumes or provides, including props, allowed streams, their producers and output schemas. Include the source labels that can reach a consumer through a stream.
+* For each capability, its configured source identity, capability ID, call shape, schemas, selected tier and actual projection, labels and effect. Preserve the origin of source declarations and user overrides separately. Exclude credentials.
+* The applicable input constraints, rate limits and confirmation rules. Resolve application-wide obligations before deriving component access. A view may have to confirm an external call because of a watcher even though it cannot call the watcher's source. Include the reason without exposing that source as a callable import.
+* From M8, document interfaces and access modes. Keep values, live provenance, counters, user privacy choices and pending decisions outside the shared record.
+
+Use a versioned canonical encoding and hash its contents. Normalize sets and defaults while preserving meaningful order. Exclude descriptions, generated declarations and build tool versions from contract identity. Keep presentation text with the decision where needed for history. Persist and verify referenced records before publishing the revision. A missing or corrupt record blocks execution. Never reconstruct a missing approval from today's catalogue.
+
+**One authoring and execution path**
+
+1. **Plan.** Normalize the manifest and resolve all components against one registry and configuration snapshot. Return declarations generated from the result. The agent can propose changes but cannot select an approved Environment by supplying its ID.
+2. **Build.** Use the planned records for declarations, shims, validation and preview. Record source, Environment and toolchain identities for reproducible build selection. If dependencies change during the build, resolve again before accepting the result. Return updated declarations if the author must adapt.
+3. **Decide.** Compare the complete proposed set against the active set, including connections between components. Bind the shell answer to the installation, parent, candidate digest and displayed policy. Recheck them at activation. A stale answer cannot authorize a replacement.
+4. **Record.** For each capability and component, carry forward the decision that established access or point to the new decision that widened it. Record requester, deciding party, reason and time. Store these references with the installation decision so the shell can explain an old grant offline. Publish the active revision and decision together through the existing slot.
+5. **Run.** Resolve the session against the current slot on every call and subscription. Enforce scope, each input restriction independently, confirmation, rate and projection. Check source output against the contract before delivery. Fail closed on a mismatch and keep raw errors local. Direct agent calls still follow §4.
+
+**Automatic updates.** Compare with the active revision, never the union of past grants. A source-only edit keeps the existing access. A proven restriction inherits its origin. Removing write and later restoring it asks again. Preserve M7's explicit review cases, including changed action grants and watcher output schemas. If containment is unknown, ask. A projection is safe to substitute automatically only if values indistinguishable under the old projection remain indistinguishable under the new one. For example, an optional field alone need not reveal whether the object has any other fields.
+
+**Example.** The user approves revision 1 with view Environment A and watcher B. Revision 2 restyles the view, reuses A and B, and replaces only the view session. Revision 3 removes a private input from B. Recompute the view's obligations too. If external calls would now ask less often, retire the old view before allowing calls under the new rules. The original decision still explains the retained grants.
+
+**The gate uses the approved Environment.** A call is cut down to the approved tier's fields, whatever the source now calls by that name. For labels and effect it goes by both the approved and the current ones: every label of either, and the stricter effect. A source that stops calling something `sensitive` therefore removes no protection.
+
+**The user's settings are not a source change.** What `wyco.yaml` says is the user's own word. It applies at the next start, in either direction, and pauses nothing. An environment notes which parts came from there. Resolve these changes before issuing sessions, record the configuration basis and preserve the old snapshot. Apply source drift checks independently. A simultaneous source change cannot inherit the authority of a settings edit.
+
+#### 5. A source that changes
+
+On startup and reconnect, find the Environments that depend on the changed source, capability or projection, then their active and waiting revisions. Follow stream dependencies too. Rebuild this lookup from saved records at startup. A scan suffices initially. Unrelated tools on the same server need no work.
+
+Before admitting calls under changed metadata, mark affected bindings unavailable to the gate. Compare against the saved contract. Decide independently whether the code builds, whether the grant still applies and whether live execution can continue. A hash difference triggers comparison. It cannot decide consent.
+
+| The source changed | Code | Approval |
+| --- | --- | --- |
+| A description | Still valid | Still valid |
+| A label removed, or a milder effect | Still valid | Still valid. The approved meaning still applies |
+| A label added, or a stricter effect | Still valid | **Ask again** |
+| The shape | Has to be revised | **Ask again** |
+| A schema | Rebuild against the changed interface. A failed build requires revision | Still valid within the approved projection, constraints and effect. Review any other widening |
+| A named field list changes | Keep projecting the saved fields if the schema still supports them | Still valid for that projection only |
+| A capability or tier removed | Has to be revised | Nothing to ask |
+
+* **`full` means everything,** including fields that the source adds later. For a tool whose shape was proposed or learned, it means everything in that shape. The approval screen says so. Someone who wants a fixed list chooses a tier with fields.
+* **Offline is not a change.** Keep the old contract and refuse calls to unavailable sources. Compare before the first call on reconnect.
+* **Compatible rebuild.** Where the effective contract is unchanged, reuse the Environment. If a compatible schema requires a different Environment or executable, save a successor revision with the same source and a policy decision. Never edit an old revision. Recheck waiting proposals too. Repeated reconnects with the same contract create no further revision.
+* **Pause.** If the code or the approval no longer holds, the program stops and the view does not open. Other applications go on. In its place the shell shows which capability changed, from what to what, and three ways on:
+    * *Accept it as it is,* if the code still builds. The user grants the new environments.
+    * *Have it revised.* An agent submits a new revision for them.
+    * *Undo the change in the source.* wyco cannot do that. If the source goes back, the old environment matches again and the app resumes without asking.
+* **A new chain.** The first two start a new chain of revisions with a full approval. It begins with a reference to the revision it came from. The installation stays the same, so saved data (M8) and its record of sources survive.
 * **Agents** are told that the app is paused and which capability changed. Capability descriptions are theirs to read already.
+* **Migration.** For pre-M7.5 installations only, associate the first available contracts with the legacy revision in a separate migration record. Mark the baseline inferred and earlier meaning unknown. Keep the original digest intact. Defer missing sources until they connect. This exception never repairs a damaged M7.5 record.
+* **What this cannot see.** wyco compares what a source says about itself. A source that behaves differently without saying so goes unnoticed.
+
+#### 6. Invalidate running dependents safely
+
+An Environment records what code may read. A running view can remember what it already read. Losing a permission cannot make those earlier values easier to send.
+
+* Before publishing weaker protections, block affected sessions, withdraw pending and unused confirmations, end subscriptions and discard buffered emissions from the affected producer, even if it has already stopped. Reject late deliveries from the old binding. An action already dispatched may finish. Never replay it automatically.
+* Compare executable identity, resolved access and effective protections when deciding whether a session survives. A focused outdated view may remain visible with calls disabled. Require a fresh execution context before applying weaker rules. Preserve unaffected sessions. Restart only a previously running program.
+* Bind pending props to the intended receiving view and policy. Withdraw the request if replacement code would receive it, even if the schema still fits.
+* Keep validity separate from immutable history. Recheck current dependencies on recovery before opening a session. A failed replacement leaves the previous revision selected, paused if its own assumptions no longer hold.
+
+**Implementation order.** First persist resolved records alongside the current declarations and compare both paths on fixtures (done). Next switch builds, disclosure and the gate together. Carry the grant origins forward at activation. Finally enable reconnect checks and session invalidation together, then retire the old lookup paths. Keep legacy import isolated.
+
+**What this replaces**
+
+| Today | M7.5 |
+| --- | --- |
+| `generateComponentEnvironment` reads the live registry to produce types | Resolve the Environment once. Render declarations and runtime bindings from it. |
+| Manifest comparison, `widensAccess` and a reverse walk in `grantedBy` | One comparison supplies the approval reasons and the origins to persist at activation. |
+| Separate tier interpretations in projection, type generation and shell disclosure | One projection description with shared examples for values, types and the shell. |
+| Per-call registry scans for application labels and a component key recomputed from source and grants | Compute static obligations and component identity at resolution. Check current bindings, dynamic protections and quotas at use. |
+| A second frozen manifest in app metadata and one `lifecycle` flag | Read legacy metadata on import. Derive installation and waiting status from the slot, validity from dependencies and liveness from the supervisor. |
+
+Keep the revision store, slot, session registry, decision log and one-use approval broker. Extend their existing records. No separate permission tree, transition store or second approval service is required.
+
+#### Later: new combinations
+
+The risk is often in a combination: reading private files is fine, and so is sending to the web, but one application with both can send the files out. Grants record which capabilities were allowed together. The approval screen could use that to say "You have allowed each of these before, but never together".
+
+* **It informs the question and never answers it.** Allowing A with B, and B with C, says nothing about A with C. Another application always asks.
+* **Capabilities joined by shared state count as one combination** (M8.5). Otherwise two harmless applications could form the risky one between them.
+* **[OPEN]** Whether the user can turn a combination into a standing rule, so that it needs no question. Not before the number of questions becomes a problem.
 
 #### M7.5 verification gates
 
@@ -643,18 +917,28 @@ Today an approval stores names, and the source decides later what they mean. A t
 | The user's limits | With `pattern: ^/media/` in `wyco.yaml`, no manifest gets another path through. |
 | Background program | A program cannot call a capability that only the view uses, by declaration or by a forged request. |
 | Existing apps | An approved app with `allowed_capabilities` opens, and revises to the new form, without asking. |
-| Worse meaning | A capability becomes `destructive`, or a tier gains a field. Every app that uses it is paused before its next call. Others are not. |
+| Worse meaning | After a source connects and says that a capability is now `destructive`, every app that uses it is paused before its next call. Others are not. |
+| Redefined tier | A source adds a field to a tier with fields. Apps approved before do not receive it, and are not paused. |
+| Dropped label | A source stops calling a capability `sensitive`. External calls of an app that uses it still ask. |
+| Reworded | A source changes only a description. Nothing is paused or asked. |
+| Shared environment | Two apps use the same environment. Approving one does not approve the other. |
 | Change undone | The source returns to its old meaning. The app resumes without a new approval. |
 | Accepted | After accepting, the history shows a new chain, the revision it came from, and who allowed what. The answer for the old chain does not change. |
 | Offline source | Restarting without the source pauses nothing. |
+| Edit and restrict | Restyling reuses both Environments. Removing write then adding it back asks again. The shell can trace each retained grant offline. |
+| Scope of invalidation | A change to a tool no component uses leaves all sessions alone. A changed schema that builds within its grant creates at most one successor on repeated reconnects. |
+| Surviving view | Remove a watcher's sensitive input while a focused view holds its last value. The old view cannot send under weaker rules. A new view cannot replay it, even if the watcher had already stopped. |
+| Stale answers | A source changes during review or a view is replaced while props await approval. The old answer cannot authorize the changed target. |
+| Projection | For objects with optional fields, selecting one field need not reveal existence. For strings, count cannot distinguish empty from nonempty. Both changes to `exists` require review. |
+| Recovery | A missing saved Environment blocks execution. A legacy import records its inferred baseline once and never invents earlier approvals. |
 
 ### Private State (M8)
 
-**Status — planned.** An application can remember what its user enters. An agent can build and later revise it without seeing that information. The manifest defines what the application may retain. Private values belong to the installation and survive changes of revision, daemon restart, and change of authoring agent.
+**Status — planned for 1.0,** apart from step 4 of the order of work. An application can remember what its user enters. An agent can build and later revise it without seeing that information. The manifest defines what the application may retain. Private values belong to the installation and survive changes of revision, daemon restart, and change of authoring agent.
 
 #### Must-do — typed documents for views and programs
 
-Add optional top-level `state` to `ApplicationManifestSchema`. Each named document has a JSON Schema, and `used_by` says which components may `read` or `read_write` it, as it does for capabilities (M7.5). Access defaults to none. Reject undeclared references, unknown modes and names that cannot be mapped unambiguously to generated exports. The manifest declares documents but never holds their values.
+Add optional top-level `state` to `ApplicationManifestSchema`. Each named document has a JSON Schema, and `used_by` says which components may `read` or `read_write` it, as it does for capabilities (M7.5). The documents a component may use, with their schemas and access, are part of its environment. Access defaults to none. Reject undeclared references, unknown modes and names that cannot be mapped unambiguously to generated exports. The manifest declares documents, and may give one a starting value. It never holds what was saved.
 
 All of an application's data is held in documents. The only difference is who writes them:
 
@@ -687,6 +971,7 @@ A view can edit a monthly budget while a background program observes it and reco
         "required": ["limit", "spent"],
         "additionalProperties": false
       },
+      "initial": { "limit": 0, "spent": 0 },
       "used_by": { "view": "read_write", "watcher": "read" }
     },
     "lastChecked": {
@@ -698,9 +983,10 @@ A view can edit a monthly budget while a background program observes it and reco
 }
 ```
 
-Generate a component-specific `@wyco/state` module using ordinary TypeScript and RxJS. For example, a view can derive what is left with `budget.changes$.pipe(map(b => (b?.limit ?? 0) - (b?.spent ?? 0)))`. Only the view gets a writable budget. The following API illustrates the required semantics. Exact names remain open.
+Generate a component-specific `@wyco/state` module using ordinary TypeScript and RxJS. For example, a view can derive what is left with `budget.changes$.pipe(map(b => b.limit - b.spent))`. Only the view gets a writable budget. The following API illustrates the required semantics. Exact names remain open.
 
 ```ts
+// `undefined` only for a document without a starting value
 interface ReadableState<T> {
   readonly changes$: Observable<T | undefined>;
   get(): Promise<T | undefined>;
@@ -716,10 +1002,14 @@ interface WritableState<T> extends ReadableState<T> {
 
 The daemon still checks a revision number on every write, but generated code does not handle it: the runtime remembers the last one the component saw and sends it along. It also sends a component's writes one after another, so that moving a slider does not conflict with itself. `update` is for values that several components write, or that grow, such as a list of alerts. Without it, every such write would need its own loop.
 
+* **Starting values.** `initial` is what a document holds until something is saved in it, such as the first tickers of a watchlist, so its readers never see it empty. It has to fit the schema, and only documents with the writer `app` can have one.
+    * **It never replaces what was saved.** It is not written to the document. An update that changes it shows only in documents nobody has written to, and a document the user deletes goes back to it.
+    * **Changing it asks nothing,** because the agent wrote it and it gives no access. No answer to an agent says whether it is still in use, since that would tell whether the user has saved something.
+    * **Whether there is one belongs to the environment,** because the generated types depend on it. The value does not.
 * **Props are an agent document.** `props_schema` stays as the short form: it declares one document with `writer: "agent"`, which the view receives as its React props. Agent updates follow the props rule in §4. The view follows changes like any other document, so data that arrives late needs no special handling.
 * **Programs write documents.** A program gives views its results through state, so new programs need no `output_schema` and new views no `allowed_streams`. Both keep working in existing apps, including the replay of recent output. A program that needs a history, such as a list of alerts, saves a list.
 * **Address.** Store each document under its installation, copy and name. Issue one default copy per installation and bind component sessions to it. Nothing in the generated API mentions copies. A fresh install with the same manifest ID starts empty.
-* **Read and observe.** A subscription emits the current committed value, then subsequent commits in order without a gap. An absent value is `undefined` in TypeScript, distinct from JSON `null`. Use an explicit absence marker on the wire. Unsubscribe on unmount, stop or revocation.
+* **Read and observe.** A subscription emits the current committed value, then subsequent commits in order without a gap. An absent value is the starting value, or `undefined` in TypeScript if there is none, distinct from JSON `null`. Use an explicit absence marker on the wire. Unsubscribe on unmount, stop or revocation.
 * **Commit.** Each document has its own revision counter, managed by the daemon and independent of application revisions; a write never creates an application revision. The daemon checks the active component grant, schema, size limits and expected revision on every write. Commit the value, incremented revision, provenance and trace metadata together before publishing. Reject stale writes with a conflict so the caller can reread. Never silently overwrite a concurrent edit. A write grant permits replacement of the whole document. Explain this scope at approval.
 * **Evolve.** Preserve compatible values across updates. Reject activation if retained values fail a proposed schema, including when a removed document is declared again. Removing a declaration revokes access and retains the data. M8 can ship without automatic migrations.
 * **A changed schema always asks.** An update that changes the schema of a document written by the app needs a decision, even if it widens nothing. Otherwise an agent could learn a saved value by guessing: submit a schema that only one value fits, and see whether the update goes live. The agent is told that the update waits, whatever the data. Only the shell shows whether the saved values fit, and an update that cannot be activated for that reason looks to the agent like one that was not allowed.
@@ -729,10 +1019,12 @@ The daemon still checks a revision number on every write, but generated code doe
 
 These ship with the first stored value. None can be added later.
 
+**Reuse the component Environment.** Generate document imports and enforce read and write modes from the same entries. A schema or mode change goes through M7.5. A value edit advances only the document counter. When provenance or a privacy choice changes, recompute the affected sessions' protections before delivering the new value or accepting another external call. Apply stricter rules immediately. If rules relax, retire readers that may still hold earlier values. Neither case needs a new build or an agent-visible change to the Environment ID.
+
 * **Separate storage and recall.** Use a daemon-owned private store outside the recallable application record. Agents may retrieve declarations, generated types, implementation and agent-written documents. Exclude private values, value-derived previews, runtime emissions and raw validation errors from MCP, list/open responses, agent events and diagnostics. Keep state activity out of agent-visible app timestamps. The v1 ambient-access limitation still applies.
 * **Check every access.** Apply M7's component sessions to state reads, writes and subscriptions.
 * **Let the user see and delete it.** The shell shows what each app has saved, and can delete one document or everything an app holds, including documents that no revision declares any more. Deleting takes a separate decision, names what goes, and cannot be undone. Agents are not told.
-* **Preserve information flow.** Privacy applies to the application as a whole, like the rules in §4: any private data makes every external call ask. In a combined application it applies to the parts that share state (M8.5). Treat state access as privileged even with zero capabilities, and an app with saved state as privileged for props updates (§4). Keep a record with each document of every source that the components writing it could read, with their labels. An app's rules use the records of all its documents together. They are kept apart from the first write because M8.5 needs them for each document, and one record could not be split later. Keep them across edits, restarts and upgrades, and include it in daemon-minted signals and application DIFC checks. If a record is incomplete, assume sensitive and untrusted. Removing the original capability must never make retained information safe to send externally.
+* **Preserve information flow.** Privacy applies to the application as a whole, like the rules in §4: any private data makes every external call ask, and any untrusted data makes every change ask. In a combined application it applies to the parts that share state (M8.5). Treat state access as privileged even with zero capabilities, and an app with saved state as privileged for props updates (§4). Keep a record with each document of every source that the components writing it could read, with their labels. An app's rules use the records of all its documents together. They are kept apart from the first write because M8.5 needs them for each document, and one record could not be split later. Keep them across edits, restarts and upgrades, and include it in daemon-minted signals and application DIFC checks. If a record is incomplete, assume sensitive and untrusted. Removing the original capability must never make retained information safe to send externally, or safe to act on.
 
 #### Must-do — let the user label what they enter
 
@@ -742,7 +1034,7 @@ For each app that writes state and makes external calls, the shell offers one ch
 
 It is one choice for each app because one private document is enough to make every external call ask. A choice for each document would have no effect until all of them agreed.
 
-* **It covers what the user enters.** If the app can read a sensitive source, such as mail, or its saved data may have come from one, it keeps asking whatever the user chose, and the shell names the source. `untrusted` labels always stay.
+* **It covers what the user enters.** If the app can read a sensitive source, such as mail, or its saved data may have come from one, it keeps asking whatever the user chose, and the shell names the source. `untrusted` labels always stay, so an app that may have saved what others wrote keeps asking before every change.
 * **Only the user chooses.** The manifest may suggest an answer, which the shell shows as the agent's suggestion. The choice is stored outside the manifest. No agent-facing route sets it or reports it.
 * **It resets when the saved data changes.** An update that adds a document written by the app, or changes the schema of one, makes the app private again, and its approval offers the choice again.
 * **A new destination is shown.** When an update adds an external capability to an app marked not private, its approval says that what the user enters can be sent there without asking.
@@ -757,10 +1049,10 @@ Start with plain files, not a database. One file for each document holds its val
 
 #### Order of work
 
-1. Documents, storage and the whole privacy boundary, with an update refused if it changes the schema of a document that holds data.
-2. Seeing and deleting saved data. The first release needs both 1 and 2.
-3. The choice between private and not private.
-4. Updates that change the schema of a document that holds data.
+1. Documents, storage and the whole privacy boundary, with every update refused that changes the schema of a document the app writes. Whether the document holds data makes no difference, because the refusal would tell the agent.
+2. Seeing and deleting saved data.
+3. The choice between private and not private. 1.0 needs 1 to 3.
+4. Updates that change the schema of such a document. Until then, an agent that needs another shape adds a new document.
 
 #### M8 verification gates
 
@@ -768,6 +1060,7 @@ Start with plain files, not a database. One file for each document holds its val
 | --- | --- |
 | Cross-agent journal | Create a zero-capability journal, enter a distinctive private value, restart, then have another agent add a calendar view. The shell displays the original entry. No agent-visible response, diagnostic or audit payload contains it. |
 | Watchlist | The Markets ticker list survives a reload and a source-only update, and no agent can read it. |
+| Starting value | A new watchlist shows the tickers from the manifest. Once the user removes one, neither a restart nor an update with other starting tickers brings it back. After the user deletes the saved list, the starting one shows again. |
 | Not private | With the app private, a quote asks and the prompt says why. Marked not private, quotes run without asking, and an agent still cannot read the watchlist. |
 | Real private source | An app marked not private asks again as soon as it gains a sensitive source, and still asks after that source is removed. The shell names it. |
 | Reset | An update that adds a field to a saved document makes the app private until the user chooses again. An agent cannot make or see the choice. |
@@ -779,6 +1072,7 @@ Start with plain files, not a database. One file for each document holds its val
 | Guessing | An agent that submits schemas to test a saved value gets the same answer whether or not the value fits. |
 | Deletion | After the user deletes an app's saved data, neither the app nor the files on disk hold it, and no agent-visible response changes. |
 | Retention and DIFC | Remove a data source, restart and add an external sink. Retained sensitive and untrusted data still triggers typed confirmation. An incompatible schema cannot destroy the original values. |
+| Dynamic privacy | A write adds sensitive provenance. The next external call asks, with no rebuild, changed declaration or agent-visible activity. |
 
 #### M8 follow-ups and open questions
 
@@ -787,6 +1081,7 @@ Start with plain files, not a database. One file for each document holds its val
 * Extend the NAS demo with editable thresholds, persisted alert acknowledgements and notification deduplication across restarts.
 * **[OPEN]** Encryption at rest and key recovery, quota defaults, and retention periods for orphaned documents.
 * **[OPEN]** Exact generated state API, fine-grained collection updates and multi-document transactions.
+* **[OPEN]** Files, such as photos the user adds. No application has needed one yet. Until then, `state` only has to be able to take them later without breaking. The starting point is: a named collection instead of a directory, handles that wyco gives out while the application runs and checks on every load, and nothing about the files in an Environment, which agents can see and applications share. Files that an agent supplies, such as icons, belong to the revision like its source.
 * **[OPEN]** Connecting separate applications. A privacy choice for each document would be useful here, and only here. M8 isolates installations, and M8.5 covers parts that the user approves as one application. If two apps must stay separate, such as mail and news, the starting point is: the reading app asks for a kind of value and the user picks which app supplies it, only the owner writes, labels travel with the value, and a change to the supplying app is checked against its readers. Prefer documents to broadcasts, since a component that was closed misses a broadcast.
 
 ### Combined Applications (M8.5)
@@ -836,12 +1131,13 @@ A combination is an application like any other, so it needs no format of its own
 
 #### Must-do — privacy follows shared state
 
-Until now, privacy rules cover a whole application: anything private in it makes every external call ask. In a combination that would punish parts that have nothing to do with each other. Adding a weather window to the NAS app would make every forecast ask, and every restart of a service too.
+Until now, privacy rules cover a whole application: anything private in it makes every external call ask. In a combination that would punish parts that have nothing to do with each other. Adding a weather window to the NAS app would make every forecast ask, and every change to the fan too, because forecasts are written by others.
 
 * Two parts belong together if they are connected to the same document, directly or through other parts. The rules in §4 then apply to each such group as if it were one application.
 * Parts that share nothing are no riskier than two separate applications, which is what the user could have installed instead.
 * An update that connects two groups can make calls ask that did not before. The approval names those calls and the document that connects them.
-* The daemon works the groups out from the manifest. An agent cannot declare that parts are separate.
+* Resolve document aliases to the same document identity before deriving component Environments. Use those dependency edges to find connected groups, including indirect connections. The grouping is derived and needs no second policy manifest. A copied component brings no approval from the original installation.
+* Compare both the old and new groups on a wiring change. Joining groups requires review of new information paths even when the capability lists match. Splitting groups follows M7.5 session invalidation and keeps the history of each document.
 * The record of sources (M8) belongs to each document, so connecting documents later brings their past along.
 * The user's choice between private and not private (M8) applies to each group.
 
@@ -891,6 +1187,7 @@ This is one small model, given an example manifest with the rules, and it says n
 | Copy | Updating the original leaves the copy as it was. |
 | Added part | Adding a window to the NAS app keeps its limits and alerts. |
 | Change one part | A source-only update to one component leaves the code of the others, and all state, unchanged. |
+| Disconnect | Split a shared group. Old readers cannot use weaker rules and retained documents keep their source history. |
 
 #### M8.5 open questions
 
@@ -905,6 +1202,8 @@ This is one small model, given an example manifest with the rules, and it says n
 **Status — planned.** A template is approved once and used many times: one comparison table for laptops and another for flights. Today new props replace the old ones.
 
 A **copy** is a named set of an application's documents, including the agent's. Code, manifest, revision and approval belong to the installation and are shared, so a fix reaches every copy. Each copy has its own values, privacy choice, record of sources and running programs.
+
+**Resolve once per revision.** Every copy uses the same compiled Environments. Bind document names, privacy choices, provenance, pending decisions and stream replay to the copy at session creation. Reuse M8's checks with that copy's data. A privacy change in one copy leaves the others alone. A changed source contract is checked once for the shared revision, then enforced for every affected copy.
 
 * **Isolation.** Bind each open view and running program to one copy. A component cannot list, read or switch copies. Two copies can be open side by side, each with its own tiles.
 * **From the shell.** The user can create, name, duplicate, open and delete copies. A new copy starts with empty state. A duplicate keeps the record of sources. Every new copy, including a duplicate, starts private. Deleting a copy permanently deletes its values and needs a separate confirmation.
@@ -923,6 +1222,7 @@ A **copy** is a named set of an application's documents, including the agent's. 
 | Incompatible copy | One copy that does not fit a new schema blocks activation, and every copy keeps its values. |
 | Isolation | A view or program bound to one copy cannot read or write another. |
 | Separate choices | Marking one copy not private leaves the others asking. Stopping the program of one copy leaves the others running. |
+| Shared build | Both copies use the same Environment ID. Neither can receive the other’s replayed stream or pending decision. |
 
 #### M9 open questions
 
@@ -931,6 +1231,8 @@ A **copy** is a named set of an application's documents, including the agent's. 
 ### Send to Agent (M10)
 
 **Status — planned.** The user can hand an app's data back to an agent, such as a chosen row or an edited plan. This extends the release requests in §4 to state documents.
+
+**Reuse the release request in §4.** Resolve the requested documents against the installation, copy and active revision. The shell owns the request. No Environment gains an agent-readable document or a send capability. Bind the preview to the intended recipient, copy, document identities, labels and exact serialized payload. Recheck the binding before confirmation. Invalidate a pending preview on copy deletion or a change to the relevant access or privacy rules. An ordinary value edit leaves the snapshot intact.
 
 1. **Ask.** When an agent opens an app, it may name the state documents it would like back. It receives a request ID and nothing else.
 2. **Choose.** The shell shows a "Send to agent" button in wyco's own frame around the view. A view cannot draw, press or imitate it.
@@ -950,6 +1252,7 @@ A **copy** is a named set of an application's documents, including the agent's. 
 | Nothing sent | Closing, declining or ignoring the request returns no value and no hint of what was entered. |
 | Edit after preview | Changing the value after the preview does not change what is sent. |
 | View cannot send | A view that imitates the button, or posts messages to the shell, releases nothing. |
+| Changed authority | Delete the copy or withdraw relevant access before confirming. The old preview cannot be released. A successful send leaves every Environment unchanged. |
 
 #### M10 open questions
 

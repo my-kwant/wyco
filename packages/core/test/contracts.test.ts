@@ -10,6 +10,7 @@ import {
     capabilityExportName,
     decodeClientFrame,
     encodeFrame,
+    grantsOf,
 } from "../dist/index.js";
 
 describe("CapabilityDescriptorSchema & capabilityExportName", () => {
@@ -71,32 +72,20 @@ describe("ApplicationManifestSchema (wyco.json)", () => {
         version: "1.0.0",
         purpose: "Monitor share capacity, browse local files, and restart NAS services",
         capabilities: [
-            { id: "nas.shares.list", tier: "metadata_only" },
-            { id: "nas.metrics.watch", tier: "full" },
-            { id: "nas.files.read", tier: "full" },
+            { id: "nas.shares.list", tier: "metadata_only", used_by: ["view", "watcher"] },
+            { id: "nas.metrics.watch", tier: "full", used_by: ["view", "watcher"] },
+            { id: "nas.files.read", tier: "full", used_by: ["view"] },
             {
                 id: "nas.service.restart",
                 tier: "full",
+                used_by: ["view"],
                 confirm: "per_invocation",
                 max_calls_per_minute: 2,
             },
         ],
         components: {
-            view: {
-                entry: "view.tsx",
-                runtime: "browser_iframe",
-                allowed_capabilities: [
-                    "nas.shares.list",
-                    "nas.metrics.watch",
-                    "nas.files.read",
-                    "nas.service.restart",
-                ],
-                allowed_streams: ["watcher"],
-            },
+            view: { allowed_streams: ["watcher"] },
             watcher: {
-                entry: "watcher.ts",
-                runtime: "deno_worker",
-                allowed_capabilities: ["nas.shares.list", "nas.metrics.watch"],
                 output_schema: {
                     type: "object",
                     properties: {
@@ -117,12 +106,43 @@ describe("ApplicationManifestSchema (wyco.json)", () => {
         assert.equal(parsed.components.view?.runtime, "browser_iframe");
     });
 
-    it("rejects component referencing an undeclared capability", () => {
-        const broken = structuredClone(nasDemoManifest);
-        broken.components.watcher.allowed_capabilities.push("nas.service.restart");
-        broken.capabilities = broken.capabilities.filter((c) => c.id !== "nas.service.restart");
+    it("fills in what the name of a component already says", () => {
+        const { view, watcher } = nasDemoManifest.components;
+        assert.deepEqual(
+            ApplicationManifestSchema.parse({
+                ...nasDemoManifest,
+                components: {
+                    view: { ...view, entry: "view.tsx", runtime: "browser_iframe" },
+                    watcher: { ...watcher, entry: "watcher.ts", runtime: "deno_worker" },
+                },
+            }),
+            ApplicationManifestSchema.parse(nasDemoManifest),
+        );
+    });
 
-        assert.throws(() => ApplicationManifestSchema.parse(broken), /undeclared capability/);
+    it("rejects a capability that no component uses, or one the app doesn't have", () => {
+        const usedBy = (names: string[], components: object = nasDemoManifest.components) => () =>
+            ApplicationManifestSchema.parse({
+                ...nasDemoManifest,
+                capabilities: [{ id: "nas.shares.list", tier: "full", used_by: names }],
+                components,
+            });
+        assert.throws(usedBy([]), /leave out a capability that nothing uses/);
+        assert.throws(usedBy(["sidebar"]), /used_by/);
+        assert.throws(usedBy(["watcher"], { view: {} }), /the app has no .*watcher/);
+    });
+
+    it("lists the capabilities of one component, and reads used_by as a set", () => {
+        const parsed = ApplicationManifestSchema.parse({
+            ...nasDemoManifest,
+            capabilities: [
+                { id: "a", used_by: ["watcher", "view", "watcher"] },
+                { id: "b", used_by: ["view"] },
+            ],
+        });
+        assert.deepEqual(parsed.capabilities[0].used_by, ["view", "watcher"]);
+        assert.deepEqual(grantsOf(parsed, "view").map(({ id }) => id), ["a", "b"]);
+        assert.deepEqual(grantsOf(parsed, "watcher").map(({ id }) => id), ["a"]);
     });
 
     it("rejects view referencing watcher stream when watcher component is missing", () => {
@@ -195,6 +215,25 @@ describe("ApprovalRequest, DecisionRecord, and Wire Frames", () => {
             outcome: "granted",
         });
         assert.equal(record.outcome, "granted");
+    });
+
+    it("records who decided and who asked, but never that wyco's own rules asked", () => {
+        const record = {
+            id: "dec_1",
+            at: 1,
+            actor: "policy",
+            actor_id: "policy",
+            purpose: "",
+            action: "activate_revision:app",
+            outcome: "granted",
+        };
+        for (const actor of ["agent", "app", "user"]) {
+            const requested_by = { actor, actor_id: "someone" };
+            assert.deepEqual(DecisionRecordSchema.parse({ ...record, requested_by }).requested_by, requested_by);
+        }
+
+        const byPolicy = { ...record, requested_by: { actor: "policy", actor_id: "policy" } };
+        assert.throws(() => DecisionRecordSchema.parse(byPolicy));
     });
 
     it("round-trips ClientFrame and DaemonFrame NDJSON lines", () => {

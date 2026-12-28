@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import crypto from "node:crypto";
 import readline from "node:readline";
+import { isDeepStrictEqual } from "node:util";
 import type {
     CapabilityDescriptor,
     CapabilityEffect,
@@ -9,8 +10,13 @@ import type {
     DisclosureTierSpec,
     JsonSchema,
 } from "@wyco/core";
-import { Observable, type Subscriber } from "rxjs";
-import type { CapabilityRegistry, Declared, ServerConfig } from "./registry.js";
+import { defer, from, Observable, switchMap, type Subscriber } from "rxjs";
+import {
+    CAUTIOUS_LABELS,
+    type CapabilityRegistry,
+    type Declared,
+    type ServerConfig,
+} from "./registry.js";
 
 interface PendingRequest {
     resolve: (val: unknown) => void;
@@ -41,7 +47,33 @@ interface McpToolEntry {
     };
 }
 
-/** What a source inherits from the daemon. Anything else must be listed in `wyco.yaml`. */
+/** One part of a tool's answer: text, or something else such as an image. */
+interface McpContent {
+    type: string;
+    text?: string;
+}
+
+/** Text that is JSON stands for the value it describes. */
+function valueOf(part: McpContent): unknown {
+    if (part.type !== "text" || part.text === undefined) {
+        return part;
+    }
+    try {
+        return JSON.parse(part.text);
+    } catch {
+        return part.text;
+    }
+}
+
+/**
+ * The environment variables a source inherits from the daemon: what programs need to start, find
+ * their folders and reach the network. A child process would otherwise get all of them, including
+ * keys meant for other sources. Never add a key here: a source names its own in `wyco.yaml`, under
+ * `secrets`, and other settings under `env`.
+ *
+ * This is not a sandbox. A source runs as the same OS user and can read that user's files, and
+ * proxy addresses are passed on with any password in them.
+ */
 const INHERITED_ENV = new Set(
     [
         "PATH HOME USER LOGNAME SHELL TERM LANG LANGUAGE LC_ALL LC_CTYPE TZ TMPDIR TMP TEMP",
@@ -76,8 +108,9 @@ class StdioMcpConnection {
     constructor(
         serverId: string,
         config: ServerConfig,
-        cwd?: string,
-        secrets: Record<string, string> = {},
+        cwd: string | undefined,
+        secrets: Record<string, string>,
+        onStop: (reason: string) => void,
     ) {
         this.serverId = serverId;
         // Very short values would blank out ordinary text
@@ -109,7 +142,11 @@ class StdioMcpConnection {
         this.proc.stdin.on("error", () => {});
 
         const onEnd = (reason: string) => {
-            this.closed = true;
+            // Closing it on purpose is not news
+            if (!this.closed) {
+                this.closed = true;
+                onStop(reason);
+            }
             const err = new Error(`MCP server "${serverId}" ${reason}`);
             for (const req of this.pending.values()) {
                 req.reject(err);
@@ -122,7 +159,14 @@ class StdioMcpConnection {
             }
         };
         this.proc.on("error", (err) => onEnd(`could not start: ${err.message}`));
-        this.proc.on("exit", (code) => onEnd(`exited (code ${code ?? "signal"})`));
+        this.proc.on("exit", (code) => {
+            const end = () => onEnd(`exited (code ${code ?? "signal"})`);
+            const timer = setTimeout(end, LAST_WORDS_MS);
+            this.proc.once("close", () => {
+                clearTimeout(timer);
+                end();
+            });
+        });
     }
 
     /** Errors often quote the request, key included, and end up in logs and views. */
@@ -134,9 +178,17 @@ class StdioMcpConnection {
         );
     }
 
+    get isClosed(): boolean {
+        return this.closed;
+    }
+
     /** The line of recent stderr most likely to explain a failure. */
     failureHint(): string | undefined {
         return this.lastStderr.find((l) => /error/i.test(l)) ?? this.lastStderr.at(-1);
+    }
+
+    lastLine(): string | undefined {
+        return this.lastStderr.at(-1);
     }
 
     async initialize(): Promise<void> {
@@ -149,8 +201,17 @@ class StdioMcpConnection {
     }
 
     async listTools(): Promise<McpToolEntry[]> {
-        const res = (await this.request("tools/list", {})) as { tools?: McpToolEntry[] };
-        return res.tools ?? [];
+        const tools: McpToolEntry[] = [];
+        let cursor: string | undefined;
+        do {
+            const page = (await this.request("tools/list", cursor ? { cursor } : {})) as {
+                tools?: McpToolEntry[];
+                nextCursor?: string;
+            };
+            tools.push(...(page.tools ?? []));
+            cursor = page.nextCursor;
+        } while (cursor);
+        return tools;
     }
 
     /** Calls a tool when subscribed to, and cancels the call if the subscriber leaves first. */
@@ -172,27 +233,23 @@ class StdioMcpConnection {
         const params = { name, arguments: args ?? {} };
         const res = (await this.request("tools/call", params, signal)) as {
             structuredContent?: unknown;
-            content?: Array<{ type: string; text?: string }>;
+            content?: McpContent[];
             isError?: boolean;
         };
+        const content = res.content ?? [];
 
         if (res.isError) {
             // MCP reports a failed tool as a normal reply. As data, it would reach a view as a value
-            const text = res.content?.find((c) => c.type === "text")?.text;
-            throw new Error(this.redact(text ?? `"${name}" failed`));
+            const text = content.flatMap((part) => part.text ?? []).join("\n");
+            throw new Error(this.redact(text || `"${name}" failed`));
         }
-        if ("structuredContent" in res && res.structuredContent !== undefined) {
+        if (res.structuredContent !== undefined) {
             return res.structuredContent;
         }
-        const firstText = res.content?.find((c) => c.type === "text")?.text;
-        if (firstText !== undefined) {
-            try {
-                return JSON.parse(firstText);
-            } catch {
-                return firstText;
-            }
-        }
-        return res;
+
+        // Some servers send a list as one part for each item
+        const values = content.map(valueOf);
+        return values.length === 1 ? values[0] : values;
     }
 
     /** Follows a stream while subscribed to. */
@@ -271,11 +328,32 @@ class StdioMcpConnection {
         this.proc.stdin.write(`${msg}\n`);
     }
 
+    /**
+     * Servers can ask things too, and number their questions by themselves. wyco only says that it
+     * is still there. It offered nothing else when it connected.
+     */
+    private answer(id: unknown, method: string): void {
+        if (this.closed) {
+            return;
+        }
+        const reply =
+            method === "ping"
+                ? { result: {} }
+                : { error: { code: -32601, message: `Method not found: ${method}` } };
+        this.proc.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, ...reply })}\n`);
+    }
+
     private handleMessage(raw: string): void {
         let msg: Record<string, unknown>;
         try {
             msg = JSON.parse(raw) as Record<string, unknown>;
         } catch {
+            return;
+        }
+
+        const isRequest = typeof msg.method === "string" && msg.id !== undefined;
+        if (isRequest) {
+            this.answer(msg.id, msg.method as string);
             return;
         }
 
@@ -426,8 +504,9 @@ export function mcpToolToDescriptor(
         effect = "none";
     }
 
-    const labels: CapabilityLabel[] =
-        ann?.openWorldHint === false ? ["untrusted"] : ["untrusted", "external"];
+    const labels = CAUTIOUS_LABELS.filter(
+        (label) => label !== "external" || ann?.openWorldHint !== false,
+    );
 
     return {
         id: `${serverId}.${tool.name}`,
@@ -468,26 +547,159 @@ export interface SourceStatus {
     id: string;
     /** Set when the source could not be started. */
     error?: string;
+    /** Why it is not running, although it was. The next call starts it again. */
+    stopped?: string;
+    /** The user has not said whether it returns private data, so wyco assumes that it does. */
+    privacy_unknown?: true;
     /** Names of keys the source asks for that are not saved. */
     missing_secrets?: string[];
 }
 
 const CONNECT_TIMEOUT_MS = 20_000;
+/** A program may call again and again, and starting a server can be slow and costly. */
+const RESTART_PAUSE_MS = 5_000;
+/**
+ * How long to read on after a server has ended, as its last line often says why. Something it
+ * started can hold the pipe open for much longer.
+ */
+const LAST_WORDS_MS = 500;
+
+/** Whether a tool still is what the user and the agents were shown. Its wording may differ. */
+function isSameTool(before: McpToolEntry, now: McpToolEntry | undefined): boolean {
+    return isDeepStrictEqual(
+        { ...before, description: undefined },
+        { ...now, description: undefined },
+    );
+}
+
+/** One source, and the process it runs in. If that stops, the next call starts another. */
+class McpSource {
+    /** Why it is not running, although it was. */
+    stopped?: string;
+    private connection?: StdioMcpConnection;
+    private tools = new Map<string, McpToolEntry>();
+    private starting?: Promise<StdioMcpConnection>;
+    private restartAfter = 0;
+    private isShutDown = false;
+
+    constructor(
+        private readonly id: string,
+        private readonly config: ServerConfig,
+        private readonly cwd: string | undefined,
+        private readonly secrets: Record<string, string>,
+    ) {}
+
+    async start(): Promise<McpToolEntry[]> {
+        await this.running();
+        return [...this.tools.values()];
+    }
+
+    /** Runs a tool as it was when wyco started. A call that is lost with its server is not repeated. */
+    call(tool: McpToolEntry, shape: CapabilityShape, input: unknown): Observable<unknown> {
+        return defer(() => from(this.running())).pipe(
+            switchMap((connection) => {
+                if (!isSameTool(tool, this.tools.get(tool.name))) {
+                    throw new Error(
+                        `"${tool.name}" of "${this.id}" changed since wyco started. Restart wyco to use it as it is now`,
+                    );
+                }
+                if (shape === "stream") {
+                    return connection.subscribeStream(tool.name, input);
+                }
+                return connection.callTool(tool.name, input);
+            }),
+        );
+    }
+
+    async shutdown(): Promise<void> {
+        this.isShutDown = true;
+        await this.connection?.close();
+    }
+
+    /** The running process, or a new one. Calls that arrive together share it. */
+    private async running(): Promise<StdioMcpConnection> {
+        // First, because until then nobody has compared its tools
+        if (this.starting) {
+            return this.starting;
+        }
+        if (this.connection && !this.connection.isClosed) {
+            return this.connection;
+        }
+        if (this.isShutDown) {
+            throw new Error(`MCP connection "${this.id}" is closed`);
+        }
+        if (Date.now() < this.restartAfter) {
+            throw new Error(`Source "${this.id}" stopped: ${this.stopped}`);
+        }
+
+        this.starting = this.open().finally(() => {
+            this.starting = undefined;
+        });
+        return this.starting;
+    }
+
+    private async open(): Promise<StdioMcpConnection> {
+        const connection = new StdioMcpConnection(
+            this.id,
+            this.config,
+            this.cwd,
+            this.secrets,
+            (reason) => {
+                const lastWords = connection.lastLine();
+                this.stopped = lastWords ? `${reason}: ${lastWords}` : reason;
+                console.error(`wyco: source "${this.id}" ${reason}`);
+            },
+        );
+        this.connection = connection;
+
+        let timer: NodeJS.Timeout | undefined;
+        try {
+            const tools = await Promise.race([
+                connection.initialize().then(() => connection.listTools()),
+                new Promise<never>((_, reject) => {
+                    timer = setTimeout(
+                        () => reject(new Error("did not answer in time")),
+                        CONNECT_TIMEOUT_MS,
+                    );
+                }),
+            ]);
+            this.tools = new Map(tools.map((tool) => [tool.name, tool]));
+            this.stopped = undefined;
+            return connection;
+        } catch (err) {
+            const reason = err instanceof Error ? err.message : String(err);
+            this.stopped = connection.failureHint() ?? reason;
+            this.restartAfter = Date.now() + RESTART_PAUSE_MS;
+            await connection.close();
+            throw err;
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+}
+
+/** Whether the user still has to say if a source returns private data. Its author may have done so. */
+function isPrivacyUnknown(config: ServerConfig, tools: readonly McpToolEntry[]): boolean {
+    const isAnswered =
+        config.private !== undefined || config.defaults?.labels?.includes("sensitive") === true;
+    return !isAnswered && tools.some((tool) => !tool._meta?.wyco);
+}
 
 /**
  * Spawns all configured `wyco.yaml` servers, discovers their capabilities over stdio MCP,
  * and registers live request & streaming invokers into the daemon's `CapabilityRegistry`.
  */
 export class McpServerManager {
-    private readonly connections = new Map<string, StdioMcpConnection>();
+    private readonly running = new Map<string, McpSource>();
     private readonly failures = new Map<string, string>();
     private readonly missing = new Map<string, string[]>();
+    private readonly privacyUnknown = new Set<string>();
     private configured: string[] = [];
 
     /** Every configured source, for the Trusted Shell, in the order of `wyco.yaml`. */
     sources(): SourceStatus[] {
         const sources: SourceStatus[] = [
-            ...[...this.connections.keys()].map((id) => ({ id })),
+            ...[...this.running].map(([id, { stopped }]) => ({ id, ...(stopped ? { stopped } : {}) })),
             ...[...this.failures].map(([id, error]) => ({ id, error })),
         ];
 
@@ -495,6 +707,9 @@ export class McpServerManager {
             const missing = this.missing.get(source.id);
             if (missing) {
                 source.missing_secrets = missing;
+            }
+            if (this.privacyUnknown.has(source.id)) {
+                source.privacy_unknown = true;
             }
         }
 
@@ -542,60 +757,41 @@ export class McpServerManager {
         this.configured = [...registry.getServerConfigs()].map(([id]) => id);
         // One broken source must not stop the others, or the daemon
         const found = await Promise.all(
-            [...registry.getServerConfigs()].map(async ([serverId, cfg]) => {
-                let conn: StdioMcpConnection | undefined;
-                let timer: NodeJS.Timeout | undefined;
+            [...registry.getServerConfigs()].map(async ([serverId, config]) => {
+                const secrets = this.secretsFor(serverId, config, lookup);
+                const source = new McpSource(serverId, config, cwd, secrets);
                 try {
-                    const opened = (conn = new StdioMcpConnection(
-                        serverId,
-                        cfg,
-                        cwd,
-                        this.secretsFor(serverId, cfg, lookup),
-                    ));
-                    const tools = await Promise.race([
-                        opened.initialize().then(() => opened.listTools()),
-                        new Promise<never>((_, reject) => {
-                            timer = setTimeout(
-                                () => reject(new Error("did not answer in time")),
-                                CONNECT_TIMEOUT_MS,
-                            );
-                        }),
-                    ]);
-                    this.connections.set(serverId, opened);
-                    return { serverId, conn: opened, tools };
+                    const tools = await source.start();
+                    this.running.set(serverId, source);
+                    if (isPrivacyUnknown(config, tools)) {
+                        this.privacyUnknown.add(serverId);
+                    }
+                    return { serverId, source, tools };
                 } catch (err) {
                     const reason = err instanceof Error ? err.message : String(err);
-                    this.failures.set(serverId, conn?.failureHint() ?? reason);
+                    this.failures.set(serverId, source.stopped ?? reason);
                     console.error(`wyco: source "${serverId}" is unavailable: ${reason}`);
-                    await conn?.close();
                     return null;
-                } finally {
-                    clearTimeout(timer);
                 }
             }),
         );
 
         // Configuration mistakes, such as an unknown tier in agent_access, still stop the daemon
-        return found.flatMap((source) => {
-            if (!source) {
+        return found.flatMap((connected) => {
+            if (!connected) {
                 return [];
             }
-            const { serverId, conn, tools } = source;
+            const { serverId, source, tools } = connected;
             return tools.map((tool) => {
-                const rawDesc = mcpToolToDescriptor(serverId, tool);
-                const invoker = (input: unknown) => {
-                    if (rawDesc.shape === "stream") {
-                        return conn.subscribeStream(tool.name, input);
-                    }
-                    return conn.callTool(tool.name, input);
-                };
-                return registry.register(rawDesc, invoker, declaredBy(tool));
+                const descriptor = mcpToolToDescriptor(serverId, tool);
+                const invoker = (input: unknown) => source.call(tool, descriptor.shape, input);
+                return registry.register(descriptor, invoker, declaredBy(tool));
             });
         });
     }
 
     async shutdown(): Promise<void> {
-        await Promise.all([...this.connections.values()].map((c) => c.close()));
-        this.connections.clear();
+        await Promise.all([...this.running.values()].map((source) => source.shutdown()));
+        this.running.clear();
     }
 }

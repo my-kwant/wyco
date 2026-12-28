@@ -1,0 +1,109 @@
+{
+  "id": "with_updates",
+  "lifecycle": "approved",
+  "plannedManifest": {
+    "id": "with_updates",
+    "name": "with_updates",
+    "version": "1.1.0",
+    "purpose": "Saved before used_by",
+    "capabilities": [
+      {
+        "id": "room.temperature",
+        "tier": "full"
+      },
+      {
+        "id": "home.act",
+        "tier": "full",
+        "max_calls_per_minute": 5
+      },
+      {
+        "id": "web.search",
+        "tier": "full"
+      },
+      {
+        "id": "files.read",
+        "tier": "full"
+      }
+    ],
+    "components": {
+      "view": {
+        "entry": "view.tsx",
+        "runtime": "browser_iframe",
+        "allowed_capabilities": [
+          "web.search",
+          "room.temperature",
+          "home.act"
+        ],
+        "allowed_streams": [
+          "watcher"
+        ]
+      },
+      "watcher": {
+        "entry": "watcher.ts",
+        "runtime": "deno_worker",
+        "allowed_capabilities": [
+          "room.temperature",
+          "home.act"
+        ],
+        "output_schema": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        }
+      }
+    }
+  },
+  "frozenManifest": {
+    "id": "with_updates",
+    "name": "with_updates",
+    "version": "1.0.0",
+    "purpose": "Saved before used_by",
+    "capabilities": [
+      {
+        "id": "room.temperature",
+        "tier": "full"
+      },
+      {
+        "id": "home.act",
+        "tier": "full",
+        "max_calls_per_minute": 5
+      },
+      {
+        "id": "web.search",
+        "tier": "full"
+      },
+      {
+        "id": "files.read",
+        "tier": "full"
+      }
+    ],
+    "components": {
+      "view": {
+        "entry": "view.tsx",
+        "runtime": "browser_iframe",
+        "allowed_capabilities": [
+          "web.search",
+          "room.temperature",
+          "home.act"
+        ],
+        "allowed_streams": [
+          "watcher"
+        ]
+      },
+      "watcher": {
+        "entry": "watcher.ts",
+        "runtime": "deno_worker",
+        "allowed_capabilities": [
+          "room.temperature"
+        ],
+        "output_schema": {
+          "type": "object",
+          "properties": {},
+          "additionalProperties": false
+        }
+      }
+    }
+  },
+  "props": {},
+  "updated_at": 1798332084154
+}

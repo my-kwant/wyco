@@ -4,9 +4,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
     capabilityExportName,
+    grantsOf,
     isAction,
     type ApplicationManifest,
     type CapabilityDescriptor,
+    type ComponentName,
 } from "@wyco/core";
 import { VIEW_COLORS, VIEW_LIBRARIES, type ViewLibrary } from "@wyco/core/view";
 import * as esbuild from "esbuild";
@@ -32,7 +34,7 @@ export interface BundleResult {
 
 function allowedImportsForComponent(
     manifest: ApplicationManifest,
-    componentName: "view" | "watcher",
+    componentName: ComponentName,
     registry: ReadonlyMap<string, CapabilityDescriptor>,
     libraries: readonly ViewLibrary[] = VIEW_LIBRARIES,
 ): Set<string> {
@@ -53,9 +55,8 @@ function allowedImportsForComponent(
         }
     }
 
-    const comp = manifest.components[componentName];
-    for (const capId of comp?.allowed_capabilities ?? []) {
-        const cap = registry.get(capId);
+    for (const { id } of grantsOf(manifest, componentName)) {
+        const cap = registry.get(id);
         if (cap) {
             allowed.add(`@wyco/${cap.server_id}`);
         }
@@ -377,7 +378,7 @@ function buildServerShimSource(
 
 function buildVirtualModules(
     manifest: ApplicationManifest,
-    componentName: "view" | "watcher",
+    componentName: ComponentName,
     registry: ReadonlyMap<string, CapabilityDescriptor>,
     bridgeSource: string,
 ): Map<string, string> {
@@ -389,10 +390,9 @@ function buildVirtualModules(
         `import { __wycoNotify } from "${bridgeId}";\nexport const notify = __wycoNotify;\n`,
     );
 
-    const comp = manifest.components[componentName];
     const byServer = new Map<string, CapabilityDescriptor[]>();
-    for (const capId of comp?.allowed_capabilities ?? []) {
-        const cap = registry.get(capId);
+    for (const { id } of grantsOf(manifest, componentName)) {
+        const cap = registry.get(id);
         if (!cap) {
             continue;
         }

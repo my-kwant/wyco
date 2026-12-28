@@ -1,8 +1,7 @@
 import crypto from "node:crypto";
+import type { ComponentName } from "@wyco/core";
 import { filter, take, type Subscription } from "rxjs";
 import type { SlotProvider } from "./slots.js";
-
-export type ComponentName = "view" | "watcher";
 
 /** Far more views than anyone has open. Tabs that close without saying so leave theirs behind. */
 const MAX_VIEW_SESSIONS = 200;
@@ -43,8 +42,9 @@ interface StoredSession extends ComponentSession {
 }
 
 /**
- * Issues sessions, and ends each one when an update changes or removes its component. An update that
- * leaves the component as it was does not interrupt it: the session goes on in the new revision.
+ * Issues sessions, and ends each one when an update changes or removes its component, or changes what
+ * the user is asked before its calls. Any other update does not interrupt it: the session goes on in
+ * the new revision.
  */
 export class SessionRegistry {
     private readonly sessions = new Map<string, StoredSession>();

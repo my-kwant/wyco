@@ -61,15 +61,13 @@ servers:
                 version: "1.0.0",
                 purpose: "Alert on NAS temp > 75°C or share >= 90%",
                 capabilities: [
-                    { id: "nas.shares.list", tier: "metadata_only" },
-                    { id: "nas.metrics.watch", tier: "full" },
-                    { id: "nas.service.restart", tier: "full", confirm: "per_invocation" },
+                    { id: "nas.shares.list", tier: "metadata_only", used_by: ["watcher"] },
+                    { id: "nas.metrics.watch", tier: "full", used_by: ["watcher"] },
                 ],
                 components: {
                     watcher: {
                         entry: "watcher.ts",
                         runtime: "deno_worker",
-                        allowed_capabilities: ["nas.shares.list", "nas.metrics.watch"],
                         output_schema: {
                             type: "object",
                             properties: {
@@ -207,7 +205,6 @@ export default merge(tempAlerts$, shareAlerts$).pipe(
                     watcher: {
                         entry: "watcher.ts",
                         runtime: "deno_worker",
-                        allowed_capabilities: [],
                         output_schema: {
                             type: "object",
                             properties: { data: { type: "string" } },
@@ -268,12 +265,11 @@ describe("a program's failed call", () => {
             name: "Failing",
             version: "1.0.0",
             purpose: "Test a failed call",
-            capabilities: [{ id: "t.read", tier: "full" }],
+            capabilities: [{ id: "t.read", tier: "full", used_by: ["watcher"] }],
             components: {
                 watcher: {
                     entry: "watcher.ts",
                     runtime: "deno_worker",
-                    allowed_capabilities: ["t.read"],
                     output_schema: {
                         type: "object",
                         properties: { said: { type: "string" } },

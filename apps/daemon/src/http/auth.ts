@@ -1,9 +1,26 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import type { Requester } from "@wyco/core";
+import { USER } from "../gate/audit.js";
 import { writePrivate } from "../sources/secrets.js";
 
 export type CallerRole = "shell" | "agent";
+
+const MAX_NAME_LENGTH = 200;
+
+/**
+ * Who to write down as the caller. Only the credential tells the user from an agent. The name is
+ * what the agent calls itself, and is left out if it cannot be used.
+ */
+export function requesterOf(role: CallerRole, name: unknown): Requester {
+    if (role === "shell") {
+        return USER;
+    }
+
+    const isUsable = typeof name === "string" && name !== "" && name.length <= MAX_NAME_LENGTH;
+    return { actor: "agent", actor_id: isUsable ? name : "agent" };
+}
 
 export const SHELL_COOKIE = "wyco_shell";
 const PAIR_CODE_TTL_MS = 5 * 60 * 1000;

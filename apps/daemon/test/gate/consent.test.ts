@@ -3,8 +3,20 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, it, type TestContext } from "node:test";
-import type { CapabilityDescriptor, DisclosureTierSpec } from "@wyco/core";
-import { CapabilityRegistry, DiskAppStore, McpServerManager, WycoGate, parseWycoYaml } from "../../dist/exports.js";
+import {
+    ApplicationManifestSchema,
+    type CapabilityDescriptor,
+    type DisclosureTierSpec,
+} from "@wyco/core";
+import {
+    CapabilityRegistry,
+    DiskAppStore,
+    McpServerManager,
+    WycoGate,
+    mcpToolToDescriptor,
+    parseWycoYaml,
+    projectValue,
+} from "../../dist/exports.js";
 import { submitStub } from "../helpers.ts";
 
 function capability(id: string, over: Partial<CapabilityDescriptor> = {}): CapabilityDescriptor {
@@ -30,10 +42,8 @@ function manifest(id: string, grant: Record<string, unknown>, version = "1.0.0")
         name: id,
         version,
         purpose: "Test what the user set",
-        capabilities: [grant],
-        components: {
-            view: { entry: "view.tsx", runtime: "browser_iframe", allowed_capabilities: [grant.id] },
-        },
+        capabilities: [{ used_by: ["view"], ...grant }] as Record<string, unknown>[],
+        components: { view: {} },
     };
 }
 
@@ -91,14 +101,14 @@ describe("limits on input that the user set in wyco.yaml", () => {
 
 describe("defaults for a whole source in wyco.yaml", () => {
     /** Starts a server that lists these tools, and gives what wyco makes of them. */
-    async function connect(defaults: object | undefined, tools: object[]) {
+    async function connect(settings: object, tools: object[]) {
         const server = `
             require("readline").createInterface({ input: process.stdin }).on("line", (l) => {
                 const m = JSON.parse(l);
                 if (m.id) console.log(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { tools: ${JSON.stringify(tools)} } }));
             });`;
         const registry = new CapabilityRegistry();
-        registry.loadConfig({ servers: { s: { command: ["node", "-e", server], defaults } } });
+        registry.loadConfig({ servers: { s: { command: ["node", "-e", server], ...settings } } });
 
         const manager = new McpServerManager();
         try {
@@ -118,30 +128,156 @@ describe("defaults for a whole source in wyco.yaml", () => {
         _meta: { wyco: { id: "s.own", labels: ["untrusted"], effect: "destructive", attested: true } },
     };
 
-    it("replace what wyco would guess", async () => {
-        assert.deepEqual(await connect(undefined, [plain, reads]), {
-            "s.plain": [["external", "untrusted"], "mutating"],
-            "s.reads": [["untrusted"], "none"],
-        });
-        assert.deepEqual(await connect({ labels: ["sensitive"], effect: "none" }, [plain, reads]), {
-            "s.plain": [["sensitive"], "none"],
-            "s.reads": [["sensitive"], "none"],
+    it("add labels to what wyco guesses, and replace the effect", async () => {
+        const settings = { private: false, defaults: { labels: ["sensitive"], effect: "none" } };
+        assert.deepEqual(await connect(settings, [plain, reads]), {
+            "s.plain": [["external", "sensitive", "untrusted"], "none"],
+            "s.reads": [["sensitive", "untrusted"], "none"],
         });
     });
 
     it("never lower what the source says about itself", async () => {
-        assert.deepEqual(await connect({ labels: ["sensitive"], effect: "none" }, [online, wipes, own]), {
-            "s.online": [["external", "sensitive"], "none"],
-            "s.wipes": [["sensitive"], "destructive"],
-            "s.own": [["sensitive", "untrusted"], "destructive"],
+        const settings = { private: false, defaults: { labels: [], effect: "none" } };
+        assert.deepEqual(await connect(settings, [online, wipes, own]), {
+            "s.online": [["external", "untrusted"], "none"],
+            "s.wipes": [["external", "untrusted"], "destructive"],
+            "s.own": [["untrusted"], "destructive"],
         });
     });
 
     it("can be stricter than the source", async () => {
-        assert.deepEqual(await connect({ effect: "destructive" }, [reads, own]), {
+        const settings = { private: false, defaults: { effect: "destructive" } };
+        assert.deepEqual(await connect(settings, [reads, own]), {
             "s.reads": [["untrusted"], "destructive"],
             "s.own": [["untrusted"], "destructive"],
         });
+    });
+
+    it("count a source as private until the user says it is not, unless its author labelled it", async () => {
+        const labels = async (settings: object) => {
+            const found = await connect(settings, [plain, own]);
+            return [found["s.plain"][0], found["s.own"][0]];
+        };
+        assert.deepEqual(await labels({}), [["external", "sensitive", "untrusted"], ["untrusted"]]);
+        assert.deepEqual(await labels({ private: false }), [["external", "untrusted"], ["untrusted"]]);
+        assert.deepEqual(await labels({ private: true }), [
+            ["external", "sensitive", "untrusted"],
+            ["sensitive", "untrusted"],
+        ]);
+    });
+
+    it("leave the last word to the settings of one tool", async () => {
+        const overrides = { plain: { labels: ["untrusted"], effect: "none" } };
+        assert.deepEqual(await connect({ private: true, overrides }, [plain]), {
+            "s.plain": [["untrusted"], "none"],
+        });
+    });
+
+    it("make an app that reads and sends mail ask before it sends", () => {
+        const tools = ["search_mail", "send_mail"].map((name) => ({ name }));
+        const asks = (settings: string) => {
+            const gate = new WycoGate();
+            gate.registry.loadConfig(parseWycoYaml(`servers:\n  mail:\n    command: ["mail"]\n${settings}`));
+            for (const tool of tools) {
+                gate.registry.register(mcpToolToDescriptor("mail", tool), async () => [], { labels: [] });
+            }
+
+            const uses = tools.map(({ name }) => `mail.${name}`);
+            const app = manifest("mailer", { id: uses[0], tier: "full" });
+            app.capabilities.push({ id: uses[1], tier: "full", used_by: ["view"] });
+            return gate.confirmationsFor(ApplicationManifestSchema.parse(app))["mail.send_mail"];
+        };
+        assert.equal(asks(""), "typed_confirm");
+        assert.equal(asks("    private: true"), "typed_confirm");
+        assert.equal(asks("    defaults: { labels: ['sensitive'] }"), "typed_confirm");
+        // Not private any more, but still written by others
+        assert.equal(asks("    private: false"), "per_invocation");
+    });
+});
+
+describe("an app that can read what others wrote", () => {
+    const READS = {
+        nothing: [],
+        untrusted: ["untrusted"],
+        sensitive: ["sensitive"],
+        both: ["sensitive", "untrusted"],
+    } satisfies Record<string, CapabilityDescriptor["labels"]>;
+    const ACTS = {
+        change: { effect: "mutating" },
+        fire: { effect: "mutating", shape: "fire" },
+        destroy: { effect: "destructive" },
+        look: { labels: ["external"] },
+        send: { labels: ["external"], effect: "mutating" },
+    } satisfies Record<string, Partial<CapabilityDescriptor>>;
+
+    /** An app whose program reads one thing, while its view does another. */
+    function setup(reads: keyof typeof READS, acts: keyof typeof ACTS, grant: object = {}) {
+        const gate = new WycoGate();
+        let ran = 0;
+        gate.registry.register(capability("news.read", { labels: READS[reads] }), async () => "text");
+        gate.registry.register(capability("home.act", ACTS[acts]), async () => ++ran);
+
+        const app = ApplicationManifestSchema.parse({
+            ...manifest("app", { id: "home.act", tier: "full", ...grant }),
+            capabilities: [
+                { id: "home.act", tier: "full", used_by: ["view", "watcher"], ...grant },
+                { id: "news.read", tier: "full", used_by: ["watcher"] },
+            ],
+            components: { view: {}, watcher: { output_schema: { type: "object", properties: {} } } },
+        });
+        return { gate, app, asks: gate.confirmationsFor(app)["home.act"], ran: () => ran };
+    }
+
+    it("asks before every change, and before a read only if private data could leave", () => {
+        const asks = (reads: keyof typeof READS) =>
+            Object.keys(ACTS).map((acts) => setup(reads, acts as keyof typeof ACTS).asks);
+        const [no, yes, typed] = ["none", "per_invocation", "typed_confirm"];
+        //                                        change fire destroy look   send
+        assert.deepEqual(asks("nothing"), /*   */ [no, no, yes, no, no]);
+        assert.deepEqual(asks("untrusted"), /* */ [yes, yes, yes, no, yes]);
+        assert.deepEqual(asks("sensitive"), /* */ [no, no, yes, yes, yes]);
+        assert.deepEqual(asks("both"), /*      */ [yes, yes, typed, typed, typed]);
+    });
+
+    it("counts what an action itself reports back", () => {
+        const gate = new WycoGate();
+        gate.registry.register(
+            capability("chat.post", { labels: ["untrusted"], effect: "mutating" }),
+            async () => "a reply",
+        );
+        const app = ApplicationManifestSchema.parse(manifest("app", { id: "chat.post", tier: "full" }));
+        assert.equal(gate.confirmationsFor(app)["chat.post"], "per_invocation");
+    });
+
+    it("never asks for less than the app itself wants", () => {
+        assert.equal(setup("untrusted", "change", { confirm: "typed_confirm" }).asks, "typed_confirm");
+    });
+
+    it("runs a change only once the user allowed it, and never for a program", async () => {
+        const { gate, app, ran } = setup("untrusted", "change");
+        gate.planApp(app);
+        submitStub(gate, "app");
+        gate.approveApp("app");
+        const callFrom = (component: "view" | "watcher") => ({
+            sessionId: gate.openSession("app", component).id,
+            capabilityId: "home.act",
+            input: {},
+        });
+
+        // Nobody is there to answer a program
+        const background = await gate.invokeAsApp(callFrom("watcher"));
+        assert.equal(background.status, "awaiting_approval");
+        assert.equal(background.request_id, undefined);
+        const { action, outcome, details } = gate.audit.list().at(-1)!;
+        assert.deepEqual([action, outcome, details], ["invoke:home.act", "denied", { reason: "nobody_to_ask" }]);
+
+        const params = callFrom("view");
+        const { request_id } = await gate.invokeAsApp(params);
+        assert.equal(ran(), 0);
+        await gate.decideRequest(request_id!, "confirmation", "approve");
+        assert.equal((await gate.invokeAsApp({ ...params, confirmationId: request_id })).status, "ok");
+        assert.equal((await gate.invokeAsApp(params)).status, "awaiting_approval");
+        assert.equal(ran(), 1);
     });
 });
 
@@ -186,8 +322,53 @@ describe("a change of tier", () => {
         assert.equal(asks("names", "count"), false);
     });
 
-    it("asks for the number of keys, which can say something the chosen fields don't", () => {
-        assert.equal(asks("names", "count", { output_schema: { type: "object" } }), true);
+    it("asks for the number of keys, or if there are any, which chosen fields may not show", () => {
+        const output_schema = { type: "object" };
+        assert.equal(asks("names", "count", { output_schema }), true);
+        assert.equal(asks("names", "exists", { output_schema }), true);
+        assert.equal(asks("count", "exists", { output_schema }), false);
+    });
+
+    it("asks before saying yes or no about a plain value, which counts as 1 either way", () => {
+        for (const type of ["boolean", "string", "number", ["string", "null"], undefined]) {
+            assert.equal(asks("count", "exists", { output_schema: type ? { type } : {} }), true, String(type));
+        }
+        assert.equal(asks("count", "exists", { output_schema: { type: ["array", "null"] } }), false);
+    });
+
+    it("never goes unasked if it tells apart two values that looked the same before", () => {
+        const tiers: Record<string, DisclosureTierSpec> = {
+            full: { reduce: "full" },
+            count: { reduce: "count" },
+            exists: { reduce: "exists" },
+        };
+        for (const fields of [["a"], ["b"], ["a", "b"], ["a.b"], ["a[]"], ["a[].b"], ["a.b", "a.c"]]) {
+            tiers[fields.join()] = { fields };
+        }
+
+        const objects = [{}, { a: 1 }, { b: 2 }, { a: 1, b: 2 }, { a: {} }, { a: { b: 1 } }, { a: { b: 1, c: 2 } }];
+        const nested = [{ a: [] }, { a: [{ b: 1 }] }, { a: [{ b: 1, c: 2 }] }, { a: [{ c: 2 }] }];
+        const items = [...objects, ...nested];
+        const outputs: Record<string, unknown[]> = {
+            boolean: [true, false],
+            number: [0, 1, 2],
+            string: ["", "x", "yy"],
+            object: items,
+            array: [[], ...items.map((item) => [item]), [{ a: 1 }, { a: 2 }]],
+        };
+
+        const seen = (value: unknown, tier: string) => JSON.stringify(projectValue(value, tiers[tier]));
+        for (const [type, values] of Object.entries(outputs)) {
+            const over = { tiers, tier_order: Object.keys(tiers), output_schema: { type } };
+            for (const [from, to] of Object.keys(tiers).flatMap((a) => Object.keys(tiers).map((b) => [a, b]))) {
+                const showsMore = values.some((one) =>
+                    values.some((two) => seen(one, from) === seen(two, from) && seen(one, to) !== seen(two, to)),
+                );
+                if (showsMore) {
+                    assert.equal(asks(from, to, over), true, `${type}: ${from} to ${to}`);
+                }
+            }
+        }
     });
 
     it("keeps the order a source states, and puts the user's own tiers before wider ones", () => {
@@ -210,6 +391,10 @@ servers:
 
         const issues = registry.register(capability("s.issues"));
         assert.deepEqual(issues.tier_order, ["any", "titles", "full"]);
+
+        // An agent that names no tier gets the first one, so adding fields must not change that
+        const counted = registry.register(capability("s.issues", { tiers, tier_order: ["count", "full"] }));
+        assert.deepEqual(counted.tier_order, ["any", "count", "titles", "full"]);
     });
 });
 

@@ -9,13 +9,126 @@ Agents build small applications for the user, and the user decides what those ap
 | Milestone | What the user gains | Status |
 | --- | --- | --- |
 | **M7: Application Revisions & Trace** | Safe updates, with a record of what changed and who allowed it | Done, with follow-ups |
-| **M7.5: Groundwork** | Approvals that still hold when a source changes, and a simpler manifest | Started |
-| **M8: Private State** | Apps that remember what the user enters, without agents seeing it | Planned |
+| **M7.5: Environments** | Approvals that still hold when a source changes, and a simpler manifest | Started |
+| **M8: Private State** | Apps that remember what the user enters, without agents seeing it | Planned, for 1.0 |
 | **M8.5: Combined Applications** | Larger apps made of smaller ones that share information | Planned |
 | **M9: Saved Copies** | One approved template used for many sets of data | Planned |
 | **M10: Send to Agent** | A way to hand an app's data back to an agent, on purpose | Planned |
 
+Version 1.0 comes after M8, once people can build apps over the MCP servers they already use, and those apps remember what they are told. The checklist is in [docs/design.md](docs/design.md#what-10-needs). M8.5 to M10 follow as 1.x.
+
+M8 was added to 1.0 on 2026-12-27, after using the first apps that agents built over real sources. Most of them lost something when they closed or stopped, such as the tickers you had added.
+
 M7 comes first because the rest depend on it. An application can only be trusted with private data (M8) if an agent cannot quietly replace the code that reads it, and a template can only be reused (M9) if there is one known version to share.
+
+## Text over other text is found (2026-12-27)
+
+An agent built a set of gauges on which the reading ran into the numbers of the scale. wyco's check passed it, and an agent can't see its own view.
+
+- **The check now reports text drawn over other text,** with both texts and the tile widths where it happens. It leaves out what is meant to be there, such as an open menu, a shadow of the same text, or a faint word in the background.
+- **It found more than the gauges.** Of 69 views that models wrote for our tests, and that had passed, 13 have it. The usual case is a chart whose axis title is printed on its legend.
+- **It can only see made-up values.** A longer real value may still collide.
+
+## Agents know what is connected (2026-12-27)
+
+Asked for a live market terminal, an agent started on a website, although wyco already had market data. Nothing had told it so: the names of your sources only came with the catalogue, which an agent reads once it has decided to use wyco.
+
+- **The first thing an agent reads now names your connected sources,** and says that apps use them without needing keys from you.
+- **It worked in the first try.** A market terminal and a command center, asked for without a word about wyco, both became apps.
+- **Names only.** You choose them in `wyco.yaml`. Descriptions are written by the servers, and stay out of the text that tells an agent what to do.
+
+**What you may notice:** the names of your sources now go to every agent that connects to wyco, also in conversations that have nothing to do with them.
+
+## Views are checked at the size they are shown (2026-12-27)
+
+wyco opened each new view in a frame 640px wide to check it. A tile is usually a little narrower, and 640px is exactly where many layouts change from one column to several. So the check saw columns, and you saw a stack.
+
+- **The check uses the real sizes:** a tile on a full HD screen, one on a laptop, and one as narrow as a phone. It says at which of them a view scrolls sideways.
+- **It finds columns that never appear,** because they wait for a window wider than a tile. The first two apps an agent built have four of these, and all four are now reported.
+- **One set of numbers.** The shell, the check and the text for agents use the same ones, and a test compares them with the shell's stylesheet.
+
+**What you may notice:** agents may send a new view once more before you see it, because they have more to fix.
+
+## Agents are told what they are building (2026-12-27)
+
+The first agent to use wyco without any help built two working apps, but had to find out by itself what an app is made of and where it appears. Both apps stacked everything in one column, because they waited for a width that a tile seldom has.
+
+- **Agents hear about the components and the workspace when they connect:** what a view and a background program are each for, when to use which, and that a view is a tile beside other apps.
+- **The rules for writing code come with the accepted plan,** as a `guide` for each component the app has. `wyco.get_app` sends it too. The description of `wyco.submit_source` had grown past the 2,048 characters after which some clients cut it off.
+- **New rules for views** cover the width and height of a tile, columns that fit it, and what the title bar already shows. Background programs have a guide of their own for the first time.
+- **The manifest rules now say what `input_constraints` looks like.** One of the two apps had a limit in the wrong form, which wyco accepted and which did nothing.
+
+**What you may notice:** agents need to reconnect to wyco to get the new text. Existing apps stay as they are.
+
+## M7.5, sixth part: what an approval means is saved (2026-12-27)
+
+You approve "read the shares, names only". What that means was never written down: wyco looked it up at each call, in whatever the source said that day. Now each update is saved with an **environment** for each of its parts: the fields it gets, the labels and effects of what it uses, the limits, and which calls ask you and why.
+
+- **Nothing runs differently yet.** The records are saved next to the checks wyco already had, and tests confirm that both give the same answers. The next part switches over to them.
+- **wyco tells you at the start** when something an app uses is no longer as you approved it, in the window where you started it. It doesn't act on that yet. Rewording a description doesn't count, and neither does a source that is offline.
+- **The approval screen marks calls that will ask you something else.** If an update adds a news feed to an app that controls a fan, the fan now shows "Asks you every time. Before: runs without asking." It used to stand under "Access that stays the same".
+- **Apps with the same access share a record,** but never an approval.
+
+**What you may notice:** a new folder, `~/.wyco/environments`. Apps you already have get their first record with their next update.
+
+## M7.5, fifth part: one list of access (2026-12-27)
+
+A manifest named each capability twice: once for the app, and again in every component that uses it. Now each capability says who uses it, for example `"used_by": ["view"]`. Environments, the next step, are worked out from this list.
+
+- **Your apps go on as they are.** Apps in the old form are converted when they are read, without asking you and without touching their files.
+- **An app can't ask for something that nothing in it uses.** An older app that did keeps asking you as before, until an agent next changes its manifest.
+- **You see better what changes.** If an update lets the background program use something that only the view could, the approval screen now marks it. Before, it stood under "Access that stays the same".
+- **Taking something away from the program no longer restarts the view.** Both have their own access, and only the one that changed is affected.
+- **Agents write less.** `entry` and `runtime` may be left out. An agent that still writes `allowed_capabilities` is told what to write instead.
+- **Fixed:** when a source ended right after starting, wyco sometimes said only "exited (code 1)". Now it waits up to half a second for the last line the source wrote, which often says why.
+
+**What you may notice:** a manifest you keep in a file needs the new form before an agent can submit it again.
+
+## Towards 1.0: what others wrote can't act for you (2026-12-27)
+
+The label `untrusted` marks text that others wrote. It was meant to keep such text from steering what an app does, but on its own it did nothing: an app that read a public channel could post to it, or switch something at home, without asking.
+
+- **An app that can read untrusted data asks before every change.** One that can read private data asks before every call that leaves the computer, as before. The two rules no longer depend on each other.
+- **It goes by what the app can read,** in any of its parts, not by what it has read. wyco can't follow a value inside an app, and this way the approval screen tells you in advance which calls will ask.
+- **A background program can't make such a call,** because nobody is there to answer. The approval screen says so, agents are told, and the history now shows the refused call.
+- **Searching private data keeps asking.** An exception was considered and dropped, because wyco can't check where a tool sends what it is given.
+
+**What you may notice:** apps that combine a news feed or a chat with something they can change now ask each time, and programs that did this on their own stop working. Two separate apps don't have this problem. If a server doesn't say which of its tools only read, mark them with `effect: none` in `wyco.yaml`.
+
+## Towards 1.0: ordinary MCP servers (2026-12-26)
+
+People will first use wyco with MCP servers they already have, and those say little about themselves. Connecting a stand-in for one showed these faults.
+
+- **Private data can't leave unasked.** An app approved once could read your mail and send it on. Now a source that doesn't label its own tools counts as private until you say otherwise with `private: true` or `private: false` in `wyco.yaml`. The shell lists the sources you haven't answered for.
+- **`defaults.labels` adds labels.** It used to replace wyco's guess, so marking a mail server as `sensitive` made its sending tool look harmless.
+- **All tools and whole answers arrive.** wyco read only the first page of a server's tools, and only the first part of an answer.
+- **A stopped server starts again** at the next call. wyco never repeats the call that was lost, and refuses a tool that changed in between. Before, the server stayed gone until wyco was restarted, and the shell showed it as fine.
+- **Servers can check on wyco.** A `ping` got no answer, and could make a running call fail.
+- **Newer schemas work.** Every call failed to a tool that names a 2019-09 or 2020-12 version of JSON Schema.
+
+**What you may notice:** apps that use a third-party server ask before every call that leaves the computer, searches included, until you set `private: false` for it. If you used `defaults.labels` to drop `external`, set `labels` for each tool in `overrides` instead.
+
+A trial also showed that an agent can describe a tool's answers well enough to build on, if a missing field is never an error. The results are in [docs/design.md](docs/design.md#1-using-the-servers-people-already-have).
+
+## M7.5, fourth part: who decided (2026-12-26)
+
+The history could only name an agent or an app, so an app you approved seemed to have approved itself. Saved Environments will point to the decision behind each approval, so that decision has to name the right person.
+
+- **The history says "You" where you decided,** and "wyco" where an update went live without asking you. Below it stands who had asked, and which app it is about.
+- **Only your browser's sign-in counts as you.** What an agent calls itself is shown as a name, and proves nothing.
+- **Each update remembers who sent it,** also after a restart.
+- **Fixed:** if an agent gave a name wyco couldn't use, its update went live, but the agent got an error and the history said nothing.
+
+Older entries are not rewritten, so approvals from before this still name the app.
+
+## M7.5, third part: two gaps in asking (2026-12-26)
+
+Both let an agent's update do more than you had allowed, without asking. They were found while checking the plan for Environments, which has to be able to rely on these rules.
+
+- **An open view can't outlive its rules.** wyco asks before an app that reads private data sends anything out. If an update dropped the private data, the asking stopped, but a view that was already open could still hold the old values. Now such a view stops working and is loaded again, and what the old program sent is dropped at once, even if it wasn't running.
+- **`exists` can say more than `count`.** The earlier fix for wider tiers missed this. A yes or no value counts as 1 either way, so an app allowed only the `count` of a door lock could go to `exists` unasked, and see whether it was locked. Now wyco asks unless the new tier can't tell apart anything the old one didn't.
+
+**What you may notice:** an open view reloads, or offers to, when an update changes how often the app has to ask you. After an update to an app's program, a view shows nothing from it until the new program has sent something.
 
 ## M7.5, second part: a tidier daemon (2026-12-26)
 

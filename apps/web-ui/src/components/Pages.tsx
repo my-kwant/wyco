@@ -1,7 +1,7 @@
 import type { BoundaryAttestation, CapabilityDescriptor, DecisionRecord } from "@wyco/core";
 import { useEffect, useState } from "react";
 import { fetchAudit, type AppSummary, type PendingRequests, type SourceStatus } from "../api.js";
-import { REACH_TITLE, factsOf, reachOf, traceLine } from "../describe.js";
+import { REACH_TITLE, factsOf, reachOf, whoDecided } from "../describe.js";
 import { Fields } from "./Disclosure.js";
 import { Time } from "./Icon.js";
 import { Updates } from "./Updates.js";
@@ -63,12 +63,24 @@ export function SourcesPage({
             </p>
             {ids.length === 0 && <p className="faint">No sources are configured.</p>}
             {ids.map((id) => {
-                const { error, missing_secrets: missing = [] } =
-                    sources.find((s) => s.id === id) ?? {};
+                const source = sources.find((s) => s.id === id);
+                const missing = source?.missing_secrets ?? [];
                 return (
                     <section key={id}>
                         <h2>{id}</h2>
-                        {error && <p className="bad">Couldn't start: {error}</p>}
+                        {source?.error && <p className="bad">Couldn't start: {source.error}</p>}
+                        {source?.stopped && (
+                            <p className="bad">
+                                Stopped. The next call to it starts it again. Reason: {source.stopped}
+                            </p>
+                        )}
+                        {source?.privacy_unknown && (
+                            <p>
+                                You haven't said whether this returns private data, so wyco treats it as
+                                private. Write <code>private: true</code> or <code>private: false</code>{" "}
+                                under <code>{id}</code> in <code>wyco.yaml</code>, then restart wyco.
+                            </p>
+                        )}
                         {missing.map((name) => (
                             <p key={name}>
                                 Needs <code>{name}</code>. Run <code>pnpm secret {name}</code> in a
@@ -92,6 +104,30 @@ export function SourcesPage({
                 </section>
             )}
         </div>
+    );
+}
+
+function Decision({ record, nameOf }: { record: DecisionRecord; nameOf: (appId: string) => string }) {
+    const { who, lines } = whoDecided(record, nameOf);
+
+    return (
+        <tr>
+            <td>
+                <Time at={record.at} />
+            </td>
+            <td>
+                {who}
+                {lines.map((line) => (
+                    <div key={line} className="faint">
+                        {line}
+                    </div>
+                ))}
+            </td>
+            <td>
+                <code>{record.action}</code>
+            </td>
+            <td className={record.outcome === "denied" ? "bad" : undefined}>{record.outcome}</td>
+        </tr>
     );
 }
 
@@ -124,7 +160,10 @@ export function HistoryPage({
             <h1>History</h1>
             <Updates apps={apps} caps={caps} />
             <h2>Decisions</h2>
-            <p>The latest 200 decisions, and which update of the app each one is about. Values are never recorded.</p>
+            <p>
+                The latest 200 decisions, who made each one, and which update of the app it is about. Values are
+                never recorded.
+            </p>
             {error && <p className="bad">Couldn't load the history. Trying again.</p>}
             {records?.length === 0 && <p className="faint">Nothing has happened yet.</p>}
             {records && records.length > 0 && (
@@ -140,19 +179,7 @@ export function HistoryPage({
                         </thead>
                         <tbody>
                             {records.map((r) => (
-                                <tr key={r.id}>
-                                    <td>
-                                        <Time at={r.at} />
-                                    </td>
-                                    <td>
-                                        {r.actor === "app" ? nameOf(r.actor_id) : `Agent (${r.actor_id})`}
-                                        {r.trace && <div className="faint">{traceLine(r.trace)}</div>}
-                                    </td>
-                                    <td>
-                                        <code>{r.action}</code>
-                                    </td>
-                                    <td className={r.outcome === "denied" ? "bad" : undefined}>{r.outcome}</td>
-                                </tr>
+                                <Decision key={r.id} record={r} nameOf={nameOf} />
                             ))}
                         </tbody>
                     </table>

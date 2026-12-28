@@ -3,8 +3,27 @@
  * daemon. `PROBE` runs in the view's frame and `HOST` in the page around it.
  */
 
+import { MIN_COLUMN_WIDTH } from "@wyco/core/view";
+
 /** Text with less contrast than this is reported as hard to read. */
 const MIN_CONTRAST = 2.5;
+
+/** Text fainter than this may be there for decoration, with other text on top. */
+const MIN_OPACITY = 0.35;
+
+/** In pixels. Letters have a little space beside them, so less than this only touches. */
+const MIN_OVERLAP = 3;
+
+/** A row of columns that is not there yet, because it waits for a wider window. */
+export interface StackedColumns {
+    /** The `class` of the element. */
+    name: string;
+    /** The width it waits for, in pixels. */
+    waitsFor: number;
+}
+
+/** Two texts drawn in the same place, so that neither can be read well. */
+export type OverlappingTexts = [string, string];
 
 /** What `PROBE` reports about a view. */
 export interface Measured {
@@ -22,6 +41,9 @@ export interface Measured {
     wide: boolean;
     /** Charts that were not drawn at all, because their container has no size. */
     missingCharts: number;
+    /** What is stacked although its columns would fit. */
+    stacked: StackedColumns[];
+    overlaps: OverlappingTexts[];
 }
 
 /** Runs in the view's frame before its bundle: collects errors, and measures on request. */
@@ -143,6 +165,121 @@ export const PROBE = `(() => {
         return faint;
     };
 
+    // Overlapping text
+
+    // Every line of text, without the space above and below its letters
+    const findLines = (root) => {
+        const lines = [];
+        const range = document.createRange();
+        const nodes = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+
+        while (nodes.nextNode()) {
+            const el = nodes.currentNode.parentElement;
+            const text = ownText(el).slice(0, 40);
+            if (!nodes.currentNode.data.trim()) {
+                continue;
+            }
+
+            range.selectNodeContents(nodes.currentNode);
+            for (const { left, right, top, height } of range.getClientRects()) {
+                const letters = { left, right, top: top + height / 4, bottom: top + (height * 3) / 4 };
+                lines.push({ el, text, box: letters });
+            }
+        }
+        return lines.sort((a, b) => a.box.top - b.box.top);
+    };
+
+    const ancestorsOf = (el) => {
+        const ancestors = [];
+        for (let at = el; at && at.id !== "root"; at = at.parentElement) {
+            ancestors.push(at);
+        }
+        return ancestors;
+    };
+
+    const shared = (one, other) => ({
+        left: Math.max(one.left, other.left),
+        right: Math.min(one.right, other.right),
+        top: Math.max(one.top, other.top),
+        bottom: Math.min(one.bottom, other.bottom),
+    });
+
+    const isOverlap = ({ left, right, top, bottom }) => {
+        return right - left >= ${MIN_OVERLAP} && bottom - top >= 1;
+    };
+
+    // The part of a line that is not cut off or scrolled away
+    const shownPart = ({ el, box }) => {
+        return ancestorsOf(el)
+            .filter((at) => getComputedStyle(at).overflow !== "visible")
+            .reduce((part, at) => shared(part, at.getBoundingClientRect()), box);
+    };
+
+    // The box around turned text says little about where its letters are
+    const isTurned = (el) => {
+        if (el.closest("textPath")) {
+            return true;
+        }
+
+        const matrix = el.closest("text")?.getScreenCTM();
+        if (matrix && Math.abs(matrix.b) + Math.abs(matrix.c) > 0.01) {
+            return true;
+        }
+        return ancestorsOf(el).some((at) => {
+            const { transform, rotate } = getComputedStyle(at);
+            const { b, c } = new DOMMatrix(transform);
+            return rotate !== "none" || Math.abs(b) + Math.abs(c) > 0.01;
+        });
+    };
+
+    const isPlain = (el) => {
+        const style = getComputedStyle(el);
+        const color = el.closest("svg") ? style.fill : style.color;
+        const alpha = color.startsWith("url") ? 1 : rgba(color)[3] / 255;
+        const opacity = ancestorsOf(el).reduce((all, at) => all * getComputedStyle(at).opacity, alpha);
+        return style.visibility === "visible" && opacity >= ${MIN_OPACITY} && !isTurned(el);
+    };
+
+    // One text is on a surface that hides the other, such as a menu that is open
+    const isCovered = (one, other, box) => {
+        const hides = (at) => {
+            const style = getComputedStyle(at);
+            const solid = style.backgroundImage !== "none" || rgba(style.backgroundColor)[3] === 255;
+            const { left, right, top, bottom } = at.getBoundingClientRect();
+            const holds = left <= box.left && right >= box.right && top <= box.top && bottom >= box.bottom;
+            return solid && holds;
+        };
+        return (
+            ancestorsOf(one).some((at) => !at.contains(other) && hides(at)) ||
+            ancestorsOf(other).some((at) => !at.contains(one) && hides(at))
+        );
+    };
+
+    const findOverlaps = (root) => {
+        const overlaps = new Map();
+        const lines = findLines(root);
+
+        lines.forEach((one, i) => {
+            for (const other of lines.slice(i + 1)) {
+                if (other.box.top >= one.box.bottom) {
+                    break;
+                }
+                // The same text twice is an effect, such as a shadow
+                if (one.text === other.text || !isOverlap(shared(one.box, other.box))) {
+                    continue;
+                }
+
+                const box = shared(shownPart(one), shownPart(other));
+                const bothShow = isOverlap(box) && isPlain(one.el) && isPlain(other.el);
+                if (bothShow && !isCovered(one.el, other.el, box)) {
+                    const pair = [one.text, other.text].sort();
+                    overlaps.set(JSON.stringify(pair), pair);
+                }
+            }
+        });
+        return [...overlaps.values()];
+    };
+
     // Drawings
 
     const countMarks = (svg) => {
@@ -191,6 +328,95 @@ export const PROBE = `(() => {
         return total;
     };
 
+    // Columns
+
+    // In pixels, or 0 for a condition that is not about a least width
+    const leastWidth = (condition) => {
+        const found = /(?:min-width:|width\\s*>=?)\\s*([\\d.]+)(px|r?em)/.exec(condition);
+        if (!found) {
+            return 0;
+        }
+        return Number(found[1]) * (found[2] === "px" ? 1 : 16);
+    };
+
+    const setsColumns = ({ flexDirection, gridTemplateColumns }) => {
+        return flexDirection.startsWith("row") || !["", "none"].includes(gridTemplateColumns);
+    };
+
+    // Style rules that would make columns if the window were wider
+    const findWaitingRules = () => {
+        const waiting = [];
+
+        const visit = (rules, parent, width) => {
+            for (const rule of rules) {
+                if (rule instanceof CSSContainerRule) {
+                    continue;
+                }
+
+                let selector = parent;
+                if (rule.selectorText) {
+                    selector = rule.selectorText.replaceAll("&", ":is(" + parent + ")");
+                }
+
+                let waitsFor = width;
+                if (rule instanceof CSSMediaRule && !matchMedia(rule.conditionText).matches) {
+                    waitsFor = Math.max(width, leastWidth(rule.conditionText));
+                }
+
+                if (rule.style && selector && waitsFor > innerWidth && setsColumns(rule.style)) {
+                    waiting.push({ selector, style: rule.style, waitsFor });
+                }
+                if (rule.cssRules) {
+                    visit(rule.cssRules, selector, waitsFor);
+                }
+            }
+        };
+
+        for (const sheet of document.styleSheets) {
+            visit(sheet.cssRules, "", 0);
+        }
+        return waiting;
+    };
+
+    const isStacked = (boxes) => {
+        return boxes.length > 1 && boxes.every((box, i) => i === 0 || box.top >= boxes[i - 1].bottom - 1);
+    };
+
+    const columnsIn = (style, children) => {
+        if (style.flexDirection.startsWith("row")) {
+            return children;
+        }
+
+        const repeated = /repeat\\((\\d+)/.exec(style.gridTemplateColumns);
+        return Math.min(children, repeated ? Number(repeated[1]) : 2);
+    };
+
+    const matching = (root, selector) => {
+        try {
+            return root.querySelectorAll(selector);
+        } catch {
+            return []; // Some selectors only work in a stylesheet
+        }
+    };
+
+    const findStacked = (root) => {
+        const stacked = [];
+        for (const { selector, style, waitsFor } of findWaitingRules()) {
+            for (const el of matching(root, selector)) {
+                const boxes = [...el.children]
+                    .map((child) => child.getBoundingClientRect())
+                    .filter((box) => box.width > 0 && box.height > 0);
+
+                const columns = columnsIn(style, boxes.length);
+                const fits = columns > 1 && columns * ${MIN_COLUMN_WIDTH} <= el.clientWidth;
+                if (fits && isStacked(boxes)) {
+                    stacked.push({ name: (el.getAttribute("class") ?? selector).slice(0, 80), waitsFor });
+                }
+            }
+        }
+        return stacked;
+    };
+
     // Report
 
     const measure = () => {
@@ -205,6 +431,8 @@ export const PROBE = `(() => {
             errors: [...new Set(errors)],
             wide: document.documentElement.scrollWidth > innerWidth + 1,
             missingCharts: count(".recharts-responsive-container") - count(".recharts-surface"),
+            stacked: findStacked(root),
+            overlaps: findOverlaps(root),
         };
     };
 
@@ -220,10 +448,11 @@ export const PROBE = `(() => {
  * Runs in the hosting page, in place of the shell: the same sandbox and message channel, but
  * every answer comes from the made-up `data`.
  */
-export const HOST = `(({ doc, bundle, props, data }) => {
+export const HOST = `(({ doc, bundle, props, data, width }) => {
     const iframe = document.createElement("iframe");
     iframe.sandbox = "allow-scripts";
-    iframe.style.cssText = "width:640px;height:800px;border:0";
+    iframe.style.cssText = "height:800px;border:0";
+    iframe.style.width = width + "px";
     iframe.srcdoc = doc;
 
     // Made-up answers
@@ -346,6 +575,9 @@ export const HOST = `(({ doc, bundle, props, data }) => {
     globalThis.wycoCheck = {
         setProps: (next) => {
             iframe.contentWindow.postMessage({ type: "wyco:props", props: next }, "*");
+        },
+        setWidth: (next) => {
+            iframe.style.width = next + "px";
         },
         measure: () => Promise.race([left, probe()]),
     };

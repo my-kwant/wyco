@@ -1,9 +1,12 @@
 import {
     capabilityExportName,
+    grantsOf,
     isAction,
     type ApplicationManifest,
     type CapabilityDescriptor,
+    type ComponentName,
     type JsonSchema,
+    type ManifestCapabilityGrant,
 } from "@wyco/core";
 import { projectJsonSchema } from "../gate/projector.js";
 
@@ -219,7 +222,7 @@ function isInputOptional(schema: JsonSchema): boolean {
 }
 
 export interface GeneratedComponentEnvironment {
-    component: "view" | "watcher";
+    component: ComponentName;
     dts: string;
     outputHarness?: string;
 }
@@ -227,13 +230,13 @@ export interface GeneratedComponentEnvironment {
 /**
  * Generates component-scoped `@wyco/*` ambient `.d.ts` declarations from a validated
  * `ApplicationManifest` + capability registry.
- * - Only exposes capabilities listed in the component's `allowed_capabilities`.
+ * - Only exposes capabilities whose `used_by` names the component.
  * - Narrows output types to each grant's disclosure tier (`FieldMask`/reducer).
  * - Preserves descriptions and Zod/JSON Schema bounds as standard JSDoc.
  */
 export function generateComponentEnvironment(
     manifest: ApplicationManifest,
-    componentName: "view" | "watcher",
+    componentName: ComponentName,
     registry: ReadonlyMap<string, CapabilityDescriptor>,
 ): GeneratedComponentEnvironment {
     const comp = manifest.components[componentName];
@@ -241,23 +244,18 @@ export function generateComponentEnvironment(
         throw new Error(`Manifest "${manifest.id}" has no "${componentName}" component`);
     }
 
-    const grantsById = new Map(manifest.capabilities.map((g) => [g.id, g]));
     const byServer = new Map<
         string,
-        Array<{ cap: CapabilityDescriptor; grant: (typeof manifest.capabilities)[number] }>
+        Array<{ cap: CapabilityDescriptor; grant: ManifestCapabilityGrant }>
     >();
 
-    for (const capId of comp.allowed_capabilities) {
-        const cap = registry.get(capId);
+    for (const grant of grantsOf(manifest, componentName)) {
+        const cap = registry.get(grant.id);
         if (!cap) {
-            throw new Error(`Capability "${capId}" not found in registry`);
-        }
-        const grant = grantsById.get(capId);
-        if (!grant) {
-            throw new Error(`Capability "${capId}" missing from manifest capabilities[]`);
+            throw new Error(`Capability "${grant.id}" not found in registry`);
         }
         if (!(grant.tier in cap.tiers)) {
-            throw new Error(`Capability "${capId}" does not define tier "${grant.tier}"`);
+            throw new Error(`Capability "${grant.id}" does not define tier "${grant.tier}"`);
         }
         const list = byServer.get(cap.server_id) ?? [];
         list.push({ cap, grant });

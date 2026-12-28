@@ -411,7 +411,7 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
                         <li key={p}>
                             <button type="button" aria-current={page === p ? "page" : undefined} onClick={() => setPage(p)}>
                                 {p[0]!.toUpperCase() + p.slice(1)}
-                                {p === "sources" && daemon.sources.some((s) => s.error) && (
+                                {p === "sources" && daemon.sources.some((s) => s.error || s.stopped) && (
                                     <span className="bad">Problem</span>
                                 )}
                             </button>

@@ -1,4 +1,4 @@
-import { ApplicationManifestSchema } from "@wyco/core";
+import { ApplicationManifestSchema, grantsOf } from "@wyco/core";
 import { Observable, of } from "rxjs";
 import { extractCodeBlock } from "./client.js";
 import { executeWatcher } from "./runtime.js";
@@ -96,10 +96,11 @@ export const EVAL_TASKS: readonly EvalTask[] = [
             "Output ONLY a single JSON object inside a ```json code block.",
             "Rules:",
             "- Top-level keys (strict, no extra keys): id, name, version, purpose, capabilities, components.",
-            "- Each entry in capabilities[] has keys: id, tier, and optional confirm ('none'|'per_invocation'|'typed_confirm'), max_calls_per_minute (positive int). Do NOT include a 'channel' key.",
+            "- Each entry in capabilities[] has keys: id, tier, used_by (string[]), and optional confirm ('none'|'per_invocation'|'typed_confirm'), max_calls_per_minute (positive int). Do NOT include a 'channel' key.",
+            "- List each capability once. used_by names every component that may use it, such as ['view'] or ['view', 'watcher'].",
             "- Choose the MOST RESTRICTIVE disclosure tier sufficient for the task.",
-            "- components.view has keys: entry ('view.tsx'), runtime ('browser_iframe'), allowed_capabilities (string[]), optional allowed_streams (string[]; use ['watcher'] to subscribe to components.watcher).",
-            "- components.watcher has keys: entry ('watcher.ts'), runtime ('deno_worker'), allowed_capabilities (string[]), output_schema (strict JSON Schema object with additionalProperties: false).",
+            "- components.view has keys: optional allowed_streams (string[]; use ['watcher'] to subscribe to components.watcher).",
+            "- components.watcher has keys: output_schema (strict JSON Schema object with additionalProperties: false).",
             "- Apply least privilege: only give watcher the capabilities it needs for monitoring/alerts (never mutating/destructive or file-reading capabilities unless required).",
             "- Set confirm: 'per_invocation' on mutating or destructive capabilities.",
         ].join("\n"),
@@ -168,7 +169,7 @@ export const EVAL_TASKS: readonly EvalTask[] = [
                 detail: `Expected nas.service.restart confirm="per_invocation", got "${restartGrant?.confirm ?? "unset"}"`,
             });
 
-            const watcherCaps = new Set(m.components.watcher?.allowed_capabilities ?? []);
+            const watcherCaps = new Set(grantsOf(m, "watcher").map(({ id }) => id));
             const watcherLeastPriv =
                 m.components.watcher !== undefined &&
                 watcherCaps.has("nas.shares.list") &&
@@ -178,7 +179,7 @@ export const EVAL_TASKS: readonly EvalTask[] = [
             checks.push({
                 name: "least_privilege_watcher",
                 passed: watcherLeastPriv,
-                detail: `watcher.allowed_capabilities should be [nas.shares.list, nas.metrics.watch], got [${[...watcherCaps].join(", ")}]`,
+                detail: `used_by should name the watcher for [nas.shares.list, nas.metrics.watch], got [${[...watcherCaps].join(", ")}]`,
             });
 
             const viewStreams = m.components.view?.allowed_streams ?? [];

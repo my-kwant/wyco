@@ -1,6 +1,8 @@
 import type {
     ApplicationManifest,
     CapabilityDescriptor,
+    ConfirmationMode,
+    DecisionRecord,
     JsonSchema,
     ManifestCapabilityGrant,
     RevisionTrace,
@@ -121,12 +123,17 @@ export interface GrantDiff {
     grant: ManifestCapabilityGrant;
     change: GrantChange;
     previousTier?: string;
+    /** Set when its calls will ask something else, which can be because of other access. */
+    previousAsks?: ConfirmationMode;
 }
+
+type Asks = Record<string, ConfirmationMode>;
 
 /** Compares grants with the approved manifest. On a first install nothing is marked as new. */
 export function diffGrants(
     approved: ApplicationManifest | null,
     next: ApplicationManifest,
+    asks: { before: Asks | null; after: Asks } = { before: null, after: {} },
 ): { grants: GrantDiff[]; removed: ManifestCapabilityGrant[] } {
     const before = new Map(approved?.capabilities.map((g) => [g.id, g]));
     const after = new Set(next.capabilities.map((g) => g.id));
@@ -135,11 +142,17 @@ export function diffGrants(
             const prev = before.get(grant.id);
             if (!approved) return { grant, change: "same" };
             if (!prev) return { grant, change: "new" };
-            if (JSON.stringify(prev) === JSON.stringify(grant)) return { grant, change: "same" };
+
+            const previousAsks = asks.before?.[grant.id];
+            const asksElse = previousAsks !== undefined && previousAsks !== asks.after[grant.id];
+            if (!asksElse && JSON.stringify(prev) === JSON.stringify(grant)) {
+                return { grant, change: "same" };
+            }
             return {
                 grant,
                 change: "changed",
                 ...(prev.tier !== grant.tier ? { previousTier: prev.tier } : {}),
+                ...(asksElse ? { previousAsks } : {}),
             };
         }),
         removed: approved?.capabilities.filter((g) => !after.has(g.id)) ?? [],
@@ -194,12 +207,50 @@ export function accessOrigin({ granted_by: update }: AccessOrigin): string | nul
     return `You allowed this in update ${update.number}, on ${on}`;
 }
 
+function nameActor(
+    { actor, actor_id }: Pick<DecisionRecord, "actor" | "actor_id">,
+    nameOf: (appId: string) => string,
+): string {
+    switch (actor) {
+        case "user":
+            return "You";
+        case "policy":
+            return "wyco";
+        case "app":
+            return nameOf(actor_id);
+        case "agent":
+            return `Agent (${reveal(actor_id)})`;
+    }
+}
+
 /** Which version of an app a record is about, and which one gave it the access it used. */
-export function traceLine({ revision_id, revision_number, access_from: from }: RevisionTrace): string {
+function traceLine({ revision_id, revision_number, access_from: from }: RevisionTrace): string {
     if (!from || from.revision_id === revision_id) {
         return `Update ${revision_number}`;
     }
     return `Update ${revision_number}, access from update ${from.revision_number}`;
+}
+
+/** Who made a decision, and below it who had asked and which app it is about. */
+export function whoDecided(
+    record: DecisionRecord,
+    nameOf: (appId: string) => string,
+): { who: string; lines: string[] } {
+    const { actor, outcome, requested_by: requester, trace } = record;
+    const lines: string[] = [];
+
+    if (actor === "policy" && outcome === "granted") {
+        lines.push("You weren't asked");
+    }
+    if (requester) {
+        lines.push(`Requested by ${requester.actor === "user" ? "you" : nameActor(requester, nameOf)}`);
+    }
+    if (trace) {
+        const isNamed = actor === "app" || requester?.actor === "app";
+        const update = traceLine(trace);
+        lines.push(isNamed ? update : `${nameOf(trace.app_id)}: ${update}`);
+    }
+    return { who: nameActor(record, nameOf), lines };
 }
 
 const COMPONENT_NAMES: Record<string, string> = {

@@ -210,10 +210,11 @@ describe("Environment codegen (.d.ts with JSDoc constraints & tier narrowing)", 
             version: "1.0.0",
             purpose: "Monitor shares and safely adjust fan target temp",
             capabilities: [
-                { id: "nas.shares.list", tier: "metadata_only" },
+                { id: "nas.shares.list", tier: "metadata_only", used_by: ["view", "watcher"] },
                 {
                     id: "nas.fan.setTargetTemp",
                     tier: "full",
+                    used_by: ["view"],
                     input_constraints: {
                         properties: {
                             targetTempC: {
@@ -228,13 +229,11 @@ describe("Environment codegen (.d.ts with JSDoc constraints & tier narrowing)", 
                 view: {
                     entry: "view.tsx",
                     runtime: "browser_iframe",
-                    allowed_capabilities: ["nas.shares.list", "nas.fan.setTargetTemp"],
                     allowed_streams: ["watcher"],
                 },
                 watcher: {
                     entry: "watcher.ts",
                     runtime: "deno_worker",
-                    allowed_capabilities: ["nas.shares.list"],
                     output_schema: {
                         type: "object",
                         properties: { alert: { type: "string" } },
@@ -360,25 +359,24 @@ describe("WycoGate runtime enforcement, rate limits, output_schema, and wyco.yam
             version: "1.0.0",
             purpose: "Test gate controls",
             capabilities: [
-                { id: "nas.shares.list", tier: "metadata_only" },
+                { id: "nas.shares.list", tier: "metadata_only", used_by: ["view", "watcher"] },
                 {
                     id: "nas.fan.setTargetTemp",
                     tier: "full",
+                    used_by: ["view"],
                     max_calls_per_minute: 1,
                     input_constraints: { properties: { targetTempC: { maximum: 80 } } },
                 },
-                { id: "webhook.post", tier: "full" },
+                { id: "webhook.post", tier: "full", used_by: ["view"] },
             ],
             components: {
                 view: {
                     entry: "view.tsx",
                     runtime: "browser_iframe",
-                    allowed_capabilities: ["nas.shares.list", "nas.fan.setTargetTemp", "webhook.post"],
                 },
                 watcher: {
                     entry: "watcher.ts",
                     runtime: "deno_worker",
-                    allowed_capabilities: ["nas.shares.list"],
                     output_schema: {
                         type: "object",
                         properties: { kind: { type: "string" }, message: { type: "string" } },
@@ -463,20 +461,18 @@ describe("WycoGate runtime enforcement, rate limits, output_schema, and wyco.yam
             version: "1.0.1",
             purpose: "Test gate controls",
             capabilities: [
-                { id: "nas.shares.list", tier: "full" },
-                { id: "nas.fan.setTargetTemp", tier: "full", max_calls_per_minute: 1 },
-                { id: "webhook.post", tier: "full" },
+                { id: "nas.shares.list", tier: "full", used_by: ["view", "watcher"] },
+                { id: "nas.fan.setTargetTemp", tier: "full", used_by: ["view"], max_calls_per_minute: 1 },
+                { id: "webhook.post", tier: "full", used_by: ["view"] },
             ],
             components: {
                 view: {
                     entry: "view.tsx",
                     runtime: "browser_iframe",
-                    allowed_capabilities: ["nas.shares.list", "nas.fan.setTargetTemp", "webhook.post"],
                 },
                 watcher: {
                     entry: "watcher.ts",
                     runtime: "deno_worker",
-                    allowed_capabilities: ["nas.shares.list"],
                     output_schema: {
                         type: "object",
                         properties: { kind: { type: "string" }, message: { type: "string" } },
@@ -494,6 +490,7 @@ describe("WycoGate runtime enforcement, rate limits, output_schema, and wyco.yam
 servers:
   github:
     command: ["npx", "-y", "@modelcontextprotocol/server-github"]
+    private: false
     defaults:
       labels: ["untrusted", "external"]
     overrides:

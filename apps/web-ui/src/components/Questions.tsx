@@ -195,7 +195,13 @@ export function ReviewCard({
                     ))}
                 </ul>
             )}
-            <Access manifest={manifest} approved={approved} confirmations={app.confirmations} caps={caps} />
+            <Access
+                manifest={manifest}
+                approved={approved}
+                confirmations={app.confirmations}
+                approvedConfirmations={app.approved_confirmations}
+                caps={caps}
+            />
             {app.view_check === "not_checked" && (
                 <p>wyco couldn't test this view before showing it to you, so it may not work.</p>
             )}

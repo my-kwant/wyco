@@ -1,6 +1,11 @@
-import type { ApplicationManifest, CapabilityDescriptor } from "@wyco/core";
+import type { ApplicationManifest, CapabilityDescriptor, ComponentName } from "@wyco/core";
 import { maxConfirmation } from "./difc.js";
 import { isWiderTier } from "./tiers.js";
+
+const COMPONENT_TITLE: Record<ComponentName, string> = {
+    view: "view",
+    watcher: "background program",
+};
 
 /**
  * Compares a newly proposed `wyco.json` against a previously approved frozen manifest
@@ -23,6 +28,14 @@ export function diffManifestEscalation(
             continue;
         }
 
+        const { used_by: prevUsers, ...prevTerms } = prevCap;
+        const { used_by: nextUsers, ...nextTerms } = nextCap;
+        for (const name of nextUsers) {
+            if (!prevUsers.includes(name)) {
+                reasons.push(`Lets the ${COMPONENT_TITLE[name]} use "${nextCap.id}"`);
+            }
+        }
+
         if (desc) {
             if (isWiderTier(desc, prevCap.tier, nextCap.tier)) {
                 reasons.push(
@@ -31,7 +44,7 @@ export function diffManifestEscalation(
             }
             if (
                 (desc.effect === "mutating" || desc.effect === "destructive") &&
-                JSON.stringify(prevCap) !== JSON.stringify(nextCap)
+                JSON.stringify(prevTerms) !== JSON.stringify(nextTerms)
             ) {
                 reasons.push(`Modified grant for ${desc.effect} capability "${nextCap.id}"`);
             }
@@ -61,19 +74,8 @@ export function diffManifestEscalation(
     }
 
     for (const compName of ["view", "watcher"] as const) {
-        const prevComp = previous.components[compName];
-        const nextComp = next.components[compName];
-        if (!prevComp && nextComp) {
+        if (!previous.components[compName] && next.components[compName]) {
             reasons.push(`Added "${compName}" component`);
-            continue;
-        }
-        if (prevComp && nextComp) {
-            const prevAllowed = new Set(prevComp.allowed_capabilities);
-            for (const capId of nextComp.allowed_capabilities) {
-                if (!prevAllowed.has(capId)) {
-                    reasons.push(`Expanded ${compName}.allowed_capabilities with "${capId}"`);
-                }
-            }
         }
     }
 
@@ -108,22 +110,22 @@ function onlyAccess(
     capabilityId: string,
     component?: string,
 ): ApplicationManifest {
+    const grant = manifest.capabilities.find(({ id }) => id === capabilityId);
+    const users = (grant?.used_by ?? []).filter((name) => component === undefined || component === name);
+
     const { view, watcher } = manifest.components;
-    const uses = (name: string, allowed: readonly string[] | undefined) =>
-        (component === undefined || component === name) && allowed?.includes(capabilityId);
-
     const components: ApplicationManifest["components"] = {};
-    if (view && uses("view", view.allowed_capabilities)) {
-        components.view = { ...view, allowed_capabilities: [capabilityId], allowed_streams: undefined };
+    if (view && users.includes("view")) {
+        components.view = { ...view, allowed_streams: undefined };
     }
-    if (watcher && uses("watcher", watcher.allowed_capabilities)) {
-        components.watcher = { ...watcher, allowed_capabilities: [capabilityId], output_schema: {} };
+    if (watcher && users.includes("watcher")) {
+        components.watcher = { ...watcher, output_schema: {} };
     }
 
-    const isUsed = component === undefined || Object.keys(components).length > 0;
+    const isUsed = component === undefined || users.length > 0;
     return {
         ...manifest,
-        capabilities: manifest.capabilities.filter((grant) => isUsed && grant.id === capabilityId),
+        capabilities: grant && isUsed ? [{ ...grant, used_by: users }] : [],
         components,
     };
 }

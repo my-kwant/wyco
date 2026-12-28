@@ -9,6 +9,7 @@ import type { ApplicationManifest } from "@wyco/core";
 import {
     DaemonAuth,
     RenderChecker,
+    USER,
     WycoGate,
     type RenderReport,
     bundleViewComponent,
@@ -38,7 +39,7 @@ const manifest = (view: object = {}): ApplicationManifest => ({
     purpose: "test",
     capabilities: [],
     components: {
-        view: { entry: "view.tsx", runtime: "browser_iframe", allowed_capabilities: [], ...view },
+        view: { entry: "view.tsx", runtime: "browser_iframe", ...view },
     },
 });
 
@@ -194,6 +195,100 @@ describe("M6.7: views follow the shared colours", needsBrowser, () => {
     });
 });
 
+describe("Views are checked at the size of a tile", needsBrowser, () => {
+    const three = `{[1, 2, 3].map((n) => <div className="card" key={n}>Card {n}</div>)}`;
+
+    it("reports columns that wait for a wider window", async () => {
+        const r = await render(`export default function V() {
+    return <div>
+        <div className="grid grid-cols-1 sm:grid-cols-3">${three}</div>
+        <div className="flex flex-col md:flex-row">${three}</div>
+        <style>{".own{display:grid} @media (min-width: 700px){.own{grid-template-columns:1fr 1fr}}"}</style>
+        <div className="own">${three}</div>
+    </div>;
+}`);
+        assert.equal(r.status, "problems", JSON.stringify(r));
+        assert.equal(r.problems!.length, 1);
+        assert.match(r.problems![0], /"grid grid-cols-1 sm:grid-cols-3" \(640px\)/);
+        assert.match(r.problems![0], /"flex flex-col md:flex-row" \(768px\)/);
+        assert.match(r.problems![0], /"own" \(700px\)/);
+    });
+
+    it("accepts columns that follow the width, and ones that would not fit", async () => {
+        const r = await render(`export default function V() {
+    return <div>
+        <div className="grid">${three}</div>
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,400px),1fr))] max-sm:gap-2">${three}</div>
+        <div className="grid grid-cols-2 md:grid-cols-3">${three}</div>
+        <div className="flex flex-col xl:grid xl:grid-cols-4">${three}<div className="card">Card 4</div></div>
+        <div className="flex flex-col md:flex-row"><p>One child</p></div>
+        <div className="grid grid-cols-1 dark:sm:gap-4 hover:md:grid-cols-3">${three}</div>
+    </div>;
+}`);
+        assert.equal(r.status, "ok", JSON.stringify(r));
+    });
+
+    it("says at which widths a view scrolls sideways", async () => {
+        const wide = (px: number) =>
+            render(`export default function V() { return <div style={{ width: ${px} }}>Wide</div>; }`);
+        const [small, medium, large] = await Promise.all([wide(300), wide(500), wide(700)]);
+
+        assert.deepEqual(small.problems, ["The view scrolls sideways in a tile 280px wide."]);
+        assert.deepEqual(medium.problems, ["The view scrolls sideways in a tile 396px or 280px wide."]);
+        assert.deepEqual(large.problems, ["The view scrolls sideways in a tile 636px or 396px or 280px wide."]);
+    });
+});
+
+describe("Text over other text is reported", needsBrowser, () => {
+    it("reports it in drawings and in the page, at the widths where it happens", async () => {
+        const dial = await render(`export default function V() {
+    return <svg viewBox="0 0 160 60" width="100%">
+        <text x="80" y="40" textAnchor="middle" fontSize="19">79.0°C</text>
+        <text x="112" y="38" textAnchor="middle" fontSize="10">100</text>
+    </svg>;
+}`);
+        assert.deepEqual(dial.problems, [
+            'Text is drawn over other text in a tile 636px or 396px or 280px wide: "100" and "79.0°C". ' +
+                "Give each its own place, with room for the longest value.",
+        ]);
+
+        const row = await render(`export default function V() {
+    return <div style={{ position: "relative", height: 40 }}>
+        <span style={{ position: "absolute", left: 0, whiteSpace: "nowrap" }}>A name that is rather long</span>
+        <span style={{ position: "absolute", right: 0, whiteSpace: "nowrap" }}>1,234,567.89 USD</span>
+    </div>;
+}`);
+        assert.equal(row.problems?.length, 1, JSON.stringify(row));
+        assert.match(row.problems![0], /in a tile 280px wide/);
+    });
+
+    it("accepts text that only shares its box, or is meant to be there", async () => {
+        const r = await render(`import type { CSSProperties } from "react";
+import { XAxis, LineChart, Line } from "recharts";
+const at = (left: number, top: number, more: CSSProperties = {}): CSSProperties => ({ position: "absolute", left, top, whiteSpace: "nowrap", ...more });
+export default function V() {
+    return <div style={{ position: "relative", height: 460 }}>
+        <div style={at(0, 0)}>Glitch</div><div style={at(4, 0)}>Glitch</div>
+        <div style={at(0, 40)}>Under an open menu</div>
+        <div style={at(20, 36, { background: "var(--surface)", padding: 6 })}>Menu</div>
+        <div style={at(0, 80)}>In front</div><div style={at(0, 80, { opacity: 0.1 })}>Watermark</div>
+        <div style={at(0, 120)}>Seen</div><div style={at(0, 120)} className="sr-only">For screen readers</div>
+        <div style={at(0, 160)}>Shown</div><div style={at(0, 160, { visibility: "hidden" })}>Hidden</div>
+        <div style={at(0, 200, { width: 60, overflow: "hidden" })}>Cut off after a while</div>
+        <div style={at(64, 200)}>Beside it</div>
+        <div style={at(0, 240, { lineHeight: 1 })}><small>CPU</small><div className="big" style={{ lineHeight: 1 }}>68%</div></div>
+        <div style={at(0, 290)}>
+            <LineChart width={120} height={160} data={["January", "February", "March", "April"].map((m, i) => ({ m, i }))}>
+                <XAxis dataKey="m" angle={-60} interval={0} textAnchor="end" height={70} /><Line dataKey="i" />
+            </LineChart>
+        </div>
+    </div>;
+}`);
+        assert.equal(r.status, "ok", JSON.stringify(r));
+        assert.match(r.text!, /Watermark/);
+    });
+});
+
 describe("M6.7: compiling views", () => {
     it("reports classes with no effect, and only those", async () => {
         const res = await bundleViewComponent(
@@ -252,7 +347,6 @@ describe("M6.7: compiling views", () => {
         m.components.watcher = {
             entry: "watcher.ts",
             runtime: "deno_worker",
-            allowed_capabilities: [],
             output_schema: { type: "number" },
         };
         const res = await compileAndBundleWatcher(
@@ -315,8 +409,8 @@ describe("M6.7: no real data", () => {
     }
 
     const plan = {
-        ...manifest({ allowed_capabilities: ["t.read", "t.feed"], props_schema: ROWS }),
-        capabilities: [{ id: "t.read", tier: "basic" }, { id: "t.feed", tier: "basic" }],
+        ...manifest({ props_schema: ROWS }),
+        capabilities: ["t.read", "t.feed"].map((id) => ({ id, tier: "basic", used_by: ["view"] })),
     };
     const view = `
 import { useEffect, useState } from "react";
@@ -344,7 +438,7 @@ export default function V(p: ViewProps) {
         const { post, gate, calls } = setup(new RenderChecker());
         assert.equal((await post("/apps/plan", plan)).status, 200);
 
-        const saved = gate.updateAppProps({ appId: "app_t", props: { rows: [{ name: SECRET }] }, actor: "shell" });
+        const saved = gate.updateAppProps({ appId: "app_t", props: { rows: [{ name: SECRET }] }, by: USER });
         assert.equal(saved.status, "ok");
 
         const { body } = await post("/apps/app_t/source", { view });

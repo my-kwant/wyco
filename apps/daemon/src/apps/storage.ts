@@ -2,17 +2,17 @@ import fs from "node:fs";
 import path from "node:path";
 import {
     ApplicationLifecycleSchema,
-    ApplicationManifestSchema,
     type ApplicationLifecycle,
     type ApplicationManifest,
 } from "@wyco/core";
 import { z } from "zod";
+import { SavedManifestSchema } from "./saved-manifest.js";
 
 const PersistedAppMetaSchema = z.object({
     id: z.string().min(1),
     lifecycle: ApplicationLifecycleSchema,
-    plannedManifest: ApplicationManifestSchema,
-    frozenManifest: ApplicationManifestSchema.nullable(),
+    plannedManifest: SavedManifestSchema,
+    frozenManifest: SavedManifestSchema.nullable(),
     props: z.record(z.unknown()).default({}),
     updated_at: z.number().int().nonnegative(),
 });

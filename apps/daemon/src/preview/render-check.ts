@@ -1,5 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import type { ApplicationManifest, CapabilityDescriptor, JsonSchema } from "@wyco/core";
+import { grantsOf, type ApplicationManifest, type CapabilityDescriptor, type JsonSchema } from "@wyco/core";
+import { NARROWEST_TILE_WIDTH, USUAL_TILE_WIDTHS } from "@wyco/core/shell";
 import { VIEW_SRCDOC } from "@wyco/core/view";
 import { projectJsonSchema } from "../gate/projector.js";
 import { SchemaValidator } from "../gate/validator.js";
@@ -40,7 +41,11 @@ const LAUNCH_TIMEOUT_MS = 10_000;
 const RUN_TIMEOUT_MS = 12_000;
 const IDLE_MS = 60_000;
 const SETTLE_MS = 600;
+const RESIZE_MS = 150;
 const MAX_TEXT = 1500;
+
+/** Tiles narrower than the one a view is opened in. */
+const NARROWER_WIDTHS = [USUAL_TILE_WIDTHS.from, NARROWEST_TILE_WIDTH];
 
 /** The simplest view there is. It normally shows up in well under a second. */
 const PLAIN_VIEW = `document.getElementById("root").textContent = "ready";`;
@@ -62,6 +67,8 @@ type Snapshot = Measured & { called: string[] };
 interface Observations {
     light: Snapshot;
     dark: Snapshot;
+    /** The same as `light`, and then in narrower tiles. Widths are in pixels. */
+    sizes: Array<{ width: number; seen: Snapshot }>;
     /** The view opened without props, then given them. Only for views that declare props. */
     lateProps: { before: Snapshot; after: Snapshot } | null;
 }
@@ -118,7 +125,9 @@ class OpenView {
                 addEventListener("load", () => resolve());
             }
         })`);
-        await page.evaluate(`${HOST}(${JSON.stringify({ doc: CHECKED_DOC, ...setup })})`);
+        await page.evaluate(
+            `${HOST}(${JSON.stringify({ doc: CHECKED_DOC, width: USUAL_TILE_WIDTHS.to, ...setup })})`,
+        );
 
         const view = new OpenView(page);
         await view.waitUntilSettled();
@@ -151,6 +160,12 @@ class OpenView {
         return this.measure();
     }
 
+    async measureAt(width: number): Promise<Snapshot> {
+        await this.page.evaluate(`wycoCheck.setWidth(${width})`);
+        await sleep(RESIZE_MS);
+        return this.measure();
+    }
+
     async setProps(props: Record<string, unknown>): Promise<void> {
         await this.page.evaluate(`wycoCheck.setProps(${JSON.stringify(props)})`);
         await sleep(SETTLE_MS);
@@ -176,7 +191,7 @@ function showsPlainView(starting: Promise<Browser>): Promise<boolean> {
     return withTimeout(open(), PLAIN_VIEW_TIMEOUT_MS).catch(() => false);
 }
 
-function findProblems({ light, dark, lateProps }: Observations): string[] {
+function findProblems({ light, dark, sizes, lateProps }: Observations): string[] {
     const problems = light.errors.map((error) => `Error: ${error}`);
 
     if (isBlank(light) && light.errors.length === 0) {
@@ -192,9 +207,12 @@ function findProblems({ light, dark, lateProps }: Observations): string[] {
             "A ResponsiveContainer has no size, so its chart is missing. Give it a height in pixels.",
         );
     }
-    if (light.wide) {
-        problems.push("The view is wider than a 640px frame and scrolls sideways.");
+
+    const tooWide = sizes.filter(({ seen }) => seen.wide);
+    if (tooWide.length > 0) {
+        problems.push(`The view scrolls sideways ${inTiles(tooWide)}.`);
     }
+    problems.push(...findStackedColumns(light), ...findOverlappingText(sizes));
 
     problems.push(...findFaintText("light", light), ...findFaintText("dark", dark));
 
@@ -202,6 +220,38 @@ function findProblems({ light, dark, lateProps }: Observations): string[] {
         problems.push(...findLatePropsProblems(light, lateProps.before, lateProps.after));
     }
     return problems;
+}
+
+function inTiles(sizes: Observations["sizes"]): string {
+    return `in a tile ${sizes.map(({ width }) => width).join("px or ")}px wide`;
+}
+
+function findOverlappingText(sizes: Observations["sizes"]): string[] {
+    const affected = sizes.filter(({ seen }) => seen.overlaps.length > 0);
+    if (affected.length === 0) {
+        return [];
+    }
+
+    const pairs = affected.flatMap(({ seen }) => seen.overlaps);
+    const examples = new Set(pairs.map(([one, other]) => `"${one}" and "${other}"`));
+    return [
+        `Text is drawn over other text ${inTiles(affected)}: ${[...examples].slice(0, 3).join(", ")}. ` +
+            "Give each its own place, with room for the longest value.",
+    ];
+}
+
+/** Such columns show up once the tile is maximized, so nothing else tells the agent. */
+function findStackedColumns({ stacked }: Measured): string[] {
+    if (stacked.length === 0) {
+        return [];
+    }
+
+    const names = new Set(stacked.map(({ name, waitsFor }) => `"${name}" (${waitsFor}px)`));
+    return [
+        `Stacked in one column although there is room for more: ${[...names].slice(0, 3).join(", ")}. ` +
+            `These wait for the width in brackets, and a tile is usually ${USUAL_TILE_WIDTHS.from} to ${USUAL_TILE_WIDTHS.to}px wide. ` +
+            "Use the class grid without a fixed number of columns.",
+    ];
 }
 
 function findFaintText(scheme: "light" | "dark", { faint }: Measured): string[] {
@@ -274,11 +324,10 @@ export class RenderChecker {
         const sources = new Map<string, Source>();
         const { view, watcher } = manifest.components;
 
-        for (const id of view?.allowed_capabilities ?? []) {
-            const capability = registry.get(id);
-            const grant = manifest.capabilities.find((g) => g.id === id);
-            if (capability && grant) {
-                sources.set(id, {
+        for (const grant of grantsOf(manifest, "view")) {
+            const capability = registry.get(grant.id);
+            if (capability) {
+                sources.set(grant.id, {
                     stream: capability.shape === "stream",
                     schema: projectJsonSchema(
                         capability.output_schema,
@@ -429,8 +478,13 @@ export class RenderChecker {
             const view = await openWith(props);
             const light = await view.measure();
             const dark = await view.measureInDark();
+
+            const sizes: Observations["sizes"] = [{ width: USUAL_TILE_WIDTHS.to, seen: light }];
+            for (const width of NARROWER_WIDTHS) {
+                sizes.push({ width, seen: await view.measureAt(width) });
+            }
             await view.close();
-            return { light, dark };
+            return { light, dark, sizes };
         };
 
         // Agent props can be approved, or replaced, after the view is already open

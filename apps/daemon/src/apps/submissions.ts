@@ -1,12 +1,9 @@
-import type { ApplicationManifest } from "@wyco/core";
+import { COMPONENT_NAMES, type ApplicationManifest, type ComponentName, type Requester } from "@wyco/core";
 import type { AppRecord, WycoGate } from "../gate/gate.js";
 import type { RenderChecker, RenderReport } from "../preview/render-check.js";
 import type { ComponentBuilder } from "./components.js";
 import type { RevisionProposal } from "./revisions.js";
-import type { ComponentName } from "./sessions.js";
 import { TurnQueue } from "./turns.js";
-
-const COMPONENT_NAMES: readonly ComponentName[] = ["watcher", "view"];
 
 type Sources = Partial<Record<ComponentName, string>>;
 type ViewCheck = NonNullable<RevisionProposal["viewCheck"]>;
@@ -18,7 +15,6 @@ export interface Submission {
     props?: Record<string, unknown>;
     /** Made-up source values for the render check, by capability id or stream name. */
     sample_data?: Record<string, unknown>;
-    session_id?: string;
 }
 
 export interface SubmissionAnswer {
@@ -59,13 +55,13 @@ export class SubmissionQueue {
         private readonly renderChecker?: RenderChecker,
     ) {}
 
-    submit(appId: string, actor: "agent" | "shell", submission: Submission): Promise<SubmissionAnswer> {
-        return this.turns.run(appId, () => this.submitNow(appId, actor, submission));
+    submit(appId: string, by: Requester, submission: Submission): Promise<SubmissionAnswer> {
+        return this.turns.run(appId, () => this.submitNow(appId, by, submission));
     }
 
     private async submitNow(
         appId: string,
-        actor: "agent" | "shell",
+        by: Requester,
         submission: Submission,
     ): Promise<SubmissionAnswer> {
         // Read once: the plan or the active revision may change while this builds
@@ -141,13 +137,13 @@ export class SubmissionQueue {
                 manifest,
                 files,
                 viewCheck: files.view && this.viewCheckOf(record, files.view.bundle),
-                actorId: submission.session_id,
+                submittedBy: by,
             });
             response.update = update.status;
             response.revision_id = update.revision.id;
         }
 
-        return this.applyProps(appId, actor, submission, response);
+        return this.applyProps(appId, by, submission.props, response);
     }
 
     /** Builds what was sent, and what was sent earlier for the other parts of the app. */
@@ -203,15 +199,15 @@ export class SubmissionQueue {
     /** The source was accepted either way, so a problem with the props is reported beside it. */
     private applyProps(
         appId: string,
-        actor: "agent" | "shell",
-        { props, session_id }: Submission,
+        by: Requester,
+        props: Submission["props"],
         response: Record<string, unknown>,
     ): SubmissionAnswer {
         if (!props || typeof props !== "object" || Array.isArray(props)) {
             return { status: 200, response };
         }
 
-        const result = this.gate.updateAppProps({ appId, props, actor, actorId: session_id });
+        const result = this.gate.updateAppProps({ appId, props, by });
         if (result.status === "ok") {
             return { status: 200, response };
         }

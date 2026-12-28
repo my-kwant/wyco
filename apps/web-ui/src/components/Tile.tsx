@@ -1,4 +1,13 @@
 import type { ApprovalRequest, CapabilityDescriptor, ConfirmationMode } from "@wyco/core";
+import {
+    DEFAULT_TILE_SPAN,
+    MAX_AUTO_TILE_HEIGHT,
+    MAX_TILE_HEIGHT,
+    MIN_TILE_HEIGHT,
+    MIN_TILE_SPAN,
+    SHELL_FRAME,
+    WORKSPACE_COLUMNS,
+} from "@wyco/core/shell";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
     fetchAccess,
@@ -20,20 +29,16 @@ import { SandboxedViewHost } from "./SandboxedViewHost.js";
 import { Value } from "./Value.js";
 
 export interface TileLayout {
-    /** Columns out of 12. */
+    /** Columns out of WORKSPACE_COLUMNS. */
     span: number;
     /** Fixed height in pixels, or null to follow the content. */
     height: number | null;
 }
 
-export const DEFAULT_LAYOUT: TileLayout = { span: 6, height: null };
-const SPANS = [4, 6, 8, 12];
-/** Match `grid-auto-rows` and the column gap of `.canvas`. */
+export const DEFAULT_LAYOUT: TileLayout = { span: DEFAULT_TILE_SPAN, height: null };
+const SPANS = [4, 6, 8, WORKSPACE_COLUMNS];
+/** Matches `grid-auto-rows` of `.canvas`. */
 const ROW_HEIGHT = 4;
-const TILE_GAP = 12;
-const MIN_HEIGHT = 120;
-const MAX_AUTO_HEIGHT = 900;
-const MAX_HEIGHT = 1600;
 const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n));
 
 export interface TileFrameProps {
@@ -82,7 +87,7 @@ function TileFrame({
         const tile = tileRef.current;
         if (!tile) return;
         const observer = new ResizeObserver(() => {
-            tile.style.gridRowEnd = `span ${Math.ceil((tile.offsetHeight + TILE_GAP) / ROW_HEIGHT)}`;
+            tile.style.gridRowEnd = `span ${Math.ceil((tile.offsetHeight + SHELL_FRAME.tileGap) / ROW_HEIGHT)}`;
         });
         observer.observe(tile);
         return () => observer.disconnect();
@@ -98,12 +103,16 @@ function TileFrame({
         handle.setPointerCapture(ev.pointerId);
         canvas.dataset.busy = "true"; // lets the pointer pass over iframes
         const from = { x: ev.clientX, y: ev.clientY, w: tile.offsetWidth, h: body.offsetHeight };
-        const column = canvas.clientWidth / 12;
+        const column = canvas.clientWidth / WORKSPACE_COLUMNS;
 
         const move = (e: PointerEvent) =>
             frame.onLayout({
-                span: clamp(Math.round((from.w + e.clientX - from.x) / column), 3, 12),
-                height: clamp(Math.round(from.h + e.clientY - from.y), MIN_HEIGHT, MAX_HEIGHT),
+                span: clamp(
+                    Math.round((from.w + e.clientX - from.x) / column),
+                    MIN_TILE_SPAN,
+                    WORKSPACE_COLUMNS,
+                ),
+                height: clamp(Math.round(from.h + e.clientY - from.y), MIN_TILE_HEIGHT, MAX_TILE_HEIGHT),
             });
         const stop = () => {
             delete canvas.dataset.busy;
@@ -116,7 +125,7 @@ function TileFrame({
         handle.addEventListener("pointercancel", stop);
     };
 
-    const auto = contentHeight ? clamp(contentHeight, MIN_HEIGHT, MAX_AUTO_HEIGHT) : undefined;
+    const auto = contentHeight ? clamp(contentHeight, MIN_TILE_HEIGHT, MAX_AUTO_TILE_HEIGHT) : undefined;
     const nextSpan = SPANS.find((s) => s > layout.span) ?? SPANS[0]!;
 
     return (
@@ -158,7 +167,7 @@ function TileFrame({
                         type="button"
                         className="icon-button wide-only"
                         title="Change width"
-                        aria-label={`Change width, now ${layout.span} of 12 columns`}
+                        aria-label={`Change width, now ${layout.span} of ${WORKSPACE_COLUMNS} columns`}
                         onClick={() => frame.onLayout({ ...layout, span: nextSpan })}
                     >
                         <Icon name="wide" />

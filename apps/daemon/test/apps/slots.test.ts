@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
-import type { ApplicationManifest } from "@wyco/core";
+import { COMPONENT_NAMES, type ApplicationManifest } from "@wyco/core";
 import {
     DiskAppStore,
     ProgramRunner,
@@ -15,7 +15,7 @@ import {
 } from "../../dist/exports.js";
 
 const APP_ID = "app_slot";
-const READ = { id: "notes.list", tier: "full" };
+const READ = "notes.list";
 
 interface Version {
     view?: string;
@@ -26,22 +26,21 @@ interface Version {
 }
 
 function manifestOf({ viewReads, watcherReads }: Version): ApplicationManifest {
+    const readers = COMPONENT_NAMES.filter((name) => (name === "view" ? viewReads : watcherReads));
     return {
         id: APP_ID,
         name: "Slot",
         version: "1.0.0",
         purpose: "Follow a slot",
-        capabilities: viewReads || watcherReads ? [READ] : [],
+        capabilities: readers.length > 0 ? [{ id: READ, tier: "full", used_by: readers }] : [],
         components: {
             view: {
                 entry: "view.tsx",
                 runtime: "browser_iframe",
-                allowed_capabilities: viewReads ? [READ.id] : [],
             },
             watcher: {
                 entry: "watcher.ts",
                 runtime: "deno_worker",
-                allowed_capabilities: watcherReads ? [READ.id] : [],
                 output_schema: { type: "object", properties: {}, additionalProperties: false },
             },
         },
@@ -55,7 +54,7 @@ function setup(t: TestContext) {
     const gate = new WycoGate({ store: new DiskAppStore(stateDir) });
     gate.registry.register(
         {
-            id: READ.id,
+            id: READ,
             server_id: "notes",
             description: "List notes",
             shape: "request",
@@ -161,7 +160,6 @@ describe("App slots (M7)", () => {
         submit({ view: "new view", watcher: "new watcher", viewReads: true });
         gate.approveApp(APP_ID);
         assert.deepEqual(changes, { view: 2, watcher: 1 });
-        assert.equal(slot.component("missing"), null);
     });
 
     it("announces the apps there are, then each new one", (t) => {
@@ -169,7 +167,7 @@ describe("App slots (M7)", () => {
         install();
 
         const restarted = new WycoGate({ store: new DiskAppStore(stateDir) });
-        restarted.registry.register(gate.registry.get(READ.id)!.descriptor, async () => []);
+        restarted.registry.register(gate.registry.get(READ)!.descriptor, async () => []);
         restarted.hydrateFromStore();
         const seen: string[] = [];
         restarted.slots$.subscribe((slot) => seen.push(slot.appId));
@@ -184,6 +182,8 @@ describe("App slots (M7)", () => {
 /** Records what a program runner asks for. A program takes a moment to stop, like a real one. */
 class FakeSupervisor {
     readonly log: string[] = [];
+    /** What the program sent, for views that open later. */
+    sent: string[] = [];
     private readonly running = new Set<string>();
 
     isRunning(appId: string): boolean {
@@ -203,7 +203,9 @@ class FakeSupervisor {
         }
     }
 
-    forgetEmissions(): void {}
+    forgetEmissions(): void {
+        this.sent = [];
+    }
 }
 
 describe("Programs follow their slot (M7)", () => {
@@ -257,6 +259,24 @@ describe("Programs follow their slot (M7)", () => {
         await programs.stop(APP_ID);
         assert.equal(supervisor.isRunning(APP_ID), false);
         assert.equal(supervisor.log.at(-1), "stop");
+    });
+
+    it("forgets what the old program sent as soon as it is replaced, running or not", async (t) => {
+        const { gate, submit, install } = setup(t);
+        const { supervisor, programs } = runner(gate);
+        install({ watcher: "one" });
+        await programs.start(APP_ID);
+
+        supervisor.sent = ["from one"];
+        submit({ watcher: "one", view: "new view" });
+        assert.deepEqual(supervisor.sent, ["from one"]);
+        submit({ watcher: "two", view: "new view" });
+        assert.deepEqual(supervisor.sent, []);
+
+        await programs.stop(APP_ID);
+        supervisor.sent = ["from two"];
+        submit({ watcher: "three", view: "new view" });
+        assert.deepEqual(supervisor.sent, []);
     });
 
     it("does not lose track of a new program when the old one is slow to stop", async (t) => {

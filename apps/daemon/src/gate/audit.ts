@@ -6,8 +6,15 @@ import {
     type DecisionActor,
     type DecisionOutcome,
     type DecisionRecord,
+    type Requester,
     type RevisionTrace,
 } from "@wyco/core";
+
+/** The person using the Trusted Shell. There is only one, so the name says nothing more. */
+export const USER = { actor: "user", actor_id: "user" } as const;
+
+/** wyco following its own rules, without asking the user. */
+export const POLICY = { actor: "policy", actor_id: "policy" } as const;
 
 export interface RecordDecisionInput {
     actor: DecisionActor;
@@ -15,6 +22,7 @@ export interface RecordDecisionInput {
     purpose: string;
     action: string;
     outcome: DecisionOutcome;
+    requested_by?: Requester;
     trace?: RevisionTrace;
     details?: Record<string, unknown>;
     at?: number;
@@ -84,6 +92,7 @@ export class AuditLog {
             purpose: input.purpose,
             action: input.action,
             outcome: input.outcome,
+            ...(input.requested_by ? { requested_by: input.requested_by } : {}),
             ...(input.trace ? { trace: input.trace } : {}),
             ...(input.details ? { details: input.details } : {}),
         });

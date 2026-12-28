@@ -56,9 +56,14 @@ export function useDaemon(onUnpaired: () => void, events: DaemonEvents) {
     const refresh = useCallback(
         () =>
             guard(async () => {
-                const [nextApps, nextPending] = await Promise.all([fetchApps(), fetchRequests()]);
+                const [nextApps, nextPending, nextSources] = await Promise.all([
+                    fetchApps(),
+                    fetchRequests(),
+                    fetchSources(),
+                ]);
                 setApps(nextApps);
                 setPending(nextPending);
+                setSources(nextSources);
             }),
         [guard],
     );
@@ -66,15 +71,13 @@ export function useDaemon(onUnpaired: () => void, events: DaemonEvents) {
     useEffect(() => {
         const loadAll = () =>
             guard(async () => {
-                const [catalogue, nextSources, notes, entries] = await Promise.all([
+                const [catalogue, notes, entries] = await Promise.all([
                     fetchCatalogue(),
-                    fetchSources(),
                     fetchNotifications(),
                     fetchViewJson(),
                 ]);
                 setCaps(new Map(catalogue.capabilities.map((c) => [c.id, c])));
                 setAttestation(catalogue.attestation);
-                setSources(nextSources);
                 setDaemonNotes(notes);
                 setResults(entries);
             });

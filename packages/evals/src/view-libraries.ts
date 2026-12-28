@@ -112,12 +112,11 @@ function manifestFor(task: ViewTask): ApplicationManifest {
         name: task.id,
         version: "1.0.0",
         purpose: task.id,
-        capabilities: capabilities.map((id) => ({ id, tier: "full" })),
+        capabilities: capabilities.map((id) => ({ id, tier: "full", used_by: ["view"] })),
         components: {
             view: {
                 entry: "view.tsx",
                 runtime: "browser_iframe",
-                allowed_capabilities: capabilities,
             },
         },
     };
@@ -140,7 +139,7 @@ function systemPrompt(libraries: ViewLibrary[]): string {
         "You write `view.tsx`, a React 19 component that runs in a sandboxed iframe, against the declarations you are given.",
         "Reply with only the code, in one ```tsx block. Default-export the component. Unsubscribe from every Observable in the useEffect cleanup.",
         imports,
-        viewGuide(libraries),
+        ...viewGuide(libraries),
     ].join("\n");
 }
 

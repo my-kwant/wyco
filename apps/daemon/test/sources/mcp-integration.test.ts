@@ -41,13 +41,14 @@ servers:
                 version: "1.0.0",
                 purpose: "Monitor shares, watch live metrics, and control fan/services",
                 capabilities: [
-                    { id: "nas.shares.list", tier: "metadata_only" },
-                    { id: "nas.metrics.watch", tier: "full" },
-                    { id: "nas.files.read", tier: "full" },
-                    { id: "nas.fan.setTargetTemp", tier: "full" },
+                    { id: "nas.shares.list", tier: "metadata_only", used_by: ["view", "watcher"] },
+                    { id: "nas.metrics.watch", tier: "full", used_by: ["view", "watcher"] },
+                    { id: "nas.files.read", tier: "full", used_by: ["view"] },
+                    { id: "nas.fan.setTargetTemp", tier: "full", used_by: ["view"] },
                     {
                         id: "nas.service.restart",
                         tier: "full",
+                        used_by: ["view"],
                         confirm: "per_invocation",
                         max_calls_per_minute: 2,
                     },
@@ -56,19 +57,11 @@ servers:
                     view: {
                         entry: "view.tsx",
                         runtime: "browser_iframe",
-                        allowed_capabilities: [
-                            "nas.shares.list",
-                            "nas.metrics.watch",
-                            "nas.files.read",
-                            "nas.fan.setTargetTemp",
-                            "nas.service.restart",
-                        ],
                         allowed_streams: ["watcher"],
                     },
                     watcher: {
                         entry: "watcher.ts",
                         runtime: "deno_worker",
-                        allowed_capabilities: ["nas.shares.list", "nas.metrics.watch"],
                         output_schema: {
                             type: "object",
                             properties: {

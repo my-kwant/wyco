@@ -1,5 +1,6 @@
 /** What tests and other packages use of the daemon. `index.ts` starts it instead. */
 export { ProgramRunner } from "./apps/programs.js";
+export { EnvironmentStore } from "./apps/environment-store.js";
 export { RevisionError, RevisionStore, type RevisionErrorCode } from "./apps/revisions.js";
 export { SessionError, SessionRegistry } from "./apps/sessions.js";
 export type { SlotProvider } from "./apps/slots.js";
@@ -8,12 +9,14 @@ export { WorkerSupervisor } from "./apps/supervisor.js";
 export { generateComponentEnvironment } from "./build/codegen.js";
 export { bundleViewComponent, compileAndBundleWatcher, typecheckWatcher } from "./build/compiler.js";
 export { ApprovalBroker } from "./gate/approvals.js";
-export { AuditLog } from "./gate/audit.js";
+export { AuditLog, POLICY, USER } from "./gate/audit.js";
 export { agentCallPolicy } from "./gate/difc.js";
+export { environmentId, resolveEnvironments, withoutWording, type Environment } from "./gate/environments.js";
 export { diffManifestEscalation, widensAccess } from "./gate/escalation.js";
 export { WycoGate, type SubmitUpdateResult } from "./gate/gate.js";
 export { projectJsonSchema, projectValue } from "./gate/projector.js";
 export { SlidingWindowRateLimiter } from "./gate/ratelimit.js";
+export { SchemaValidator } from "./gate/validator.js";
 export { createDaemonApp } from "./http/app.js";
 export { DaemonAuth } from "./http/auth.js";
 export { findBrowser } from "./preview/browser.js";

@@ -141,7 +141,7 @@ What a handler may return follows from the function you use:
 
 Labels are yours to get right: `sensitive` for private output, `external` if the input leaves this computer, `untrusted` if others wrote the output, and `effect` for anything that changes something. An unlabelled capability is treated as harmless. For a narrower view that tiers can't express, register a second capability.
 
-Third-party MCP servers work too, and default to `untrusted` and `external`. See `examples/servers/` for weather, host and Brave Search. `examples/servers/offloadr/board` is a view for [offloadr](examples/servers/offloadr/design.md), a separate MCP server that hands coding tasks to a local model.
+Third-party MCP servers work too, and default to `sensitive`, `untrusted` and `external`. Say in `wyco.yaml` whether each one returns private data (see [Who Can Do What](#who-can-do-what)). See `examples/servers/` for weather, host and Brave Search. `examples/servers/offloadr/board` is a view for [offloadr](examples/servers/offloadr/design.md), a separate MCP server that hands coding tasks to a local model.
 
 ### Keys
 
@@ -168,17 +168,20 @@ pnpm secret FINNHUB_API_KEY
 - Agents started from a shell that exports a key inherit it too, and could use it without going through wyco.
 - When an agent starts wyco in the background, wyco only gets the variables that agent's app passes on, so an exported key may be missing.
 
-Either way, a source receives only the keys it lists, plus basics such as `PATH`. Put any other settings it needs under `env`.
+Either way, a source receives only the keys it lists, plus basics: `PATH`, home and temporary folders, language and time zone, and proxy and certificate settings. The full list is `INHERITED_ENV` in [`mcp-client.ts`](apps/daemon/src/sources/mcp-client.ts). Put any other settings it needs under `env`. If a server works in your terminal but not in wyco, a variable missing here is a likely cause.
+
+This keeps keys from being passed around, but it is not a sandbox: a source runs as your OS user and can read your files. A password inside `HTTP_PROXY` reaches every source.
 
 ## Writing Views
 
-Agents get these rules from `wyco.submit_source`. The source of truth is [`packages/core/src/view.ts`](packages/core/src/view.ts).
+Agents are told what an app can be, and where it appears, when they connect. Once a plan is accepted, `wyco.plan_app` answers with a `guide` for each component the app has, and `wyco.get_app` does the same for an existing app. The rules for views are in [`packages/core/src/view.ts`](packages/core/src/view.ts), and everything else is in [`apps/mcp-server/src/guidance.ts`](apps/mcp-server/src/guidance.ts).
 
+- A view is **one tile in the workspace**, usually 396 to 636px wide. `sm:` and `md:` go by the tile's width, so most tiles never reach them. The class `grid` fits its columns to the space. These sizes come from [`packages/core/src/shell.ts`](packages/core/src/shell.ts), which the shell uses too.
 - Plain HTML elements are already styled, in light and dark.
 - **Recharts** draws charts: `import { LineChart } from "recharts"`. Only views that use it carry it.
 - **Tailwind** classes work in `className`, but its colours are only wyco's own: `bg-surface`, `text-muted`, `border-line`, `text-good`. A class with no effect is reported as a warning.
 
-When an agent submits a view, wyco opens it in a hidden browser with made-up data and tells the agent what it shows: visible text, how much is drawn, and any problems, such as errors, a blank view, a chart without data, ignored props or unreadable text. Sources are never called and your data is never read. The report is advice and does not block the view. Without a browser it says `not_checked`.
+When an agent submits a view, wyco opens it in a hidden browser with made-up data and tells the agent what it shows: visible text, how much is drawn, and any problems, such as errors, a blank view, a chart without data, ignored props, unreadable text, text over other text, or columns that never appear. It opens the view in a tile of usual size, and then makes it narrower. Sources are never called and your data is never read. The report is advice and does not block the view. Without a browser it says `not_checked`.
 
 ### Developing the Trusted Shell
 
@@ -197,7 +200,7 @@ Then open `http://localhost:5173/` with the `#pair=…` part of the printed link
 ## Who Can Do What
 
 - **Trusted Shell** (your paired browser): approves apps, confirms calls, releases results, and reads runtime data.
-- **Agents** (`~/.wyco/agent-token`, read automatically by the MCP server): read schemas, build apps and request calls. Sensitive results, external calls and side effects wait for you.
+- **Agents** (`~/.wyco/agent-token`, read automatically by the MCP server): read schemas, build apps and request calls. They are told the names of your connected sources as soon as they connect, so choose names in `wyco.yaml` that say what a source is for. Sensitive results, external calls and side effects wait for you.
 
 To change the default for a tool, set `agent_access` in `wyco.yaml`:
 
@@ -209,7 +212,29 @@ overrides:
     agent_access: deny
 ```
 
-`defaults` next to `overrides` sets `labels` and `effect` for all tools of a source, for example `defaults: { labels: ['sensitive'] }`. It can't make a tool look safer than its source says it is.
+For a whole source, say whether it returns private data:
+
+```yaml
+servers:
+  mail:
+    command: ['npx', 'some-mail-server']
+    private: true
+```
+
+An app that can read private data asks you before every call that leaves this computer, searches included. An app that can read what others wrote (`untrusted`) asks you before every change. Its background program can't ask, so such a call fails there.
+
+Until you answer, a third-party source counts as private. `private: false` stops the first kind of question, so use it only for sources with nothing private in them. Changes still ask.
+
+Many servers don't say which of their tools only read, and then every tool counts as a change. Say it for the ones you know:
+
+```yaml
+overrides:
+  search_mail:
+    effect: none
+    labels: ['sensitive', 'untrusted'] # without 'external', a search doesn't ask
+```
+
+`defaults` next to `overrides` adds `labels` to all tools of a source, or sets their `effect`. Neither can make a tool look safer than its source says it is. To remove a label that wyco guessed, such as `external` for a server that stays on this computer, set `labels` for that tool in `overrides`.
 
 An agent with shell access running as your OS user may still be able to read wyco's files and credentials.
 

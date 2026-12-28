@@ -1,8 +1,7 @@
-import type { ApplicationManifest } from "@wyco/core";
+import type { ApplicationManifest, ComponentName } from "@wyco/core";
 import { bundleViewComponent, compileAndBundleWatcher, type BundleResult } from "../build/compiler.js";
 import type { WycoGate } from "../gate/gate.js";
 import type { BuiltComponent } from "./programs.js";
-import type { ComponentName } from "./sessions.js";
 
 /** Turns the source of a view or program into code that can run. */
 export class ComponentBuilder {

@@ -7,9 +7,11 @@ import type { ApplicationManifest } from "@wyco/core";
 import {
     DaemonAuth,
     DiskAppStore,
+    POLICY,
     RenderChecker,
     RevisionError,
     RevisionStore,
+    USER,
     WorkerSupervisor,
     WycoGate,
     createDaemonApp,
@@ -25,7 +27,6 @@ const APP_ID = "app_probe";
 const WATCHER = {
     entry: "watcher.ts",
     runtime: "deno_worker" as const,
-    allowed_capabilities: [],
     output_schema: { type: "object", properties: {}, additionalProperties: false },
 };
 
@@ -37,7 +38,7 @@ function manifest(version: string, extra: object = {}): ApplicationManifest {
         purpose: "Try out updates",
         capabilities: [],
         components: {
-            view: { entry: "view.tsx", runtime: "browser_iframe", allowed_capabilities: [] },
+            view: { entry: "view.tsx", runtime: "browser_iframe" },
             ...extra,
         },
     };
@@ -229,7 +230,7 @@ describe("Importing apps saved before revisions (M7)", () => {
     });
 });
 
-const READ = { id: "notes.list", tier: "full" };
+const READ = { id: "notes.list", tier: "full", used_by: ["view" as const] };
 
 function registerRead(gate: WycoGate): void {
     gate.registry.register(
@@ -308,6 +309,8 @@ function daemon(stateDir: string, renderChecker?: RenderChecker) {
         (await call("GET", `/apps/${APP_ID}/revisions`, auth.shellToken)).json().revisions;
     const asAgent = (method: string, route: string, body?: object) =>
         call(method, route, auth.agentToken, body);
+    const asUser = (method: string, route: string, body?: object) =>
+        call(method, route, auth.shellToken, body);
 
     /** Which text the served view holds. Bundles are too long to print in a failed assertion. */
     const servedView = async () => {
@@ -316,7 +319,7 @@ function daemon(stateDir: string, renderChecker?: RenderChecker) {
     };
     const start = () => call("POST", `/apps/${APP_ID}/start`, auth.shellToken);
 
-    return { gate, supervisor, plan, submit, summary, approve, decline, revisions, asAgent, asShell, servedView, start };
+    return { gate, supervisor, plan, submit, summary, approve, decline, revisions, asAgent, asUser, asShell, servedView, start };
 }
 
 async function approvedDaemon(
@@ -453,7 +456,7 @@ describe("Updating a running app (M7)", () => {
         await submit(ONE);
 
         const update = (props: object) =>
-            gate.updateAppProps({ appId: APP_ID, props: { ...props }, actor: "shell" }).status;
+            gate.updateAppProps({ appId: APP_ID, props: { ...props }, by: USER }).status;
         assert.equal(update({ after: "x" }), "error");
         assert.equal(update({ before: "x" }), "ok");
     });
@@ -498,6 +501,71 @@ describe("Updating a running app (M7)", () => {
         await waitFor(() => received().includes("two"));
         assert.ok(!received().includes("one"));
         assert.equal(supervisor.isRunning(APP_ID), true);
+    });
+});
+
+describe("Saying who decided on an update (M7)", () => {
+    const ONE = { view: viewSource("REVISION_ONE") };
+    const TWO = { view: viewSource("REVISION_TWO") };
+    const wider = { ...manifest("2.0.0"), capabilities: [READ] };
+
+    /** The latest record: what happened, who decided, and who had asked for it. */
+    const latest = (gate: WycoGate) => {
+        const { action, actor, actor_id, requested_by } = gate.audit.list().at(-1)!;
+        return { action, by: { actor, actor_id }, requested_by };
+    };
+
+    it("names the user who allowed it and the agent who sent it, also after a restart", async (t) => {
+        const { stateDir } = tempStore(t);
+        const before = daemon(stateDir);
+        await before.plan(manifest("1.0.0"));
+        await before.submit({ ...ONE, session_id: "claude" });
+
+        const { gate, approve } = daemon(stateDir);
+        assert.equal((await approve()).status, 200);
+        assert.deepEqual(latest(gate), {
+            action: "approve_manifest",
+            by: USER,
+            requested_by: { actor: "agent", actor_id: "claude" },
+        });
+    });
+
+    it("names wyco's own rules when nobody was asked, and the user when they declined", async (t) => {
+        const { stateDir } = tempStore(t);
+        const { gate, plan, submit, decline } = await approvedDaemon(stateDir, manifest("1.0.0"), ONE);
+        const requested_by = { actor: "agent", actor_id: "claude" };
+
+        assert.equal((await submit({ ...TWO, session_id: "claude" })).json().update, "active");
+        assert.deepEqual(latest(gate), { action: `activate_revision:${APP_ID}`, by: POLICY, requested_by });
+
+        await plan(wider);
+        await submit({ ...TWO, session_id: "claude" });
+        await decline();
+        assert.deepEqual(latest(gate), { action: "decline_update", by: USER, requested_by });
+    });
+
+    it("tells the user's changes from an agent's, whatever the agent calls itself", async (t) => {
+        const { stateDir } = tempStore(t);
+        const { gate, asAgent, asUser } = await approvedDaemon(stateDir, manifest("1.0.0"), ONE);
+        const route = `/apps/${APP_ID}/open`;
+        const action = `update_props:${APP_ID}`;
+
+        await asUser("POST", route, { props: {}, session_id: "claude" });
+        assert.deepEqual(latest(gate), { action, by: USER, requested_by: undefined });
+
+        await asAgent("POST", route, { props: {}, session_id: "user" });
+        assert.deepEqual(latest(gate), { action, by: { actor: "agent", actor_id: "user" }, requested_by: undefined });
+    });
+
+    it("accepts an update from an agent whose name cannot be used", async (t) => {
+        const { stateDir } = tempStore(t);
+        const { gate, submit } = await approvedDaemon(stateDir, manifest("1.0.0"), ONE);
+
+        for (const session_id of [5, "", "x".repeat(201)]) {
+            assert.equal((await submit({ ...TWO, props: {}, session_id })).status, 200);
+            assert.equal(gate.audit.list().at(-1)!.actor_id, "agent");
+        }
+        assert.ok(daemon(stateDir).gate.getApp(APP_ID)?.active);
     });
 });
 
@@ -714,7 +782,6 @@ export default function View() {
 
     it("accepts a view that needs particular values once the agent supplies them", async (t) => {
         const first = { ...manifest("1.0.0"), capabilities: [READ] };
-        first.components.view!.allowed_capabilities = [READ.id];
         const { submit } = await checked(t, first);
 
         const refused = await submit({ view: PICKY });

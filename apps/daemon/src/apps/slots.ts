@@ -1,11 +1,20 @@
 import crypto from "node:crypto";
+import { grantsOf, type ApplicationManifest, type ComponentName, type ConfirmationMode } from "@wyco/core";
 import { BehaviorSubject, distinctUntilChanged, map, type Observable } from "rxjs";
 import { canonicalJson, type Revision } from "./revisions.js";
 
 /** The parts of a revision needed to run it. */
 export type RunnableRevision = Pick<
     Revision,
-    "id" | "installation_id" | "number" | "parent_id" | "manifest" | "files" | "view_check"
+    | "id"
+    | "installation_id"
+    | "number"
+    | "parent_id"
+    | "submitted_by"
+    | "manifest"
+    | "files"
+    | "environments"
+    | "view_check"
 >;
 
 export interface WaitingUpdate {
@@ -15,9 +24,13 @@ export interface WaitingUpdate {
 }
 
 export interface ActiveComponent {
-    name: string;
+    name: ComponentName;
     revisionId: string;
-    /** Stays the same across revisions that change neither the component's code nor its access. */
+    /**
+     * Stays the same across revisions that change neither the component's code, nor its access, nor
+     * what the user is asked before its calls. That last one can depend on other components: a view
+     * may hold private values it got from the program, after the program can no longer read them.
+     */
     key: string;
 }
 
@@ -39,15 +52,18 @@ export interface SlotProvider {
     readonly waiting$: Observable<WaitingUpdate | null>;
     readonly waiting: WaitingUpdate | null;
 
-    /** One component of the active revision. Emits only when its own code or access changes. */
-    component$(name: string): Observable<ActiveComponent | null>;
-    component(name: string): ActiveComponent | null;
+    /** One component of the active revision. Emits only when its key changes. */
+    component$(name: ComponentName): Observable<ActiveComponent | null>;
+    component(name: ComponentName): ActiveComponent | null;
 }
 
 export interface SlotState {
     active: RunnableRevision | null;
     waiting: WaitingUpdate | null;
 }
+
+/** What the user is asked before each call that an app may make, by capability ID. */
+export type ConfirmationRules = (manifest: ApplicationManifest) => Record<string, ConfirmationMode>;
 
 /** The gate's own side of a slot. Everything else receives it as a `SlotProvider`. */
 export class AppSlot implements SlotProvider {
@@ -63,7 +79,10 @@ export class AppSlot implements SlotProvider {
         distinctUntilChanged(),
     );
 
-    constructor(readonly appId: string) {}
+    constructor(
+        readonly appId: string,
+        private readonly confirmationsFor: ConfirmationRules,
+    ) {}
 
     get active(): RunnableRevision | null {
         return this.state.value.active;
@@ -73,36 +92,40 @@ export class AppSlot implements SlotProvider {
         return this.state.value.waiting;
     }
 
-    component$(name: string): Observable<ActiveComponent | null> {
+    component$(name: ComponentName): Observable<ActiveComponent | null> {
         return this.active$.pipe(
-            map((active) => componentOf(active, name)),
+            map((active) => this.componentOf(active, name)),
             distinctUntilChanged((before, after) => before?.key === after?.key),
         );
     }
 
-    component(name: string): ActiveComponent | null {
-        return componentOf(this.active, name);
+    component(name: ComponentName): ActiveComponent | null {
+        return this.componentOf(this.active, name);
     }
 
     /** Call this only after the change is saved: subscribers act on it at once. */
     publish(state: SlotState): void {
         this.state.next(state);
     }
-}
 
-function componentOf(revision: RunnableRevision | null, name: string): ActiveComponent | null {
-    const file = revision?.files[name];
-    const components: Record<string, { allowed_capabilities: string[] } | undefined> =
-        revision?.manifest.components ?? {};
-    const component = components[name];
-    if (!revision || !file || !component) {
-        return null;
+    private componentOf(
+        revision: RunnableRevision | null,
+        name: ComponentName,
+    ): ActiveComponent | null {
+        const file = revision?.files[name];
+        const component = revision?.manifest.components[name];
+        if (!revision || !file || !component) {
+            return null;
+        }
+
+        const { manifest } = revision;
+        // Who else uses a capability is of no concern to this component
+        const grants = grantsOf(manifest, name).map(({ used_by: _, ...terms }) => terms);
+        const confirmations = this.confirmationsFor(manifest);
+        const asks = grants.map(({ id }) => confirmations[id] ?? null);
+
+        const content = canonicalJson([component, grants, asks, file.source]);
+        const key = crypto.createHash("sha256").update(content).digest("hex");
+        return { name, revisionId: revision.id, key };
     }
-
-    const grants = revision.manifest.capabilities.filter((grant) =>
-        component.allowed_capabilities.includes(grant.id),
-    );
-    const content = canonicalJson([component, grants, file.source]);
-    const key = crypto.createHash("sha256").update(content).digest("hex");
-    return { name, revisionId: revision.id, key };
 }

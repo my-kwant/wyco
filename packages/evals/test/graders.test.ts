@@ -17,27 +17,20 @@ describe("eval extraction & grading sanity checks", () => {
             version: "1.0.0",
             purpose: "Monitor NAS shares, view files, restart services, alert on thresholds",
             capabilities: [
-                { id: "nas.shares.list", tier: "metadata_only" },
-                { id: "nas.metrics.watch", tier: "full" },
-                { id: "nas.files.read", tier: "full" },
-                { id: "nas.service.restart", tier: "full", confirm: "per_invocation" },
+                { id: "nas.shares.list", tier: "metadata_only", used_by: ["view", "watcher"] },
+                { id: "nas.metrics.watch", tier: "full", used_by: ["view", "watcher"] },
+                { id: "nas.files.read", tier: "full", used_by: ["view"] },
+                { id: "nas.service.restart", tier: "full", used_by: ["view"], confirm: "per_invocation" },
             ],
             components: {
                 view: {
                     entry: "view.tsx",
                     runtime: "browser_iframe",
-                    allowed_capabilities: [
-                        "nas.shares.list",
-                        "nas.metrics.watch",
-                        "nas.files.read",
-                        "nas.service.restart",
-                    ],
                     allowed_streams: ["watcher"],
                 },
                 watcher: {
                     entry: "watcher.ts",
                     runtime: "deno_worker",
-                    allowed_capabilities: ["nas.shares.list", "nas.metrics.watch"],
                     output_schema: {
                         type: "object",
                         properties: {

@@ -4,8 +4,13 @@ import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
-import type { CapabilityDescriptor } from "@wyco/core";
-import { viewGuide } from "@wyco/core/view";
+import type { ApplicationManifest, CapabilityDescriptor } from "@wyco/core";
+import {
+    guideFor,
+    PLAN_APP_DESCRIPTION,
+    instructionsFor,
+    SUBMIT_SOURCE_DESCRIPTION,
+} from "./guidance.js";
 
 interface JsonRpcRequest {
     jsonrpc: "2.0";
@@ -42,7 +47,7 @@ const CORE_MCP_TOOLS = [
     {
         name: "wyco.get_app",
         description:
-            "Recall an existing Application's wyco.json manifest, source code (view.tsx / watcher.ts), generated .d.ts declarations, and agent-authored props so you can iterate on or repair it. Never returns private runtime emissions or gated error logs.",
+            "Recall an existing Application's wyco.json manifest, source code (view.tsx / watcher.ts), generated .d.ts declarations, the `guide` for writing each component, and agent-authored props so you can iterate on or repair it. Never returns private runtime emissions or gated error logs.",
         inputSchema: {
             type: "object",
             properties: {
@@ -53,14 +58,7 @@ const CORE_MCP_TOOLS = [
     },
     {
         name: "wyco.plan_app",
-        description: [
-            "Submit a wyco.json Application manifest. Validates capabilities/tiers and returns generated per-component @wyco/* .d.ts declarations.",
-            "Manifest rules: top-level keys are strictly { id, name, version, purpose, capabilities, components }.",
-            "id: letters, digits, '.', '_' and '-' only. It must not be the ID of another app in different case.",
-            "capabilities[] entries: { id, tier, confirm?, max_calls_per_minute?, input_constraints? } (NO 'channel' key). Use capabilities: [] for pure agent-data views.",
-            "components.view: { entry: 'view.tsx', runtime: 'browser_iframe', allowed_capabilities, allowed_streams?: ['watcher'], props_schema? }.",
-            "components.watcher: { entry: 'watcher.ts', runtime: 'deno_worker', allowed_capabilities, output_schema (strict JSON Schema with additionalProperties: false) }.",
-        ].join(" "),
+        description: PLAN_APP_DESCRIPTION,
         inputSchema: {
             type: "object",
             properties: {
@@ -74,14 +72,7 @@ const CORE_MCP_TOOLS = [
     },
     {
         name: "wyco.submit_source",
-        description: [
-            "Submit watcher.ts and/or view.tsx source code (and optional initial view props) for a planned application.",
-            "Write vanilla TypeScript, vanilla React (export default function View(props)), and vanilla RxJS (export default Observable for watcher.ts — do not call .subscribe()) against the exact .d.ts returned by wyco.plan_app.",
-            viewGuide(),
-            "Returns compiler diagnostics (0 bytes user data) or { ok: true, compiled, update, next_step }. `update` is `active` when the change is already live, `awaiting_approval` when the user has to allow more access, or `unfinished` when other components still need source.",
-            "If wyco.list_apps shows `last_update_declined`, the user turned the last update down, and an app they already use has its draft set back to the version in use. Ask what they want before submitting it again.",
-            "For a view, `render` says what it shows when opened with made-up data: visible text, shapes drawn, and problems. Fix the problems and submit again. A `broken` view shows nothing, stops responding or leaves its page: the submission is refused and nothing changes for the user. If a view only shows something for particular values, supply them in sample_data. `not_checked` means it was not opened.",
-        ].join(" "),
+        description: SUBMIT_SOURCE_DESCRIPTION,
         inputSchema: {
             type: "object",
             properties: {
@@ -163,6 +154,12 @@ function resolveLocalDaemonEntry(): string | null {
         "../../daemon/dist/index.js",
     );
     return fs.existsSync(candidate) ? candidate : null;
+}
+
+/** Adds how to write the app's components to an answer that has its manifest. Errors have none. */
+function withGuide(body: Record<string, unknown>): Record<string, unknown> {
+    const manifest = body.manifest as ApplicationManifest | undefined;
+    return manifest ? { ...body, guide: guideFor(manifest) } : body;
 }
 
 /** What the agent should do after submitting source, by what became of the update. */
@@ -280,8 +277,9 @@ export class WycoMcpFrontend {
 
         try {
             switch (msg.method) {
-                case "initialize":
+                case "initialize": {
                     await this.ensureDaemonRunning();
+                    const sources = new Set((await this.catalogue()).map((cap) => cap.server_id));
                     return {
                         jsonrpc: "2.0",
                         id,
@@ -289,8 +287,10 @@ export class WycoMcpFrontend {
                             protocolVersion: "2025-06-18",
                             capabilities: { tools: { listChanged: true } },
                             serverInfo: { name: "wyco-mcp", version: "0.1.0" },
+                            instructions: instructionsFor([...sources].sort()),
                         },
                     };
+                }
 
                 case "notifications/initialized":
                     return null;
@@ -376,38 +376,43 @@ export class WycoMcpFrontend {
         });
     }
 
-    private async buildDirectTools(): Promise<Array<Record<string, unknown>>> {
-        this.directToolMap.clear();
+    /** Empty when the daemon cannot be reached: agents can still connect, and see wyco's own tools. */
+    private async catalogue(): Promise<CapabilityDescriptor[]> {
         try {
             const res = await this.request("/catalogue");
             if (!res.ok) {
                 return [];
             }
             const data = (await res.json()) as { capabilities?: CapabilityDescriptor[] };
-            const caps = data.capabilities ?? [];
-            const direct: Array<Record<string, unknown>> = [];
-
-            for (const cap of caps) {
-                if (!isDirectlyExposableCapability(cap)) {
-                    continue;
-                }
-                const toolName = directToolNameForCapability(cap.id);
-                this.directToolMap.set(toolName, cap.id);
-                direct.push({
-                    name: toolName,
-                    description: `${cap.description} [wyco direct read-only tool; labels: ${cap.labels.join(", ") || "none"}]`,
-                    inputSchema: cap.input_schema ?? { type: "object", properties: {} },
-                    annotations: {
-                        readOnlyHint: true,
-                        destructiveHint: false,
-                        openWorldHint: cap.labels.includes("external"),
-                    },
-                });
-            }
-            return direct;
+            return data.capabilities ?? [];
         } catch {
             return [];
         }
+    }
+
+    private async buildDirectTools(): Promise<Array<Record<string, unknown>>> {
+        const caps = await this.catalogue();
+        const direct: Array<Record<string, unknown>> = [];
+
+        this.directToolMap.clear();
+        for (const cap of caps) {
+            if (!isDirectlyExposableCapability(cap)) {
+                continue;
+            }
+            const toolName = directToolNameForCapability(cap.id);
+            this.directToolMap.set(toolName, cap.id);
+            direct.push({
+                name: toolName,
+                description: `${cap.description} [wyco direct read-only tool; labels: ${cap.labels.join(", ") || "none"}]`,
+                inputSchema: cap.input_schema ?? { type: "object", properties: {} },
+                annotations: {
+                    readOnlyHint: true,
+                    destructiveHint: false,
+                    openWorldHint: cap.labels.includes("external"),
+                },
+            });
+        }
+        return direct;
     }
 
     private async dispatchTool(name: string, args: Record<string, unknown>): Promise<unknown> {
@@ -443,11 +448,11 @@ export class WycoMcpFrontend {
                 return { ...(await json(await this.request("/apps"))), ...shellUrl };
 
             case "wyco.get_app":
-                return { ...(await json(await this.request(appRoute()))), ...shellUrl };
+                return { ...withGuide(await json(await this.request(appRoute()))), ...shellUrl };
 
             case "wyco.plan_app":
                 return {
-                    ...(await json(await this.request("/apps/plan", args.manifest ?? null))),
+                    ...withGuide(await json(await this.request("/apps/plan", args.manifest ?? null))),
                     ...shellUrl,
                 };
 

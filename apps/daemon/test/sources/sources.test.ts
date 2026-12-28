@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { firstValueFrom, from } from "rxjs";
 import {
@@ -40,6 +40,25 @@ describe("capability sources", () => {
         }
     });
 
+    it("waits a moment for the last words of a source that ended, but not for long", async () => {
+        const failure = async (afterwards: string) => {
+            const registry = new CapabilityRegistry();
+            registry.loadConfig({ servers: { broken: { command: ["sh", "-c", `(${afterwards}) & exit 1`] } } });
+            const manager = new McpServerManager();
+            const startedAt = Date.now();
+            await manager.connectAll(registry);
+            await manager.shutdown();
+            return { error: manager.sources()[0].error, ms: Date.now() - startedAt };
+        };
+
+        // What it wrote can arrive after it has ended
+        assert.match((await failure("sleep 0.15; echo 'Error: no key' >&2")).error ?? "", /no key/);
+        // Something it started can go on holding the pipe
+        const { error, ms } = await failure("sleep 4");
+        assert.match(error ?? "", /exited \(code 1\)/);
+        assert.ok(ms < 2500, `${ms} ms`);
+    });
+
     it("shows sources and notifications to the shell only", async () => {
         const auth = new DaemonAuth();
         const app = createDaemonApp(undefined, undefined, {
@@ -73,8 +92,8 @@ describe("source keys", () => {
         const command = ["node", "-e", server];
         registry.loadConfig({
             servers: {
-                a: { command, secrets: ["A_KEY"], env: { REGION: "eu" } },
-                b: { command, secrets: ["B_KEY"] },
+                a: { command, private: false, secrets: ["A_KEY"], env: { REGION: "eu" } },
+                b: { command, private: false, secrets: ["B_KEY"] },
             },
         });
         process.env.WYCO_TEST_UNRELATED = "x";
@@ -188,5 +207,158 @@ describe("source keys", () => {
         } finally {
             fs.rmSync(dir, { recursive: true, force: true });
         }
+    });
+});
+
+describe("ordinary MCP servers", () => {
+    /** The body answers one message `m` with `answer(result)`. It can also use `send` and `file`. */
+    async function connect(t: TestContext, body: string, settings: object = {}) {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wyco-server-"));
+        const file = path.join(dir, "log");
+        const server = `
+            const fs = require("node:fs");
+            const file = ${JSON.stringify(file)};
+            const log = (line) => fs.appendFileSync(file, line + "\\n");
+            const starts = () => fs.readFileSync(file, "utf8").split("\\n").filter((l) => l === "start").length;
+            log("start");
+            const send = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\\n");
+            const text = (...parts) => ({ content: parts.map((text) => ({ type: "text", text })) });
+            const list = (...names) => ({ tools: names.map((name) => ({ name })) });
+            require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+                const m = JSON.parse(line);
+                const answer = (result) => send({ id: m.id, result });
+                if (m.method === "initialize") return answer({});
+                ${body}
+            });`;
+
+        const registry = new CapabilityRegistry();
+        registry.loadConfig({ servers: { s: { command: ["node", "-e", server], ...settings } } });
+        const manager = new McpServerManager();
+        t.after(async () => {
+            await manager.shutdown();
+            fs.rmSync(dir, { recursive: true, force: true });
+        });
+        t.mock.method(console, "error", () => {});
+
+        const found = await manager.connectAll(registry);
+        const call = (tool: string) => firstValueFrom(from(registry.get(`s.${tool}`)!.invoker!({})));
+        const log = () => fs.readFileSync(file, "utf8").trim().split("\n");
+        return { manager, call, log, names: found.map((cap) => cap.id) };
+    }
+
+    it("lists the tools on every page", async (t) => {
+        const { names } = await connect(
+            t,
+            `const page = Number(m.params?.cursor ?? 1);
+             if (m.method === "tools/list") {
+                 answer({ ...list("tool" + page), ...(page < 3 ? { nextCursor: String(page + 1) } : {}) });
+             }`,
+        );
+        assert.deepEqual(names, ["s.tool1", "s.tool2", "s.tool3"]);
+    });
+
+    it("passes on every part of an answer", async (t) => {
+        const { call } = await connect(
+            t,
+            `if (m.method === "tools/list") return answer(list("one", "many", "none", "mixed", "fails"));
+             const image = { type: "image", data: "", mimeType: "image/png" };
+             const answers = {
+                 one: text('{"n":1}'),
+                 many: text('{"n":1}', "two"),
+                 none: text(),
+                 mixed: { content: [...text("a picture").content, image] },
+                 fails: { ...text("It failed.", "No such file"), isError: true },
+             };
+             if (m.method === "tools/call") answer(answers[m.params.name]);`,
+        );
+        assert.deepEqual(await call("one"), { n: 1 });
+        assert.deepEqual(await call("many"), [{ n: 1 }, "two"]);
+        assert.deepEqual(await call("none"), []);
+        assert.deepEqual(await call("mixed"), ["a picture", { type: "image", data: "", mimeType: "image/png" }]);
+        await assert.rejects(call("fails"), { message: "It failed.\nNo such file" });
+    });
+
+    it("answers a server's own questions, also when their numbers match a call", async (t) => {
+        const { call } = await connect(
+            t,
+            `if (m.method === "tools/list") return answer(list("get"));
+             if (m.method === "tools/call") {
+                 globalThis.call = m.id;
+                 send({ id: m.id, method: "ping" });
+                 send({ id: "r", method: "roots/list" });
+             }
+             if (m.id === "r") {
+                 send({ id: globalThis.call, result: text(JSON.stringify([globalThis.pong, m.error.code])) });
+             } else if (!m.method) {
+                 globalThis.pong = m.result;
+             }`,
+        );
+        assert.deepEqual(await call("get"), [{}, -32601]);
+    });
+
+    const CRASHES = `
+        if (m.method !== "tools/call") return;
+        log(m.params.name);
+        if (m.params.name === "crash") {
+            console.error("Error: an old one");
+            console.error("out of memory");
+            return setTimeout(() => process.exit(1), 50);
+        }
+        answer(text("fine"));`;
+
+    it("starts a stopped server again at the next call, and never repeats the lost one", async (t) => {
+        const { manager, call, log } = await connect(
+            t,
+            `if (m.method === "tools/list") return answer(list("crash", "get"));` + CRASHES,
+        );
+        await assert.rejects(call("crash"));
+        assert.equal(manager.sources()[0].stopped, "exited (code 1): out of memory");
+
+        assert.deepEqual(await Promise.all([call("get"), call("get")]), ["fine", "fine"]);
+        assert.equal(manager.sources()[0].stopped, undefined);
+        const all = ["start", "crash", "start", "get", "get"];
+        assert.deepEqual(log(), all);
+
+        await manager.shutdown();
+        await assert.rejects(call("get"));
+        assert.deepEqual(log(), all);
+    });
+
+    it("refuses a tool that changed while its server was stopped, and only that one", async (t) => {
+        const { call, log } = await connect(
+            t,
+            `if (m.method === "tools/list") {
+                 const annotations = { destructiveHint: starts() > 1 };
+                 const [crash, get, wipe] = list("crash", "get", "wipe").tools;
+                 return answer({ tools: [crash, { ...get, description: "Start " + starts() }, { ...wipe, annotations }] });
+             }` + CRASHES,
+        );
+        await assert.rejects(call("crash"));
+        // The second one arrives while the server is still starting
+        await Promise.all([1, 2].map(() => assert.rejects(call("wipe"), /changed/)));
+        assert.equal(await call("get"), "fine");
+        assert.ok(!log().includes("wipe"));
+    });
+
+    it("waits before trying again when a server will not start", async (t) => {
+        const { manager, call, log } = await connect(
+            t,
+            `if (m.method === "tools/list" && starts() > 1) process.exit(1);
+             if (m.method === "tools/list") return answer(list("crash", "get"));` + CRASHES,
+        );
+        await assert.rejects(call("crash"));
+        await assert.rejects(call("get"));
+        await assert.rejects(call("get"));
+        assert.deepEqual(log(), ["start", "crash", "start"]);
+        assert.ok(manager.sources()[0].stopped);
+    });
+
+    it("says when nobody has told it whether a source is private", async (t) => {
+        const tools = `if (m.method === "tools/list") answer(list("get"));`;
+        const unanswered = async (settings: object) =>
+            (await connect(t, tools, settings)).manager.sources()[0].privacy_unknown;
+        assert.equal(await unanswered({}), true);
+        assert.equal(await unanswered({ private: false }), undefined);
+        assert.equal(await unanswered({ defaults: { labels: ["sensitive"] } }), undefined);
     });
 });
