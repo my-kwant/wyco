@@ -1,14 +1,5 @@
-import {
-    capabilityExportName,
-    grantsOf,
-    isAction,
-    type ApplicationManifest,
-    type CapabilityDescriptor,
-    type ComponentName,
-    type JsonSchema,
-    type ManifestCapabilityGrant,
-} from "@wyco/core";
-import { projectJsonSchema } from "../gate/projector.js";
+import { capabilityExportName, isAction, type ComponentName, type JsonSchema } from "@wyco/core";
+import { usesBySource, type DescribedEnvironment } from "../gate/environments.js";
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
     return typeof v === "object" && v !== null && !Array.isArray(v);
@@ -228,112 +219,72 @@ export interface GeneratedComponentEnvironment {
 }
 
 /**
- * Generates component-scoped `@wyco/*` ambient `.d.ts` declarations from a validated
- * `ApplicationManifest` + capability registry.
- * - Only exposes capabilities whose `used_by` names the component.
- * - Narrows output types to each grant's disclosure tier (`FieldMask`/reducer).
- * - Preserves descriptions and Zod/JSON Schema bounds as standard JSDoc.
+ * Generates `@wyco/*` ambient `.d.ts` declarations for one component from its resolved environment.
+ * Descriptions and the bounds of a schema become JSDoc. A saved environment has no descriptions, so
+ * its declarations have the same types and bounds without them.
  */
 export function generateComponentEnvironment(
-    manifest: ApplicationManifest,
-    componentName: ComponentName,
-    registry: ReadonlyMap<string, CapabilityDescriptor>,
+    environment: DescribedEnvironment,
 ): GeneratedComponentEnvironment {
-    const comp = manifest.components[componentName];
-    if (!comp) {
-        throw new Error(`Manifest "${manifest.id}" has no "${componentName}" component`);
-    }
-
-    const byServer = new Map<
-        string,
-        Array<{ cap: CapabilityDescriptor; grant: ManifestCapabilityGrant }>
-    >();
-
-    for (const grant of grantsOf(manifest, componentName)) {
-        const cap = registry.get(grant.id);
-        if (!cap) {
-            throw new Error(`Capability "${grant.id}" not found in registry`);
-        }
-        if (!(grant.tier in cap.tiers)) {
-            throw new Error(`Capability "${grant.id}" does not define tier "${grant.tier}"`);
-        }
-        const list = byServer.get(cap.server_id) ?? [];
-        list.push({ cap, grant });
-        byServer.set(cap.server_id, list);
-    }
-
+    const { component, capabilities, streams, props_schema, output_schema } = environment;
     const blocks: string[] = [];
 
-    for (const [serverId, items] of byServer.entries()) {
-        const needsObservable = items.some(({ cap }) => !isAction(cap));
+    for (const [source, uses] of usesBySource(capabilities)) {
         const decls: string[] = [];
-        if (needsObservable) {
+        if (uses.some((use) => !isAction(use))) {
             decls.push(`    import type { Observable } from "rxjs";`);
         }
 
-        for (const { cap, grant } of items) {
-            const fnName = capabilityExportName(cap.id, cap.server_id);
-            const mergedInput = mergeConstraintSchemas(cap.input_schema, grant.input_constraints);
-            const projectedOutput = projectJsonSchema(cap.output_schema, cap.tiers[grant.tier]);
+        for (const use of uses) {
+            const fnName = capabilityExportName(use.id, source);
+            const { user, app } = use.input_limits;
+            const input = mergeConstraintSchemas(mergeConstraintSchemas(use.input_schema, user), app);
 
-            const extraTags = [`@shape ${cap.shape}`, `@effect ${cap.effect}`, `@tier ${grant.tier}`];
-            if (cap.labels.length > 0) {
-                extraTags.push(`@labels ${cap.labels.join(", ")}`);
+            const extraTags = [`@shape ${use.shape}`, `@effect ${use.effect}`, `@tier ${use.tier}`];
+            if (use.labels.length > 0) {
+                extraTags.push(`@labels ${use.labels.join(", ")}`);
             }
-            if (grant.max_calls_per_minute !== undefined) {
-                extraTags.push(`@rateLimit ${grant.max_calls_per_minute}/min`);
+            if (use.max_calls_per_minute !== undefined) {
+                extraTags.push(`@rateLimit ${use.max_calls_per_minute}/min`);
             }
             const fnDoc = renderJsDoc(
-                buildJsDocLines({ description: cap.description }, extraTags),
+                buildJsDocLines({ description: use.description }, extraTags),
                 "    ",
             );
 
-            const inputTs = jsonSchemaToTsType(mergedInput, "    ");
-            const opt = isInputOptional(mergedInput) ? "?" : "";
-            const outputTs = jsonSchemaToTsType(projectedOutput, "    ");
+            const inputTs = jsonSchemaToTsType(input, "    ");
+            const opt = isInputOptional(input) ? "?" : "";
+            const outputTs = jsonSchemaToTsType(use.output_schema, "    ");
             let retTs = `Observable<${outputTs}>`;
-            if (cap.shape === "fire") {
+            if (use.shape === "fire") {
                 retTs = "Promise<void>";
-            } else if (isAction(cap)) {
+            } else if (isAction(use)) {
                 retTs = `Promise<${outputTs}>`;
             }
 
             decls.push(`${fnDoc}    export function ${fnName}(input${opt}: ${inputTs}): ${retTs};`);
         }
 
-        blocks.push(`declare module "@wyco/${serverId}" {\n${decls.join("\n\n")}\n}`);
+        blocks.push(`declare module "@wyco/${source}" {\n${decls.join("\n\n")}\n}`);
     }
 
-    // Sibling watcher streams & optional ViewProps for views (`@wyco/app`)
-    if (componentName === "view" && manifest.components.view) {
-        const appDecls: string[] = [];
-        const hasStreams =
-            (manifest.components.view.allowed_streams?.length ?? 0) > 0 &&
-            manifest.components.watcher !== undefined;
-
-        if (hasStreams) {
-            appDecls.push(`    import type { Observable } from "rxjs";`);
-            const watcherOutTs = jsonSchemaToTsType(
-                manifest.components.watcher!.output_schema,
-                "    ",
-            );
-            for (const streamId of manifest.components.view.allowed_streams ?? []) {
-                appDecls.push(
-                    `    /** Live hot stream emitted by the ${streamId} component. Subscribe directly; do not invoke. */\n    export const ${streamId}$: Observable<${watcherOutTs}>;`,
-                );
-            }
-        }
-
-        if (manifest.components.view.props_schema) {
-            const propsTs = jsonSchemaToTsType(manifest.components.view.props_schema, "    ");
-            appDecls.push(
-                `    /** Validated agent-supplied props passed to your default-exported View component. */\n    export type ViewProps = ${propsTs};`,
-            );
-        }
-
-        if (appDecls.length > 0) {
-            blocks.push(`declare module "@wyco/app" {\n${appDecls.join("\n\n")}\n}`);
-        }
+    // What a view gets from the app itself: the program's streams, and its props
+    const appDecls: string[] = [];
+    if (streams.length > 0) {
+        appDecls.push(`    import type { Observable } from "rxjs";`);
+    }
+    for (const { id, schema } of streams) {
+        appDecls.push(
+            `    /** Live hot stream emitted by the ${id} component. Subscribe directly; do not invoke. */\n    export const ${id}$: Observable<${jsonSchemaToTsType(schema, "    ")}>;`,
+        );
+    }
+    if (props_schema) {
+        appDecls.push(
+            `    /** Validated agent-supplied props passed to your default-exported View component. */\n    export type ViewProps = ${jsonSchemaToTsType(props_schema, "    ")};`,
+        );
+    }
+    if (appDecls.length > 0) {
+        blocks.push(`declare module "@wyco/app" {\n${appDecls.join("\n\n")}\n}`);
     }
 
     // Built-in `@wyco/core` utilities
@@ -347,7 +298,7 @@ export function generateComponentEnvironment(
     );
 
     // React 18 -> 19 compatibility shim so generated views using `: JSX.Element` typecheck cleanly
-    if (componentName === "view") {
+    if (component === "view") {
         blocks.push(
             [
                 `declare namespace JSX {`,
@@ -359,8 +310,8 @@ export function generateComponentEnvironment(
 
     const dts = blocks.join("\n\n");
 
-    if (componentName === "watcher" && manifest.components.watcher) {
-        const outputTs = jsonSchemaToTsType(manifest.components.watcher.output_schema, "");
+    if (output_schema) {
+        const outputTs = jsonSchemaToTsType(output_schema, "");
         const outputHarness = [
             `import type { Observable } from "rxjs";`,
             `import watcher from "./watcher";`,
@@ -368,15 +319,8 @@ export function generateComponentEnvironment(
             `const _assertOutput: Observable<WatcherOutput> = watcher;`,
             `void _assertOutput;`,
         ].join("\n");
-        return {
-            component: "watcher",
-            dts,
-            outputHarness,
-        };
+        return { component, dts, outputHarness };
     }
 
-    return {
-        component: componentName,
-        dts,
-    };
+    return { component, dts };
 }

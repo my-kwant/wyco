@@ -1,12 +1,14 @@
-import { COMPONENT_NAMES, type ApplicationManifest, type ComponentName, type Requester } from "@wyco/core";
+import { COMPONENT_NAMES, type ComponentName, type Requester } from "@wyco/core";
+import { resolveEnvironments, type DescribedEnvironment } from "../gate/environments.js";
 import type { AppRecord, WycoGate } from "../gate/gate.js";
 import type { RenderChecker, RenderReport } from "../preview/render-check.js";
-import type { ComponentBuilder } from "./components.js";
+import { buildComponent } from "./components.js";
 import type { RevisionProposal } from "./revisions.js";
 import { TurnQueue } from "./turns.js";
 
 type Sources = Partial<Record<ComponentName, string>>;
 type ViewCheck = NonNullable<RevisionProposal["viewCheck"]>;
+type Resolved = Partial<Record<ComponentName, DescribedEnvironment>>;
 
 /** What an agent sends once it has written an app, or a part of one. */
 export interface Submission {
@@ -50,7 +52,6 @@ export class SubmissionQueue {
 
     constructor(
         private readonly gate: WycoGate,
-        private readonly components: ComponentBuilder,
         /** Opens submitted views with made-up data. Without one, views are not checked. */
         private readonly renderChecker?: RenderChecker,
     ) {}
@@ -77,20 +78,26 @@ export class SubmissionQueue {
             }
         }
 
+        let environments: Resolved;
+        try {
+            environments = resolveEnvironments(manifest, this.gate.registry);
+        } catch (err) {
+            // Something it uses was there when it was planned, and is not now
+            return refuse({ manifest: [err instanceof Error ? err.message : String(err)] });
+        }
         const { files, diagnostics, unfinished, warnings } = await this.buildParts(
-            manifest,
+            environments,
             record.sources,
             submitted,
         );
 
-        const renderInput = {
-            manifest,
-            registry: this.gate.registry.descriptorsMap(),
+        const renderInput = environments.view && {
+            environment: environments.view,
             // Not the saved props: those can come from the user
             props: submission.props,
             sampleData: submission.sample_data,
         };
-        const sampleProblems = this.renderChecker?.sampleProblems(renderInput) ?? [];
+        const sampleProblems = (renderInput && this.renderChecker?.sampleProblems(renderInput)) ?? [];
         if (sampleProblems.length > 0) {
             diagnostics.sample_data = sampleProblems;
         }
@@ -103,7 +110,7 @@ export class SubmissionQueue {
             if (warnings.length > 0) {
                 report.warnings = warnings;
             }
-            if (this.renderChecker) {
+            if (this.renderChecker && renderInput) {
                 report.render = await this.renderChecker.check({ ...renderInput, bundle: files.view.bundle });
             }
         }
@@ -146,9 +153,37 @@ export class SubmissionQueue {
         return this.applyProps(appId, by, submission.props, response);
     }
 
+    /**
+     * Builds an app again that the user allowed, when there is no longer a record of what they allowed
+     * it. It then waits for them like a new one. Does nothing if they have already answered.
+     */
+    prepareLost(appId: string): Promise<void> {
+        return this.turns.run(appId, async () => {
+            const record = this.gate.getApp(appId);
+            const lost = record?.lost;
+            if (!lost || record.waiting || record.lastUpdateDeclined) {
+                return;
+            }
+
+            try {
+                const environments = resolveEnvironments(lost.manifest, this.gate.registry);
+                const { files, unfinished } = await this.buildParts(environments, lost.sources, {});
+                const problems = Object.values(unfinished).flat();
+                if (problems.length > 0) {
+                    throw new Error(problems.join("; "));
+                }
+                const { manifest, viewCheck } = lost;
+                this.gate.submitUpdate(appId, { parentId: null, manifest, files, viewCheck });
+            } catch (err) {
+                const reason = err instanceof Error ? err.message : String(err);
+                console.error(`wyco daemon could not prepare "${appId}" to be allowed again: ${reason}`);
+            }
+        });
+    }
+
     /** Builds what was sent, and what was sent earlier for the other parts of the app. */
     private async buildParts(
-        manifest: ApplicationManifest,
+        environments: Resolved,
         saved: Sources,
         submitted: Sources,
     ): Promise<BuiltParts> {
@@ -156,7 +191,11 @@ export class SubmissionQueue {
 
         for (const name of COMPONENT_NAMES) {
             const isSubmitted = submitted[name] !== undefined;
-            if (!isSubmitted && !manifest.components[name]) {
+            const environment = environments[name];
+            if (!environment) {
+                if (isSubmitted) {
+                    parts.diagnostics[name] = [`Manifest declares no ${name} component`];
+                }
                 continue;
             }
 
@@ -166,7 +205,7 @@ export class SubmissionQueue {
                 continue;
             }
 
-            const res = await this.components.build(name, manifest, source);
+            const res = await buildComponent(environment, source);
             if (res.ok && res.code) {
                 parts.files[name] = { source, bundle: res.code };
             } else if (isSubmitted) {

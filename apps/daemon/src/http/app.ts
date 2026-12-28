@@ -1,7 +1,6 @@
 import { bodyLimit } from "hono/body-limit";
 import { getCookie } from "hono/cookie";
 import { Subject } from "rxjs";
-import { ComponentBuilder } from "../apps/components.js";
 import { ProgramRunner } from "../apps/programs.js";
 import { SubmissionQueue } from "../apps/submissions.js";
 import { WorkerSupervisor } from "../apps/supervisor.js";
@@ -34,17 +33,22 @@ export function createDaemonApp(
     opts: DaemonAppOptions = {},
 ): DaemonRoutes {
     const auth = opts.auth ?? new DaemonAuth();
-    const components = new ComponentBuilder(gate);
     const context: RouteContext = {
         gate,
         auth,
         supervisor,
-        components,
-        programs: new ProgramRunner(gate, supervisor, (appId) => components.active(appId, "watcher")),
-        submissions: new SubmissionQueue(gate, components, opts.renderChecker),
+        programs: new ProgramRunner(gate, supervisor),
+        submissions: new SubmissionQueue(gate, opts.renderChecker),
         opened$: new Subject<OpenedApp>(),
         sources: opts.sources ?? (() => []),
     };
+
+    // In the background, one at a time for each app. They wait for the user after that
+    for (const { id, lost } of gate.listApps()) {
+        if (lost) {
+            void context.submissions.prepareLost(id);
+        }
+    }
 
     const app = newRoutes();
     app.onError(answerError);

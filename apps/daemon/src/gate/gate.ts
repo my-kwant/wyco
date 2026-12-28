@@ -2,7 +2,6 @@ import crypto from "node:crypto";
 import {
     ApplicationManifestSchema,
     COMPONENT_NAMES,
-    grantsOf,
     isAction,
     type ApplicationLifecycle,
     type ApplicationManifest,
@@ -10,12 +9,14 @@ import {
     type ApprovalStage,
     type ApprovalStatus,
     type CallerChannel,
-    type CapabilityDescriptor,
+    type CapabilityEffect,
+    type CapabilityLabel,
     type ComponentName,
     type ConfirmationMode,
     type DecisionRecord,
     type NotificationLevel,
     type Requester,
+    type RevisionRef,
     type RevisionTrace,
     type Signal,
     type SignalSource,
@@ -38,6 +39,7 @@ import {
     RevisionError,
     RevisionStore,
     canonicalJson,
+    type AccessGrant,
     type Revision,
     type RevisionDecision,
     type RevisionListing,
@@ -47,23 +49,25 @@ import {
 import { SessionRegistry, type Caller, type ComponentSession } from "../apps/sessions.js";
 import { AppSlot, type RunnableRevision, type SlotProvider, type WaitingUpdate } from "../apps/slots.js";
 import { appIdProblem, type DiskAppStore, type PersistedAppRecord } from "../apps/storage.js";
+import { generateComponentEnvironment, type GeneratedComponentEnvironment } from "../build/codegen.js";
 import {
-    generateComponentEnvironment,
-    mergeConstraintSchemas,
-    type GeneratedComponentEnvironment,
-} from "../build/codegen.js";
-import { CapabilityRegistry, type RegisteredCapability } from "../sources/registry.js";
+    CapabilityRegistry,
+    type CapabilityInvoker,
+    type RegisteredCapability,
+} from "../sources/registry.js";
+import { accessInForce, approvedAccess, type RecordedApp } from "./access.js";
 import { ApprovalBroker, ApprovalError } from "./approvals.js";
 import { AuditLog, POLICY, USER } from "./audit.js";
-import { agentCallPolicy, confirmationForApp } from "./difc.js";
+import { agentCallPolicy } from "./difc.js";
 import {
     changedTerms,
+    environmentToSave,
     resolveEnvironments,
     type CapabilityUse,
     type ChangedTerm,
-    type Environment,
+    type Environments,
 } from "./environments.js";
-import { diffManifestEscalation, widensAccess } from "./escalation.js";
+import { diffManifestEscalation, traceGrants, type ComparedApp } from "./escalation.js";
 import { projectValue } from "./projector.js";
 import { SlidingWindowRateLimiter } from "./ratelimit.js";
 import { SchemaValidator } from "./validator.js";
@@ -85,12 +89,27 @@ export interface AppRecord {
     readonly slot: SlotProvider;
     readonly waiting: WaitingUpdate | null;
     readonly active: RunnableRevision | null;
+    /**
+     * What ran before, if there is no longer a record of what the user allowed it. It can't run, and
+     * nothing is made up in place of the record: the user has to allow the app again.
+     */
+    lost: LostApproval | null;
     /** The user turned down the latest update, and the agent has not sent another. */
     lastUpdateDeclined: boolean;
 
     props: Record<string, unknown>;
     updatedAt: number;
 }
+
+export interface LostApproval {
+    /** Null for an app from before there were revisions. */
+    revisionId: string | null;
+    manifest: ApplicationManifest;
+    sources: Partial<Record<ComponentName, string>>;
+    viewCheck?: Revision["view_check"];
+}
+
+type ShownDecision = Omit<RevisionDecision, "access_from">;
 
 /** One entry in an app's list of updates. Trusted Shell only. */
 export interface RevisionSummary {
@@ -100,11 +119,11 @@ export interface RevisionSummary {
     origin: Revision["origin"];
     /** `unfinished` was saved before all its code was written, so it can never be approved. */
     status: RevisionStatus | "unfinished";
-    decision: RevisionDecision | null;
+    decision: ShownDecision | null;
     view_check: Revision["view_check"] | null;
     /** Missing when the saved files are damaged. */
     version: string | null;
-    /** Compared with the revision it was made from, or null when there is none to compare. */
+    /** Compared with the revision it was made from, or null when that is not possible. */
     changes: RevisionChanges | null;
 }
 
@@ -120,8 +139,8 @@ export interface RevisionChanges {
 /** Which update gave an app the access it has to one capability. Trusted Shell only. */
 export interface AccessOrigin {
     capability_id: string;
-    /** Null when that cannot be told, because an older revision is damaged. */
-    granted_by: Pick<RevisionSummary, "id" | "number" | "origin" | "decision"> | null;
+    /** Null when that is not known. */
+    granted_by: Pick<RevisionSummary, "id" | "number" | "decision"> | null;
 }
 
 /** A capability in use that no longer means what the user approved. */
@@ -214,9 +233,12 @@ interface AppCallParams {
 
 interface AuthorizedAppCall {
     caller: Caller;
-    grant: ApplicationManifest["capabilities"][number];
-    reg: RegisteredCapability;
+    use: CapabilityUse;
+    invoker: CapabilityInvoker;
 }
+
+/** What a caller may receive of a capability. */
+type Disclosed = Pick<CapabilityUse, "id" | "shape" | "labels" | "tier" | "shows">;
 
 export type AppCallRefusal =
     | { status: "awaiting_approval"; required_confirmation: ConfirmationMode; request_id?: string }
@@ -231,6 +253,31 @@ const SESSION_ENDED = {
     code: "SESSION_ENDED",
     message: "This version of the app is no longer in use",
 } as const;
+
+/** Whether an agent has to ask before it changes the props of an app that can do this. */
+function isPrivileged(use: { labels: readonly CapabilityLabel[]; effect: CapabilityEffect }): boolean {
+    return use.labels.includes("sensitive") || use.labels.includes("external") || use.effect !== "none";
+}
+
+function refTo({ id, number }: RunnableRevision): RevisionRef {
+    return { revision_id: id, revision_number: number };
+}
+
+function shownDecision(decision: RevisionDecision | null | undefined): ShownDecision | null {
+    return decision ? { outcome: decision.outcome, by: decision.by, at: decision.at } : null;
+}
+
+/** An app that has nothing to run is still a plan, whatever it was before. */
+function lifecycleAtStart(saved: ApplicationLifecycle, isInstalled: boolean): ApplicationLifecycle {
+    if (!isInstalled) {
+        return "planned";
+    }
+    return saved === "planned" ? "approved" : saved;
+}
+
+function taintOf(labels: readonly CapabilityLabel[]): TaintLabel[] {
+    return labels.filter((label): label is TaintLabel => label !== "external");
+}
 
 /**
  * Policy Enforcement Point (PEP) for wyco.
@@ -247,8 +294,8 @@ export class WycoGate {
     private readonly revisions?: RevisionStore;
     private readonly environments?: EnvironmentStore;
     private readonly slots = new Map<string, AppSlot>();
-    /** Which update granted what. Revisions never change, so neither does an answer. */
-    private readonly origins = new Map<string, RunnableRevision | null>();
+    /** Where the access of a revision came from, by its ID. */
+    private readonly grants = new Map<string, AccessGrant[]>();
     /** Ending a session also withdraws the questions it was asking the user. */
     private readonly sessions = new SessionRegistry(({ id }) => this.approvals.withdraw(id));
     private readonly newSlots = new ReplaySubject<SlotProvider>();
@@ -294,17 +341,18 @@ export class WycoGate {
                 continue;
             }
 
-            const { active, waiting, lastUpdateDeclined } = revisions;
+            const { active, waiting, lost, lastUpdateDeclined } = revisions;
             this.slotOf(item.id).publish({
                 active,
                 waiting: waiting && this.waitingUpdate(active, waiting),
             });
             const record = this.recordOf({
                 id: item.id,
-                lifecycle: active && item.lifecycle === "planned" ? "approved" : item.lifecycle,
+                lifecycle: lifecycleAtStart(item.lifecycle, active !== null),
                 plannedManifest: item.plannedManifest,
                 environments,
                 sources: item.sources,
+                lost,
                 lastUpdateDeclined,
                 props: item.props,
                 updatedAt: item.updated_at,
@@ -317,32 +365,31 @@ export class WycoGate {
     }
 
     /**
-     * An app's saved revisions, importing it first if it has none yet. Returns null when they are
-     * damaged: running a different version than the user approved would be worse than not running.
+     * An app's saved revisions. Returns null when they are damaged: running a different version than
+     * the user approved would be worse than not running.
      */
-    private loadRevisions(item: PersistedAppRecord): {
-        active: RunnableRevision | null;
-        waiting: RunnableRevision | null;
-        lastUpdateDeclined: boolean;
-    } | null {
-        if (!this.revisions) {
-            return { active: null, waiting: null, lastUpdateDeclined: false };
+    private loadRevisions(
+        item: PersistedAppRecord,
+    ): (Pick<AppRecord, "active" | "lost" | "lastUpdateDeclined"> & { waiting: RunnableRevision | null }) | null {
+        const { revisions } = this;
+        if (!revisions) {
+            return null;
         }
 
         try {
-            this.revisions.importApp(item);
-            const active = this.revisions.active(item.id);
-            const waiting = this.revisions.waiting(item.id);
-
-            // An imported plan may have been saved before all its code was written
-            const isComplete =
-                waiting !== null &&
-                Object.keys(waiting.manifest.components).every((name) => name in waiting.files);
-            const [latest] = this.revisions.list(item.id);
+            const saved = revisions.active(item.id);
+            const active = saved && this.runnableOrNull(saved);
+            const proposed = revisions.waiting(item.id);
+            const listings = revisions.list(item.id);
+            const grants = listings.find(({ status }) => status === "active")?.decision?.access_from;
+            if (saved && grants) {
+                this.grants.set(saved.id, grants);
+            }
             return {
                 active,
-                waiting: isComplete ? waiting : null,
-                lastUpdateDeclined: latest?.status === "declined",
+                waiting: proposed && this.runnableOrNull(proposed),
+                lost: active ? null : this.lostApproval(item, saved),
+                lastUpdateDeclined: listings[0]?.status === "declined",
             };
         } catch (err) {
             if (!(err instanceof RevisionError)) {
@@ -353,40 +400,77 @@ export class WycoGate {
         }
     }
 
+    /** A saved revision that can run, or null if there is no record of what it may use. */
+    private runnableOrNull(revision: Revision): RunnableRevision | null {
+        let access = this.savedAccess(revision);
+        if (access instanceof RevisionError && revision.environments) {
+            this.saveTodaysAccess(revision.manifest);
+            access = this.savedAccess(revision);
+        }
+        if (access instanceof RevisionError) {
+            console.error(`wyco daemon can't run "${revision.app_id}": ${access.message}`);
+            return null;
+        }
+        return { ...revision, access };
+    }
+
+    /**
+     * Brings back a lost record if nothing changed since. The ID of a record is the digest of what it
+     * holds, so one with the same ID is that record. Any other is of no use to the revision.
+     */
+    private saveTodaysAccess(manifest: ApplicationManifest): void {
+        try {
+            this.environments?.saveAll(this.resolveAccess(manifest));
+        } catch {
+            // A source is not connected, so there is nothing to compare
+        }
+    }
+
+    /** What a revision was saved with, or why that is not known. */
+    private savedAccess(revision: Revision): Environments | RevisionError {
+        try {
+            return this.environments?.of(revision) ?? {};
+        } catch (err) {
+            if (err instanceof RevisionError) {
+                return err;
+            }
+            throw err;
+        }
+    }
+
+    private lostApproval(item: PersistedAppRecord, saved: Revision | null): LostApproval | null {
+        if (saved) {
+            return {
+                revisionId: saved.id,
+                manifest: saved.manifest,
+                sources: { view: saved.files.view?.source, watcher: saved.files.watcher?.source },
+                viewCheck: saved.view_check,
+            };
+        }
+
+        // Approved before there were revisions
+        const { frozenManifest: manifest, sources } = item;
+        const hasRevisions = this.revisions?.installation(item.id) != null;
+        return manifest && !hasRevisions ? { revisionId: null, manifest, sources } : null;
+    }
+
     /** Works out the reasons each time, so a restart cannot hide one from the user. */
     private waitingUpdate(active: RunnableRevision | null, revision: RunnableRevision): WaitingUpdate {
-        const reasons = active
-            ? diffManifestEscalation(active.manifest, revision.manifest, this.registry.descriptorsMap())
-            : [];
-        return { revision, reasons };
+        return { revision, reasons: active ? this.reasonsBetween(active, revision) : [] };
     }
 
-    /** Returns true if an app declares any sensitive, mutating, or destructive capability. */
-    isAppPrivileged(manifest: ApplicationManifest): boolean {
-        const descriptors = this.registry.descriptorsMap();
-        return manifest.capabilities.some((g) => {
-            const desc = descriptors.get(g.id);
-            if (!desc) return true; // fail-closed if capability metadata is missing
-            return (
-                desc.labels.includes("sensitive") ||
-                desc.labels.includes("external") ||
-                desc.effect === "mutating" ||
-                desc.effect === "destructive"
-            );
-        });
+    /** Why the user has to decide on a change from one version of an app to another. */
+    private reasonsBetween(before: RecordedApp, after: RecordedApp): string[] {
+        return diffManifestEscalation(this.comparable(before), this.comparable(after));
     }
 
-    /** What the user will be asked before each call, by capability id. */
-    confirmationsFor(manifest: ApplicationManifest): Record<string, ConfirmationMode> {
-        const descriptors = this.registry.descriptorsMap();
-        return Object.fromEntries(
-            manifest.capabilities.flatMap((g) => {
-                const desc = descriptors.get(g.id);
-                return desc
-                    ? [[g.id, confirmationForApp(manifest, desc, g, descriptors).mode]]
-                    : [];
-            }),
-        );
+    private comparable(app: RecordedApp): ComparedApp {
+        return { manifest: app.manifest, access: approvedAccess(app, this.registry) };
+    }
+
+    /** What the calls of an app go by now, by capability ID. */
+    accessInForce(app: RecordedApp): Map<string, CapabilityUse> {
+        return accessInForce(app, this.registry);
     }
 
     /**
@@ -394,12 +478,11 @@ export class WycoGate {
      * capability-free manifest cannot unlock props on the approved app that is still running.
      */
     private isRecordPrivileged(record: AppRecord): boolean {
-        const manifests = [
-            record.plannedManifest,
-            record.waiting?.revision.manifest,
-            record.active?.manifest,
-        ];
-        return manifests.some((m) => m !== undefined && this.isAppPrivileged(m));
+        const versions = [record.waiting?.revision, record.active].filter((version) => version != null);
+        const uses = versions.flatMap((version) => [...this.accessInForce(version).values()]);
+        const planned = record.plannedManifest.capabilities.map(({ id }) => this.registry.get(id)?.descriptor);
+        // Nothing is known about a planned capability whose source is not connected
+        return uses.some(isPrivileged) || planned.some((cap) => !cap || isPrivileged(cap));
     }
 
     /** The manifest to show for an app: the one waiting for a decision, or else the one in force. */
@@ -408,12 +491,16 @@ export class WycoGate {
         return shown?.manifest ?? record.plannedManifest;
     }
 
-    /** Digest of exactly what the shell displays for approval, including which revision it is. */
+    /**
+     * Digest of exactly what the shell displays for approval, including which revision it is, and what
+     * its access means now.
+     */
     approvalDigest(record: AppRecord): string {
-        const revisionId = record.waiting?.revision.id ?? null;
+        const revision = record.waiting?.revision;
+        const access = revision ? [...this.accessInForce(revision).values()] : [];
         return crypto
             .createHash("sha256")
-            .update(JSON.stringify([revisionId, this.shownManifest(record), record.props]))
+            .update(JSON.stringify([revision?.id ?? null, this.shownManifest(record), access, record.props]))
             .digest("hex");
     }
 
@@ -449,7 +536,7 @@ export class WycoGate {
             throw new RevisionError("STALE_PARENT", `"${appId}" was updated since this change was made`);
         }
 
-        const revision = this.saveRevision(appId, update);
+        const revision = this.saveRevision(record, update);
         const waiting = this.waitingUpdate(parent, revision);
         record.lastUpdateDeclined = false;
 
@@ -473,13 +560,15 @@ export class WycoGate {
         return { status: "active", revision, reasons: [] };
     }
 
-    private saveRevision(appId: string, proposal: RevisionProposal): RunnableRevision {
+    private saveRevision(record: AppRecord, proposal: RevisionProposal): RunnableRevision {
+        const access = this.resolveAccess(proposal.manifest);
         if (this.revisions && this.environments) {
-            const resolved = resolveEnvironments(proposal.manifest, this.registry);
-            return this.revisions.propose(appId, proposal, this.environments.saveAll(resolved));
+            const ids = this.environments.saveAll(access);
+            const lostId = record.lost?.revisionId;
+            return { ...this.revisions.propose(record.id, proposal, ids, lostId), access };
         }
 
-        const slot = this.slotOf(appId);
+        const { slot } = record;
         return {
             id: `rev_${crypto.randomUUID()}`,
             installation_id: "inst_unsaved",
@@ -487,9 +576,19 @@ export class WycoGate {
             parent_id: proposal.parentId,
             manifest: structuredClone(proposal.manifest),
             files: structuredClone(proposal.files),
+            access,
             view_check: proposal.viewCheck,
             submitted_by: proposal.submittedBy,
         };
+    }
+
+    /** What an app would be approved for today. */
+    private resolveAccess(manifest: ApplicationManifest): Environments {
+        const access: Environments = {};
+        for (const environment of Object.values(resolveEnvironments(manifest, this.registry))) {
+            access[environment.component] = environmentToSave(environment);
+        }
+        return access;
     }
 
     /** The only place that changes what runs. */
@@ -500,7 +599,7 @@ export class WycoGate {
     ): void {
         try {
             // First, because this fails if the saved revision was damaged or replaced
-            this.revisions?.activate(record.id, revision.id, by);
+            this.revisions?.activate(record.id, revision.id, by, this.grantsOf(record.id, revision));
         } catch (err) {
             this.audit.record({
                 // Also when the user allowed it: wyco is what refused. `by` says who allowed it
@@ -518,6 +617,7 @@ export class WycoGate {
         if (record.lifecycle !== "running") {
             record.lifecycle = "approved";
         }
+        record.lost = null;
         record.updatedAt = Date.now();
         this.persistApp(record, revision);
 
@@ -549,15 +649,23 @@ export class WycoGate {
         component?: string,
         capabilityId?: string,
     ): RevisionTrace {
-        const origin = capabilityId && this.grantedBy(appId, revision, capabilityId, component);
+        const grant =
+            capabilityId &&
+            this.grantsOf(appId, revision).find(
+                (g) => g.component === component && g.capability_id === capabilityId,
+            );
         return {
             app_id: appId,
             installation_id: revision.installation_id,
-            revision_id: revision.id,
-            revision_number: revision.number,
+            ...refTo(revision),
             ...(component ? { component } : {}),
-            ...(origin
-                ? { access_from: { revision_id: origin.id, revision_number: origin.number } }
+            ...(grant
+                ? {
+                      access_from: {
+                          revision_id: grant.revision_id,
+                          revision_number: grant.revision_number,
+                      },
+                  }
                 : {}),
         };
     }
@@ -568,51 +676,28 @@ export class WycoGate {
     }
 
     /**
-     * The update that gave a revision its access to a capability: the last one that widened it,
-     * going back from that revision. Null if an older revision cannot be read, or while the
-     * capability's source is not connected, because its levels are then not known.
+     * Where the access of a revision came from. It is saved with the decision that activates it. For
+     * one that is about to be, or was before this was kept, it follows from the revision before it.
      */
-    private grantedBy(
-        appId: string,
-        revision: RunnableRevision,
-        capabilityId: string,
-        component?: string,
-    ): RunnableRevision | null {
-        const cacheKey = JSON.stringify([revision.id, capabilityId, component]);
-        const known = this.origins.get(cacheKey);
-        if (known !== undefined) {
+    private grantsOf(appId: string, revision: RunnableRevision): AccessGrant[] {
+        const known = this.grants.get(revision.id);
+        if (known) {
             return known;
         }
 
-        const descriptors = this.registry.descriptorsMap();
-        if (!descriptors.has(capabilityId)) {
-            return null;
-        }
+        const { parent_id: parentId } = revision;
+        const active = this.apps.get(appId)?.active;
+        const parent = active?.id === parentId ? active : parentId && this.readRunnable(appId, parentId);
 
-        let origin: RunnableRevision | null = revision;
-        while (origin?.parent_id) {
-            const parent: Revision | null = this.revisions
-                ? this.readRevision(this.revisions, appId, origin.parent_id)
+        let grants: AccessGrant[] = [];
+        if (parent || !parentId) {
+            const previous = parent
+                ? { app: this.comparable(parent), grants: this.grantsOf(appId, parent) }
                 : null;
-            const isWider =
-                parent &&
-                widensAccess(parent.manifest, origin.manifest, descriptors, capabilityId, component);
-            if (isWider) {
-                break;
-            }
-            origin = parent;
+            grants = traceGrants(refTo(revision), this.comparable(revision), previous);
         }
-        this.origins.set(cacheKey, origin);
-        return origin;
-    }
-
-    /**
-     * What a component of the active revision could use when that was saved. Null for one from
-     * before this was kept. Throws if the record is lost or damaged, and never makes up another.
-     */
-    approvedEnvironment(appId: string, component: ComponentName): Environment | null {
-        const id = this.mustGetApp(appId).active?.environments?.[component];
-        return id && this.environments ? this.environments.get(id) : null;
+        this.grants.set(revision.id, grants);
+        return grants;
     }
 
     /**
@@ -621,60 +706,43 @@ export class WycoGate {
      */
     changedAccess(): ChangedAccess[] {
         return this.listApps().flatMap(({ id: appId, active }) => {
-            const changes = new Map<string, Set<ChangedTerm>>();
-            for (const component of COMPONENT_NAMES) {
-                for (const approved of this.savedUses(appId, component)) {
-                    const grant = active?.manifest.capabilities.find(({ id }) => id === approved.id);
-                    const registered = this.registry.get(approved.id);
-                    if (!grant || !registered) {
-                        continue;
-                    }
-
-                    const known = changes.get(approved.id) ?? [];
-                    const changed = changedTerms(approved, registered, grant);
-                    if (changed.length > 0) {
-                        changes.set(approved.id, new Set([...known, ...changed]));
-                    }
-                }
-            }
-            return [...changes].map(([id, changed]) => ({
-                app_id: appId,
-                capability_id: id,
-                changed: [...changed],
-            }));
+            const grants = active?.manifest.capabilities ?? [];
+            const uses = Object.values(active?.access ?? {}).flatMap(({ capabilities }) => capabilities);
+            return grants.flatMap((grant) => {
+                // The same in every component that uses it
+                const approved = uses.find(({ id }) => id === grant.id);
+                const registered = this.registry.get(grant.id);
+                const changed = approved && registered ? changedTerms(approved, registered, grant) : [];
+                return changed.length > 0 ? [{ app_id: appId, capability_id: grant.id, changed }] : [];
+            });
         });
-    }
-
-    private savedUses(appId: string, component: ComponentName): CapabilityUse[] {
-        try {
-            return this.approvedEnvironment(appId, component)?.capabilities ?? [];
-        } catch (err) {
-            if (!(err instanceof RevisionError)) {
-                throw err;
-            }
-            console.error(`wyco daemon could not read what "${appId}" was approved for: ${err.message}`);
-            return [];
-        }
     }
 
     /** For each capability in use, which update gave the app that access. */
     accessOrigins(appId: string): AccessOrigin[] {
         const { active } = this.mustGetApp(appId);
-        const listed = new Map(this.revisions?.list(appId).map((listing) => [listing.id, listing]));
+        if (!active) {
+            return [];
+        }
 
-        return (active?.manifest.capabilities ?? []).map(({ id }) => {
-            const origin = active && this.grantedBy(appId, active, id);
-            const listing = origin && listed.get(origin.id);
+        const grants = this.grantsOf(appId, active);
+        const decisions = this.revisions?.installation(appId)?.decisions ?? {};
+        return active.manifest.capabilities.map(({ id, used_by: users }) => {
+            // The app has all of it since the last of its components got it
+            const given = grants
+                .filter((grant) => grant.capability_id === id)
+                .sort((a, b) => b.revision_number - a.revision_number);
+            const [latest] = given;
             return {
                 capability_id: id,
-                granted_by: listing
-                    ? {
-                          id: listing.id,
-                          number: listing.number,
-                          origin: listing.origin,
-                          decision: listing.decision,
-                      }
-                    : null,
+                granted_by:
+                    latest && given.length === users.length
+                        ? {
+                              id: latest.revision_id,
+                              number: latest.revision_number,
+                              decision: shownDecision(decisions[latest.revision_id]),
+                          }
+                        : null,
             };
         });
     }
@@ -692,7 +760,7 @@ export class WycoGate {
     private slotOf(appId: string): AppSlot {
         let slot = this.slots.get(appId);
         if (!slot) {
-            slot = new AppSlot(appId, (manifest) => this.confirmationsFor(manifest));
+            slot = new AppSlot(appId, (app) => this.accessInForce(app));
             this.slots.set(appId, slot);
             this.newSlots.next(slot);
         }
@@ -858,33 +926,11 @@ export class WycoGate {
 
     /** Type declarations for each component. Throws if a capability it uses is not available. */
     private generateEnvironments(manifest: ApplicationManifest): AppRecord["environments"] {
-        const descriptors = this.effectiveDescriptors();
-
         const environments: AppRecord["environments"] = {};
-        if (manifest.components.view) {
-            environments.view = generateComponentEnvironment(manifest, "view", descriptors);
-        }
-        if (manifest.components.watcher) {
-            environments.watcher = generateComponentEnvironment(manifest, "watcher", descriptors);
+        for (const environment of Object.values(resolveEnvironments(manifest, this.registry))) {
+            environments[environment.component] = generateComponentEnvironment(environment);
         }
         return environments;
-    }
-
-    private effectiveDescriptors(): Map<string, CapabilityDescriptor> {
-        const descriptors = this.registry.descriptorsMap();
-        const effective = new Map<string, CapabilityDescriptor>();
-        for (const [id, desc] of descriptors.entries()) {
-            const reg = this.registry.get(id);
-            if (reg?.inputConstraints) {
-                effective.set(id, {
-                    ...desc,
-                    input_schema: mergeConstraintSchemas(desc.input_schema, reg.inputConstraints),
-                });
-            } else {
-                effective.set(id, desc);
-            }
-        }
-        return effective;
     }
 
     getApp(appId: string): AppRecord | undefined {
@@ -908,7 +954,6 @@ export class WycoGate {
 
     planApp(rawManifest: unknown): PlanResult {
         const manifest = ApplicationManifestSchema.parse(rawManifest);
-        const descriptors = this.registry.descriptorsMap();
 
         // An app from before this rule keeps its ID, so that it can still be updated
         const idProblem = this.apps.has(manifest.id) ? null : appIdProblem(manifest.id, this.apps.keys());
@@ -916,24 +961,11 @@ export class WycoGate {
             throw new Error(idProblem);
         }
 
-        // Validate every referenced capability and tier exists in the registry
-        for (const grant of manifest.capabilities) {
-            const desc = descriptors.get(grant.id);
-            if (!desc) {
-                throw new Error(`Capability "${grant.id}" is not registered in the daemon`);
-            }
-            if (!(grant.tier in desc.tiers)) {
-                throw new Error(
-                    `Capability "${grant.id}" does not define disclosure tier "${grant.tier}"`,
-                );
-            }
-        }
-
         const environments = this.generateEnvironments(manifest);
         const existing = this.apps.get(manifest.id);
         const active = existing?.active ?? null;
         const escalationReasons = active
-            ? diffManifestEscalation(active.manifest, manifest, descriptors)
+            ? this.reasonsBetween(active, { manifest, access: this.resolveAccess(manifest) })
             : [];
         const requiresReapproval = active === null || escalationReasons.length > 0;
 
@@ -944,6 +976,7 @@ export class WycoGate {
             plannedManifest: manifest,
             environments,
             sources: existing?.sources ?? {},
+            lost: existing?.lost ?? null,
             lastUpdateDeclined: existing?.lastUpdateDeclined ?? false,
             props: existing?.props ?? {},
             updatedAt: Date.now(),
@@ -1075,7 +1108,7 @@ export class WycoGate {
                 created_at: listing.created_at,
                 origin: listing.origin,
                 status: this.shownStatus(record, listing),
-                decision: listing.decision,
+                decision: shownDecision(listing.decision),
                 view_check: listing.view_check ?? null,
                 version: revision?.manifest.version ?? null,
                 changes: revision && parent && this.changesBetween(parent, revision),
@@ -1094,12 +1127,25 @@ export class WycoGate {
         }
     }
 
+    /** Null if it is damaged, or if there is no record of what it may use. */
+    private readRunnable(appId: string, revisionId: string): RunnableRevision | null {
+        const revision = this.revisions && this.readRevision(this.revisions, appId, revisionId);
+        const access = revision && this.savedAccess(revision);
+        return revision && access && !(access instanceof RevisionError) ? { ...revision, access } : null;
+    }
+
     private shownStatus(record: AppRecord, { id, status }: RevisionListing): RevisionSummary["status"] {
         const canBeDecided = record.waiting?.revision.id === id;
         return status === "waiting" && !canBeDecided ? "unfinished" : status;
     }
 
-    private changesBetween(before: Revision, after: Revision): RevisionChanges {
+    /** Null if there is no record of what one of them may use. */
+    private changesBetween(before: Revision, after: Revision): RevisionChanges | null {
+        const [was, is] = [this.savedAccess(before), this.savedAccess(after)];
+        if (was instanceof RevisionError || is instanceof RevisionError) {
+            return null;
+        }
+
         const kept = new Set(after.manifest.capabilities.map((grant) => grant.id));
         const removed = before.manifest.capabilities.filter((grant) => !kept.has(grant.id));
 
@@ -1109,7 +1155,7 @@ export class WycoGate {
         );
 
         return {
-            reasons: this.waitingUpdate(before, after).reasons,
+            reasons: this.reasonsBetween({ ...before, access: was }, { ...after, access: is }),
             removed: removed.map((grant) => grant.id),
             components,
         };
@@ -1158,18 +1204,12 @@ export class WycoGate {
             };
         }
 
-        const sources: SignalSource[] = [];
-        for (const grant of grantsOf(app.active.manifest, "watcher")) {
-            const cap = this.registry.get(grant.id)?.descriptor;
-            if (!cap) continue;
-            sources.push({
-                capability_id: cap.id,
-                disclosure_tier_id: grant.tier,
-                labels: cap.labels.filter(
-                    (l): l is TaintLabel => l === "sensitive" || l === "untrusted",
-                ),
-            });
-        }
+        const inForce = this.accessInForce(app.active);
+        const sources = (app.active.access.watcher?.capabilities ?? []).map(({ id, tier, labels }): SignalSource => ({
+            capability_id: id,
+            disclosure_tier_id: tier,
+            labels: taintOf(inForce.get(id)?.labels ?? labels),
+        }));
         if (sources.length === 0) {
             sources.push({
                 capability_id: `app.${appId}.watcher`,
@@ -1231,15 +1271,18 @@ export class WycoGate {
         params: AppCallParams,
     ): { ok: true; call: AuthorizedAppCall } | { ok: false; refusal: AppCallRefusal } {
         const caller = this.callerOf(params.sessionId);
-        const manifest = caller && this.apps.get(caller.appId)?.active?.manifest;
-        const comp = caller && manifest?.components[caller.component];
-        if (!caller || !manifest || !comp) {
+        const active = caller && this.apps.get(caller.appId)?.active;
+        const allowed = caller && active?.access[caller.component];
+        if (!caller || !active || !allowed) {
             return { ok: false, refusal: SESSION_ENDED };
         }
         const { appId, component } = caller;
         const { capabilityId } = params;
+        const { manifest } = active;
         const reg = this.registry.get(capabilityId);
-        const verb = reg?.descriptor.shape === "stream" ? "stream" : "invoke";
+        const isAllowed = allowed.capabilities.some(({ id }) => id === capabilityId);
+        const use = isAllowed ? this.accessInForce(active).get(capabilityId) : undefined;
+        const verb = (use ?? reg?.descriptor)?.shape === "stream" ? "stream" : "invoke";
 
         const record = (outcome: "granted" | "denied", details: Record<string, unknown>) => {
             this.audit.record({
@@ -1257,8 +1300,7 @@ export class WycoGate {
             return { ok: false as const, refusal: { status: "error" as const, code, message } };
         };
 
-        const grant = grantsOf(manifest, component).find((g) => g.id === capabilityId);
-        if (!grant) {
+        if (!use) {
             return refuse(
                 "outside_component_scope",
                 "FORBIDDEN_CAPABILITY",
@@ -1280,26 +1322,28 @@ export class WycoGate {
                 `Capability "${capabilityId}" has no runtime invoker attached`,
             );
         }
+        const { server_id: source, shape, input_schema: currentInput } = reg.descriptor;
+        if (source !== use.source || shape !== use.shape) {
+            return refuse(
+                "changed",
+                "CAPABILITY_CHANGED",
+                `"${capabilityId}" is no longer what this app was approved to use. The app has to be updated`,
+            );
+        }
 
-        const inputCheck = this.validator.validateInput(
-            reg.descriptor.input_schema,
-            params.input,
-            reg.inputConstraints,
-            grant.input_constraints,
-        );
+        // What the source accepts now can differ from what was approved, and has to fit both
+        const { user, app } = use.input_limits;
+        const approvedCheck = this.validator.validateInput(use.input_schema, params.input, user, app);
+        const inputCheck = approvedCheck.ok
+            ? this.validator.validate(currentInput, params.input)
+            : approvedCheck;
         if (!inputCheck.ok) {
             // The errors can quote the input, so only the caller gets them
             return refuse("invalid_input", "INVALID_INPUT", inputCheck.errors.join("; "));
         }
 
         // Enforce app-level DIFC & manifest confirmation rules before consuming rate-limit quota
-        const { mode: requiredConfirm } = confirmationForApp(
-            manifest,
-            reg.descriptor,
-            grant,
-            this.registry.descriptorsMap(),
-        );
-        const pending = this.requireAppConfirmation(params, caller, manifest, reg, grant.tier, requiredConfirm);
+        const pending = this.requireAppConfirmation(params, caller, manifest, use);
         if (pending) {
             if (!pending.request_id) {
                 record("denied", { reason: "nobody_to_ask" });
@@ -1307,10 +1351,10 @@ export class WycoGate {
             return { ok: false, refusal: pending };
         }
 
-        if (grant.max_calls_per_minute !== undefined) {
+        if (use.max_calls_per_minute !== undefined) {
             const rl = this.rateLimiter.checkAndConsume(
                 `app:${appId}:${capabilityId}`,
-                grant.max_calls_per_minute,
+                use.max_calls_per_minute,
                 params.nowMs,
             );
             if (!rl.allowed) {
@@ -1327,8 +1371,8 @@ export class WycoGate {
             }
         }
 
-        record("granted", { tier: grant.tier });
-        return { ok: true, call: { caller, grant, reg } };
+        record("granted", { tier: use.tier });
+        return { ok: true, call: { caller, use, invoker: reg.invoker } };
     }
 
     /**
@@ -1341,9 +1385,9 @@ export class WycoGate {
             return authorized.refusal;
         }
 
-        const { caller, grant, reg } = authorized.call;
-        const signal$ = this.run(reg, grant.tier, params.input);
-        if (isAction(reg.descriptor)) {
+        const { caller, use, invoker } = authorized.call;
+        const signal$ = this.run(invoker, use, params.input);
+        if (isAction(use)) {
             return { status: "ok", signal$: onceToTheEnd(signal$) };
         }
         return { status: "ok", signal$: signal$.pipe(takeUntil(aborted(caller.ended))) };
@@ -1378,26 +1422,19 @@ export class WycoGate {
      * adds where it came from.
      */
     private run(
-        { descriptor, invoker }: RegisteredCapability,
-        tierId: string,
+        invoker: CapabilityInvoker,
+        { id, shape, labels, tier, shows }: Disclosed,
         input: unknown,
     ): Observable<Signal<unknown>> {
         const source: SignalSource = {
-            capability_id: descriptor.id,
-            disclosure_tier_id: tierId,
-            labels: descriptor.labels.filter(
-                (l): l is TaintLabel => l === "sensitive" || l === "untrusted",
-            ),
+            capability_id: id,
+            disclosure_tier_id: tier,
+            labels: taintOf(labels),
         };
 
-        return defer(() => {
-            if (!invoker) {
-                throw new Error(`Capability "${descriptor.id}" has no runtime invoker attached`);
-            }
-            return invoker(input);
-        }).pipe(
+        return defer(() => invoker(input)).pipe(
             map((raw) => ({
-                value: descriptor.shape === "fire" ? null : projectValue(raw, descriptor.tiers[tierId]),
+                value: shape === "fire" ? null : projectValue(raw, shows),
                 sources: [source],
                 timestamp: Date.now(),
             })),
@@ -1412,14 +1449,13 @@ export class WycoGate {
         params: { capabilityId: string; input: unknown; confirmationId?: string },
         caller: Caller,
         manifest: ApplicationManifest,
-        reg: RegisteredCapability,
-        tierId: string,
-        required: ConfirmationMode,
+        { tier: tierId, labels, asks }: CapabilityUse,
     ): {
         status: "awaiting_approval";
         required_confirmation: ConfirmationMode;
         request_id?: string;
     } | null {
+        const { mode: required } = asks;
         if (required === "none") return null;
         // The session is part of it, so an update cannot use what the user confirmed for another
         const binding = JSON.stringify([
@@ -1441,7 +1477,7 @@ export class WycoGate {
                 required,
                 target: params.capabilityId,
                 tierId,
-                labels: reg.descriptor.labels,
+                labels,
                 actorId: caller.appId,
                 purpose: manifest.purpose,
                 input: params.input,
@@ -1595,9 +1631,11 @@ export class WycoGate {
 
         let signal: Signal<unknown>;
         try {
-            const signal$ = this.run(reg, call.tierId, call.input);
+            const { descriptor, invoker } = reg;
+            const shows = descriptor.tiers[call.tierId];
+            const signal$ = this.run(invoker, { ...descriptor, tier: call.tierId, shows }, call.input);
             signal = await firstValueFrom(
-                (isAction(reg.descriptor) ? onceToTheEnd(signal$) : signal$).pipe(
+                (isAction(descriptor) ? onceToTheEnd(signal$) : signal$).pipe(
                     throwIfEmpty(() => new Error("It ended without a value")),
                 ),
             );

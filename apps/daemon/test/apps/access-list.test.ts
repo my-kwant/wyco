@@ -82,6 +82,7 @@ function gateOn(stateDir?: string) {
 }
 
 function upgraded(t: TestContext) {
+    t.mock.method(console, "error", () => {});
     const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "wyco-access-"));
     t.after(() => fs.rmSync(stateDir, { recursive: true, force: true }));
     fs.cpSync(SAVED_BEFORE, stateDir, { recursive: true });
@@ -151,70 +152,47 @@ describe("One list of access (M7.5)", () => {
 describe("Apps saved before the list of access (M7.5)", () => {
     const APPS = ["with_updates", "before_updates"];
 
-    it("open as before, without asking", async (t) => {
-        const { gate, call } = upgraded(t);
-        for (const id of APPS) {
-            const app = gate.getApp(id);
-            assert.ok(app?.active, id);
-            assert.equal(app.active.manifest.version, "1.0.0");
-            assert.equal(await call("view", "home.act", id), "ok");
-            assert.equal(await call("watcher", "room.temperature", id), "ok");
-            assert.equal(await call("watcher", "home.act", id), "FORBIDDEN_CAPABILITY");
-        }
-        assert.equal(gate.getApp("before_updates")!.waiting, null);
-    });
-
-    it("keep asking what they asked, also because of access that nothing uses", async (t) => {
-        const { gate, call } = upgraded(t);
-        for (const id of APPS) {
-            const { manifest: saved } = gate.getApp(id)!.active!;
-            assert.deepEqual(gate.confirmationsFor(saved), {
-                "room.temperature": "none",
-                "home.act": "none",
-                "web.search": "per_invocation",
-                "files.read": "none",
-            });
-            assert.equal(await call("view", "files.read", id), "FORBIDDEN_CAPABILITY");
-        }
-    });
-
-    it("still wait for the user where they did, for the same reason", (t) => {
+    it("don't run until the user allows them again, because nothing says what they allowed", (t) => {
         const { gate } = upgraded(t);
-        const { waiting } = gate.getApp("with_updates")!;
-        assert.deepEqual(waiting?.reasons, ['Lets the background program use "home.act"']);
-
-        gate.approveApp("with_updates");
-        assert.equal(gate.getApp("with_updates")!.active?.manifest.version, "1.1.0");
+        for (const id of APPS) {
+            const app = gate.getApp(id)!;
+            assert.equal(app.active, null, id);
+            assert.equal(app.waiting, null, id);
+            assert.equal(app.lost?.manifest.version, "1.0.0", id);
+            assert.throws(() => gate.openSession(id, "view"), /no approved view/);
+        }
     });
 
-    it("are revised to the new form without asking", (t) => {
-        const { stateDir, gate, reasons } = upgraded(t);
+    it("are read in the new form, without the access that nothing used", (t) => {
+        const { gate } = upgraded(t);
         for (const id of APPS) {
+            const { capabilities } = gate.getApp(id)!.lost!.manifest;
+            const usedBy = Object.fromEntries(capabilities.map((grant) => [grant.id, grant.used_by]));
+            assert.deepEqual(usedBy, AS_SAVED);
+        }
+    });
+
+    it("take an update like a first install, and go on from there", async (t) => {
+        const { stateDir, gate, reasons, call } = upgraded(t);
+        for (const id of APPS) {
+            gate.planApp(manifest(id, AS_SAVED));
+            assert.equal(submitStub(gate, id).status, "awaiting_approval");
+            gate.approveApp(id);
+            assert.equal(gate.getApp(id)!.lost, null);
+            assert.equal(await call("view", "home.act", id), "ok");
+
             assert.deepEqual(reasons(AS_SAVED, id), []);
-            assert.equal(submitStub(gate, id).status, "active");
             assert.deepEqual(reasons({ ...AS_SAVED, "files.read": ["view"] }, id), ['Added new capability "files.read"']);
         }
 
         const restarted = gateOn(stateDir).gate;
         restarted.hydrateFromStore();
-        assert.equal(restarted.getApp("before_updates")!.active?.manifest.version, "3.0.0");
-    });
-
-    it("take new code on its own, and go on asking the same", (t) => {
-        const { gate } = upgraded(t);
-        for (const id of ["before_updates", "with_updates"]) {
-            if (gate.getApp(id)!.waiting) {
-                gate.declineUpdate(id);
-            }
-            assert.equal(submitStub(gate, id).status, "active");
-            assert.equal(gate.confirmationsFor(gate.getApp(id)!.active!.manifest)["web.search"], "per_invocation");
+        for (const id of APPS) {
+            assert.equal(restarted.getApp(id)!.active?.manifest.version, "2.0.0");
+            assert.deepEqual(restarted.accessOrigins(id).map((o) => o.granted_by?.id), [
+                ...Array(3).fill(restarted.getApp(id)!.active!.id),
+            ]);
         }
-    });
-
-    it("ask when a component gets access that was granted but unused", (t) => {
-        const { gate } = upgraded(t);
-        const next = manifest("with_updates", { ...AS_SAVED, "files.read": ["view"] }, "3.0.0");
-        assert.deepEqual(gate.planApp(next).escalation_reasons, ['Lets the view use "files.read"']);
     });
 
     it("are not changed on disk by being read", (t) => {

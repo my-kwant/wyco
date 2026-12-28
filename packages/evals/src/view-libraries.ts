@@ -11,7 +11,14 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ApplicationManifest, CapabilityDescriptor, JsonSchema } from "@wyco/core";
 import { viewGuide, type ViewLibrary } from "@wyco/core/view";
-import { RenderChecker, bundleViewComponent, generateComponentEnvironment } from "@wyco/daemon";
+import {
+    CapabilityRegistry,
+    RenderChecker,
+    bundleViewComponent,
+    generateComponentEnvironment,
+    resolveEnvironments,
+    type DescribedEnvironment,
+} from "@wyco/daemon";
 import { chatCompletion, extractCodeBlock, resolveModel, type ChatMessage } from "./client.js";
 import { median } from "./runner.js";
 
@@ -50,12 +57,9 @@ function capability(id: string, shape: "request" | "stream", output: JsonSchema)
     };
 }
 
-const REGISTRY = new Map(
-    [
-        capability("nas.metrics.watch", "stream", object({ cpuPct: number, tempC: number })),
-        capability("nas.shares.list", "request", list(object({ name: text, usedPct: number }))),
-    ].map((c) => [c.id, c]),
-);
+const REGISTRY = new CapabilityRegistry();
+REGISTRY.register(capability("nas.metrics.watch", "stream", object({ cpuPct: number, tempC: number })));
+REGISTRY.register(capability("nas.shares.list", "request", list(object({ name: text, usedPct: number }))));
 
 interface ViewTask {
     id: string;
@@ -146,10 +150,10 @@ function systemPrompt(libraries: ViewLibrary[]): string {
 /** Opens a compiled view, and compares what it shows with what the task asked for. */
 async function findRenderProblems(
     task: ViewTask,
-    manifest: ApplicationManifest,
+    environment: DescribedEnvironment,
     bundle: string,
 ): Promise<string[]> {
-    const report = await checker.check({ manifest, registry: REGISTRY, bundle });
+    const report = await checker.check({ environment, bundle });
     if (report.status === "not_checked") {
         throw new Error(`Not checked: ${report.reason}`);
     }
@@ -178,8 +182,8 @@ async function runTrial(
     llm: { baseUrl: string; model: string },
 ): Promise<Trial> {
     const libraries = SETUPS[setup];
-    const manifest = manifestFor(task);
-    const env = generateComponentEnvironment(manifest, "view", REGISTRY);
+    const environment = resolveEnvironments(manifestFor(task), REGISTRY).view!;
+    const env = generateComponentEnvironment(environment);
 
     const messages: ChatMessage[] = [
         { role: "system", content: systemPrompt(libraries) },
@@ -192,12 +196,12 @@ async function runTrial(
         const code = extractCodeBlock(reply.content, ["tsx", "ts", "typescript"]);
 
         const start = performance.now();
-        const built = await bundleViewComponent(manifest, REGISTRY, code, libraries);
+        const built = await bundleViewComponent(environment, code, libraries);
         const compileMs = Math.round(performance.now() - start);
 
         const problems = [...built.diagnostics, ...(built.warnings ?? [])];
         if (built.code) {
-            problems.push(...(await findRenderProblems(task, manifest, built.code)));
+            problems.push(...(await findRenderProblems(task, environment, built.code)));
         }
 
         trial.attempts.push({

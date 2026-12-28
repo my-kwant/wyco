@@ -1,6 +1,8 @@
 import { z } from "zod";
+import { activeComponent } from "../apps/components.js";
+import type { RunnableRevision } from "../apps/slots.js";
 import type { Submission } from "../apps/submissions.js";
-import type { AppRecord } from "../gate/gate.js";
+import type { AppRecord, WycoGate } from "../gate/gate.js";
 import { requesterOf } from "./auth.js";
 import { newRoutes, type DaemonRoutes, type RouteContext } from "./context.js";
 
@@ -21,10 +23,32 @@ function whyNotInstalled(record: AppRecord): { status: string; message: string }
             message: "The user declined this application. Ask them what they would like changed",
         };
     }
+    if (record.lost) {
+        return {
+            status: "unfinished",
+            message: "wyco no longer has a record of what the user allowed. Submit the source again, and they can approve it after that",
+        };
+    }
     return {
         status: "unfinished",
         message: "Submit working source for every component. The user can approve it after that",
     };
+}
+
+/** What the shell shows of each capability, as it is enforced. Its wording is in the catalogue. */
+function shownAccess(gate: WycoGate, revision: RunnableRevision) {
+    return [...gate.accessInForce(revision).values()].map(
+        ({ id, shape, labels, effect, tier, shows, output_schema, asks }) => ({
+            id,
+            shape,
+            labels,
+            effect,
+            tier,
+            shows,
+            output_schema,
+            asks: asks.mode,
+        }),
+    );
 }
 
 /** Planning, submitting, approving, opening and running apps. */
@@ -32,7 +56,6 @@ export function appRoutes({
     gate,
     supervisor,
     programs,
-    components,
     submissions,
     opened$,
 }: RouteContext): DaemonRoutes {
@@ -54,9 +77,11 @@ export function appRoutes({
                 /** What is in force now, so the shell can show what an update changes. */
                 approved_manifest: a.active?.manifest ?? null,
                 frozen: a.active !== null,
-                /** The decision each granted capability needs before every call. */
-                confirmations: gate.confirmationsFor(manifest),
-                approved_confirmations: a.active ? gate.confirmationsFor(a.active.manifest) : null,
+                /** What each capability of the shown version means. Empty while that is a plan. */
+                access: shown ? shownAccess(gate, shown) : [],
+                approved_access: a.active ? shownAccess(gate, a.active) : null,
+                /** It was approved, but wyco no longer has a record of what for, so it can't run. */
+                approval_lost: a.lost !== null,
                 approval_digest: gate.approvalDigest(a),
                 props: a.props,
                 requires_reapproval: a.waiting !== null,
@@ -188,13 +213,13 @@ export function appRoutes({
         });
     });
 
-    routes.get("/apps/:id/view-bundle", async (c) => {
+    routes.get("/apps/:id/view-bundle", (c) => {
         const appId = c.req.param("id");
         const record = gate.getApp(appId);
         if (!record?.active) {
             return c.json({ error: `Application "${appId}" is not approved` }, 403);
         }
-        const view = await components.active(appId, "view");
+        const view = activeComponent(gate, appId, "view");
         if (!view) {
             return c.json({ error: `No compiled view bundle for "${appId}"` }, 404);
         }

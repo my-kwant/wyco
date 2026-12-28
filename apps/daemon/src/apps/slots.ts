@@ -1,21 +1,19 @@
 import crypto from "node:crypto";
-import { grantsOf, type ApplicationManifest, type ComponentName, type ConfirmationMode } from "@wyco/core";
+import type { ComponentName } from "@wyco/core";
 import { BehaviorSubject, distinctUntilChanged, map, type Observable } from "rxjs";
+import type { RecordedApp } from "../gate/access.js";
+import type { CapabilityUse, Environments } from "../gate/environments.js";
 import { canonicalJson, type Revision } from "./revisions.js";
 
 /** The parts of a revision needed to run it. */
-export type RunnableRevision = Pick<
-    Revision,
-    | "id"
-    | "installation_id"
-    | "number"
-    | "parent_id"
-    | "submitted_by"
-    | "manifest"
-    | "files"
-    | "environments"
-    | "view_check"
->;
+export interface RunnableRevision
+    extends Pick<
+        Revision,
+        "id" | "installation_id" | "number" | "parent_id" | "submitted_by" | "manifest" | "files" | "view_check"
+    > {
+    /** What each component may use, as it was saved with the revision. */
+    access: Environments;
+}
 
 export interface WaitingUpdate {
     revision: RunnableRevision;
@@ -62,8 +60,8 @@ export interface SlotState {
     waiting: WaitingUpdate | null;
 }
 
-/** What the user is asked before each call that an app may make, by capability ID. */
-export type ConfirmationRules = (manifest: ApplicationManifest) => Record<string, ConfirmationMode>;
+/** What each call that an app may make goes by now, by capability ID. */
+export type AccessRules = (app: RecordedApp) => ReadonlyMap<string, CapabilityUse>;
 
 /** The gate's own side of a slot. Everything else receives it as a `SlotProvider`. */
 export class AppSlot implements SlotProvider {
@@ -81,7 +79,7 @@ export class AppSlot implements SlotProvider {
 
     constructor(
         readonly appId: string,
-        private readonly confirmationsFor: ConfirmationRules,
+        private readonly accessInForce: AccessRules,
     ) {}
 
     get active(): RunnableRevision | null {
@@ -118,13 +116,11 @@ export class AppSlot implements SlotProvider {
             return null;
         }
 
-        const { manifest } = revision;
-        // Who else uses a capability is of no concern to this component
-        const grants = grantsOf(manifest, name).map(({ used_by: _, ...terms }) => terms);
-        const confirmations = this.confirmationsFor(manifest);
-        const asks = grants.map(({ id }) => confirmations[id] ?? null);
+        // Only its own: what else the app uses is of no concern to this component
+        const inForce = this.accessInForce(revision);
+        const uses = revision.access[name]?.capabilities.map(({ id }) => inForce.get(id));
 
-        const content = canonicalJson([component, grants, asks, file.source]);
+        const content = canonicalJson([component, uses, file.source]);
         const key = crypto.createHash("sha256").update(content).digest("hex");
         return { name, revisionId: revision.id, key };
     }

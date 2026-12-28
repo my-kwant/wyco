@@ -1,4 +1,4 @@
-import { StoredManifestSchema } from "@wyco/core";
+import { ApplicationManifestSchema } from "@wyco/core";
 import { z } from "zod";
 
 /** The parts of the old form that changed: each component had its own list of capabilities. */
@@ -11,7 +11,10 @@ const OldFormSchema = z
     })
     .passthrough();
 
-/** Turns those lists into `used_by`. A manifest that is already in the new form stays the same. */
+/**
+ * Turns those lists into `used_by`, without what no component used: the old form could ask for that.
+ * A manifest that is already in the new form stays the same.
+ */
 function toCurrentForm(saved: unknown): unknown {
     const parsed = OldFormSchema.safeParse(saved);
     if (!parsed.success) {
@@ -27,7 +30,9 @@ function toCurrentForm(saved: unknown): unknown {
 
     return {
         ...parsed.data,
-        capabilities: parsed.data.capabilities.map((grant) => ({ used_by: usersOf(grant.id), ...grant })),
+        capabilities: parsed.data.capabilities
+            .map((grant): { used_by?: unknown } => ({ used_by: usersOf(grant.id), ...grant }))
+            .filter(({ used_by }) => !Array.isArray(used_by) || used_by.length > 0),
         components: Object.fromEntries(
             components.map(([name, { allowed_capabilities: _, ...component }]) => [name, component]),
         ),
@@ -35,4 +40,4 @@ function toCurrentForm(saved: unknown): unknown {
 }
 
 /** Reads any manifest that wyco saved, also from before `used_by`. Files are never rewritten. */
-export const SavedManifestSchema = z.preprocess(toCurrentForm, StoredManifestSchema);
+export const SavedManifestSchema = z.preprocess(toCurrentForm, ApplicationManifestSchema);

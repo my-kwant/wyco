@@ -1,35 +1,23 @@
-import type { ApplicationManifest, ComponentName } from "@wyco/core";
+import type { ComponentName } from "@wyco/core";
 import { bundleViewComponent, compileAndBundleWatcher, type BundleResult } from "../build/compiler.js";
+import type { DescribedEnvironment } from "../gate/environments.js";
 import type { WycoGate } from "../gate/gate.js";
-import type { BuiltComponent } from "./programs.js";
+
+export interface BuiltComponent {
+    key: string;
+    bundle: string;
+}
 
 /** Turns the source of a view or program into code that can run. */
-export class ComponentBuilder {
-    constructor(private readonly gate: WycoGate) {}
+export function buildComponent(environment: DescribedEnvironment, source: string): Promise<BundleResult> {
+    const build = environment.component === "watcher" ? compileAndBundleWatcher : bundleViewComponent;
+    return build(environment, source);
+}
 
-    build(kind: ComponentName, manifest: ApplicationManifest, source: string): Promise<BundleResult> {
-        const build = kind === "watcher" ? compileAndBundleWatcher : bundleViewComponent;
-        return build(manifest, this.gate.registry.descriptorsMap(), source);
-    }
-
-    /** A component of the active revision. Never the draft's, nor that of a waiting update. */
-    async active(appId: string, kind: ComponentName): Promise<BuiltComponent | null> {
-        const slot = this.gate.getApp(appId)?.slot;
-        const active = slot?.active;
-        const component = active?.files[kind];
-        const key = slot?.component(kind)?.key;
-        if (!active || !component || !key) {
-            return null;
-        }
-
-        // Imported revisions were saved as source only, so they are built when first opened
-        if (component.bundle === undefined) {
-            const res = await this.build(kind, active.manifest, component.source);
-            if (!res.ok || !res.code) {
-                return null;
-            }
-            component.bundle = res.code;
-        }
-        return { key, bundle: component.bundle };
-    }
+/** A component of the active revision. Never the draft's, nor that of a waiting update. */
+export function activeComponent(gate: WycoGate, appId: string, kind: ComponentName): BuiltComponent | null {
+    const slot = gate.getApp(appId)?.slot;
+    const bundle = slot?.active?.files[kind]?.bundle;
+    const key = slot?.component(kind)?.key;
+    return bundle !== undefined && key !== undefined ? { key, bundle } : null;
 }

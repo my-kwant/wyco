@@ -17,7 +17,7 @@ import {
     parseWycoYaml,
     projectValue,
 } from "../../dist/exports.js";
-import { submitStub } from "../helpers.ts";
+import { asksOf, submitStub } from "../helpers.ts";
 
 function capability(id: string, over: Partial<CapabilityDescriptor> = {}): CapabilityDescriptor {
     return {
@@ -185,7 +185,7 @@ describe("defaults for a whole source in wyco.yaml", () => {
             const uses = tools.map(({ name }) => `mail.${name}`);
             const app = manifest("mailer", { id: uses[0], tier: "full" });
             app.capabilities.push({ id: uses[1], tier: "full", used_by: ["view"] });
-            return gate.confirmationsFor(ApplicationManifestSchema.parse(app))["mail.send_mail"];
+            return asksOf(ApplicationManifestSchema.parse(app), gate.registry)["mail.send_mail"];
         };
         assert.equal(asks(""), "typed_confirm");
         assert.equal(asks("    private: true"), "typed_confirm");
@@ -225,7 +225,7 @@ describe("an app that can read what others wrote", () => {
             ],
             components: { view: {}, watcher: { output_schema: { type: "object", properties: {} } } },
         });
-        return { gate, app, asks: gate.confirmationsFor(app)["home.act"], ran: () => ran };
+        return { gate, app, asks: asksOf(app, gate.registry)["home.act"], ran: () => ran };
     }
 
     it("asks before every change, and before a read only if private data could leave", () => {
@@ -246,7 +246,7 @@ describe("an app that can read what others wrote", () => {
             async () => "a reply",
         );
         const app = ApplicationManifestSchema.parse(manifest("app", { id: "chat.post", tier: "full" }));
-        assert.equal(gate.confirmationsFor(app)["chat.post"], "per_invocation");
+        assert.equal(asksOf(app, gate.registry)["chat.post"], "per_invocation");
     });
 
     it("never asks for less than the app itself wants", () => {

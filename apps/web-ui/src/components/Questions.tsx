@@ -180,6 +180,12 @@ export function ReviewCard({
     return (
         <Ask title={approved ? `${manifest.name} wants different access` : `Allow ${manifest.name}?`}>
             <p>{manifest.purpose}</p>
+            {app.approval_lost && (
+                <p>
+                    You allowed this app before, but wyco no longer has a record of what that covered. It
+                    has stopped until you allow it again.
+                </p>
+            )}
             {approved ? (
                 <p>
                     Changes from version {approved.version} to {manifest.version} are marked. It keeps its
@@ -198,9 +204,9 @@ export function ReviewCard({
             <Access
                 manifest={manifest}
                 approved={approved}
-                confirmations={app.confirmations}
-                approvedConfirmations={app.approved_confirmations}
-                caps={caps}
+                access={app.access}
+                approvedAccess={app.approved_access}
+                catalogue={caps}
             />
             {app.view_check === "not_checked" && (
                 <p>wyco couldn't test this view before showing it to you, so it may not work.</p>

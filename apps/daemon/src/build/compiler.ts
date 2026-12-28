@@ -2,17 +2,11 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-    capabilityExportName,
-    grantsOf,
-    isAction,
-    type ApplicationManifest,
-    type CapabilityDescriptor,
-    type ComponentName,
-} from "@wyco/core";
+import { capabilityExportName, isAction } from "@wyco/core";
 import { VIEW_COLORS, VIEW_LIBRARIES, type ViewLibrary } from "@wyco/core/view";
 import * as esbuild from "esbuild";
 import ts from "typescript";
+import { usesBySource, type CapabilityUse, type DescribedEnvironment } from "../gate/environments.js";
 import { generateComponentEnvironment, jsonSchemaToTsType } from "./codegen.js";
 import { tailwindFor } from "./tailwind.js";
 
@@ -32,15 +26,13 @@ export interface BundleResult {
     warnings?: string[];
 }
 
-function allowedImportsForComponent(
-    manifest: ApplicationManifest,
-    componentName: ComponentName,
-    registry: ReadonlyMap<string, CapabilityDescriptor>,
+function allowedImportsFor(
+    environment: DescribedEnvironment,
     libraries: readonly ViewLibrary[] = VIEW_LIBRARIES,
 ): Set<string> {
     const allowed = new Set<string>(["rxjs", "rxjs/operators", "@wyco/core"]);
 
-    if (componentName === "view") {
+    if (environment.component === "view") {
         allowed.add("react");
         allowed.add("react/jsx-runtime");
 
@@ -48,18 +40,13 @@ function allowedImportsForComponent(
             allowed.add("recharts");
         }
 
-        const view = manifest.components.view;
-        const hasStreams = (view?.allowed_streams?.length ?? 0) > 0;
-        if (hasStreams || view?.props_schema !== undefined) {
+        if (environment.streams.length > 0 || environment.props_schema !== undefined) {
             allowed.add("@wyco/app");
         }
     }
 
-    for (const { id } of grantsOf(manifest, componentName)) {
-        const cap = registry.get(id);
-        if (cap) {
-            allowed.add(`@wyco/${cap.server_id}`);
-        }
+    for (const { source } of environment.capabilities) {
+        allowed.add(`@wyco/${source}`);
     }
     return allowed;
 }
@@ -93,21 +80,16 @@ function checkImports(
  * (tier-projected types + JSDoc constraints) and hidden `WatcherOutput` assertion harness.
  */
 export function typecheckWatcher(
-    manifest: ApplicationManifest,
-    registry: ReadonlyMap<string, CapabilityDescriptor>,
+    environment: DescribedEnvironment,
     sourceCode: string,
 ): CompileDiagnosticResult {
-    if (!manifest.components.watcher) {
-        return { ok: false, diagnostics: ["Manifest declares no watcher component"] };
-    }
-
-    const allowed = allowedImportsForComponent(manifest, "watcher", registry);
+    const allowed = allowedImportsFor(environment);
     const importErrors = checkImports("watcher.ts", sourceCode, allowed);
     if (importErrors.length > 0) {
         return { ok: false, diagnostics: importErrors };
     }
 
-    const env = generateComponentEnvironment(manifest, "watcher", registry);
+    const env = generateComponentEnvironment(environment);
     const runDir = path.join(TMP_BASE, crypto.randomUUID());
     fs.mkdirSync(runDir, { recursive: true });
 
@@ -354,15 +336,12 @@ export function __wycoNotify(level, message) {
 }
 `.trim();
 
-function buildServerShimSource(
-    caps: readonly CapabilityDescriptor[],
-    bridgeImport: string,
-): string {
+function buildServerShimSource(caps: readonly CapabilityUse[], bridgeImport: string): string {
     const lines = [
         `import { __wycoInvokeObservable, __wycoInvokePromise } from "${bridgeImport}";`,
     ];
     for (const cap of caps) {
-        const fnName = capabilityExportName(cap.id, cap.server_id);
+        const fnName = capabilityExportName(cap.id, cap.source);
         if (isAction(cap)) {
             lines.push(
                 `export function ${fnName}(input) { return __wycoInvokePromise(${JSON.stringify(cap.id)}, input); }`,
@@ -377,9 +356,7 @@ function buildServerShimSource(
 }
 
 function buildVirtualModules(
-    manifest: ApplicationManifest,
-    componentName: ComponentName,
-    registry: ReadonlyMap<string, CapabilityDescriptor>,
+    { component, capabilities, streams, props_schema }: DescribedEnvironment,
     bridgeSource: string,
 ): Map<string, string> {
     const modules = new Map<string, string>();
@@ -390,34 +367,20 @@ function buildVirtualModules(
         `import { __wycoNotify } from "${bridgeId}";\nexport const notify = __wycoNotify;\n`,
     );
 
-    const byServer = new Map<string, CapabilityDescriptor[]>();
-    for (const { id } of grantsOf(manifest, componentName)) {
-        const cap = registry.get(id);
-        if (!cap) {
-            continue;
-        }
-        const list = byServer.get(cap.server_id) ?? [];
-        list.push(cap);
-        byServer.set(cap.server_id, list);
+    for (const [source, uses] of usesBySource(capabilities)) {
+        modules.set(`@wyco/${source}`, buildServerShimSource(uses, bridgeId));
     }
 
-    for (const [serverId, caps] of byServer.entries()) {
-        modules.set(`@wyco/${serverId}`, buildServerShimSource(caps, bridgeId));
-    }
-
-    if (componentName === "view") {
-        const streams = manifest.components.view?.allowed_streams ?? [];
-        const hasProps = manifest.components.view?.props_schema !== undefined;
-
+    if (component === "view") {
         if (streams.length > 0) {
             const lines = [
                 `import { __wycoSubscribeStream } from "${bridgeId}";`,
                 ...streams.map(
-                    (s) => `export const ${s}$ = __wycoSubscribeStream(${JSON.stringify(s)});`,
+                    ({ id }) => `export const ${id}$ = __wycoSubscribeStream(${JSON.stringify(id)});`,
                 ),
             ];
             modules.set("@wyco/app", lines.join("\n"));
-        } else if (hasProps) {
+        } else if (props_schema) {
             modules.set("@wyco/app", `export {};`);
         }
     }
@@ -430,21 +393,15 @@ function buildVirtualModules(
  * inside `deno run --deny-all --no-remote --no-npm` with zero runtime imports.
  */
 export async function compileAndBundleWatcher(
-    manifest: ApplicationManifest,
-    registry: ReadonlyMap<string, CapabilityDescriptor>,
+    environment: DescribedEnvironment,
     sourceCode: string,
 ): Promise<BundleResult> {
-    const tc = typecheckWatcher(manifest, registry, sourceCode);
+    const tc = typecheckWatcher(environment, sourceCode);
     if (!tc.ok) {
         return { ok: false, diagnostics: tc.diagnostics };
     }
 
-    const virtualModules = buildVirtualModules(
-        manifest,
-        "watcher",
-        registry,
-        DENO_IPC_BRIDGE_SOURCE,
-    );
+    const virtualModules = buildVirtualModules(environment, DENO_IPC_BRIDGE_SOURCE);
 
     const entrySource = `
 import { isObservable } from "rxjs";
@@ -538,22 +495,17 @@ __wycoOnStdinClose(() => {
  * and verifies that `export default` is a valid React component.
  */
 function typecheckView(
-    manifest: ApplicationManifest,
-    registry: ReadonlyMap<string, CapabilityDescriptor>,
+    environment: DescribedEnvironment,
     sourceCode: string,
     libraries: readonly ViewLibrary[] = VIEW_LIBRARIES,
 ): CompileDiagnosticResult {
-    if (!manifest.components.view) {
-        return { ok: false, diagnostics: ["Manifest declares no view component"] };
-    }
-
-    const allowed = allowedImportsForComponent(manifest, "view", registry, libraries);
+    const allowed = allowedImportsFor(environment, libraries);
     const importErrors = checkImports("view.tsx", sourceCode, allowed);
     if (importErrors.length > 0) {
         return { ok: false, diagnostics: importErrors };
     }
 
-    const env = generateComponentEnvironment(manifest, "view", registry);
+    const env = generateComponentEnvironment(environment);
     const runDir = path.join(TMP_BASE, crypto.randomUUID());
     fs.mkdirSync(runDir, { recursive: true });
 
@@ -562,7 +514,7 @@ function typecheckView(
         const envPath = path.join(runDir, "wyco-env.d.ts");
         const harnessPath = path.join(runDir, "_harness.tsx");
 
-        const propsSchema = manifest.components.view.props_schema;
+        const propsSchema = environment.props_schema;
         const harnessLines = [`import React from "react";`, `import View from "./view";`];
         if (propsSchema) {
             // Not createElement: it rejects `props?: ViewProps` and `Partial<ViewProps>`,
@@ -618,22 +570,16 @@ function typecheckView(
  * `default-src 'none'` sandboxed iframe with zero runtime network fetches.
  */
 export async function bundleViewComponent(
-    manifest: ApplicationManifest,
-    registry: ReadonlyMap<string, CapabilityDescriptor>,
+    environment: DescribedEnvironment,
     sourceCode: string,
     libraries: readonly ViewLibrary[] = VIEW_LIBRARIES,
 ): Promise<BundleResult> {
-    const tc = typecheckView(manifest, registry, sourceCode, libraries);
+    const tc = typecheckView(environment, sourceCode, libraries);
     if (!tc.ok) {
         return { ok: false, diagnostics: tc.diagnostics };
     }
 
-    const virtualModules = buildVirtualModules(
-        manifest,
-        "view",
-        registry,
-        BROWSER_BRIDGE_SOURCE,
-    );
+    const virtualModules = buildVirtualModules(environment, BROWSER_BRIDGE_SOURCE);
 
     let css = "";
     let warnings: string[] = [];

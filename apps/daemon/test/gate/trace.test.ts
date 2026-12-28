@@ -10,7 +10,6 @@ import {
     SessionError,
     WycoGate,
     safeAppDirName,
-    widensAccess,
 } from "../../dist/exports.js";
 
 const APP_ID = "app_trace";
@@ -49,6 +48,20 @@ function manifestOf({ view, watcher, sends, limit }: Version): ApplicationManife
             },
         },
     };
+}
+
+const installationFile = (stateDir: string) =>
+    path.join(stateDir, "apps", safeAppDirName(APP_ID), "installation.json");
+
+/** As wyco saved them before it kept where access came from. */
+function forgetGrants(stateDir: string): void {
+    const file = installationFile(stateDir);
+    const installation = JSON.parse(fs.readFileSync(file, "utf8"));
+    for (const decision of Object.values<{ access_from?: unknown }>(installation.decisions)) {
+        assert.ok(decision.access_from);
+        delete decision.access_from;
+    }
+    fs.writeFileSync(file, JSON.stringify(installation));
 }
 
 const revisionDir = (stateDir: string, revisionId: string) =>
@@ -185,19 +198,108 @@ describe("Which change granted access (M7)", () => {
         assert.equal(last().trace?.access_from?.revision_number, 2);
     });
 
-    it("does not guess when an older revision is damaged, or a source is not connected", (t) => {
-        const { stateDir, install, origins } = setup(t);
+    it("names the update that the remaining component got it from", (t) => {
+        const { install, origins } = setup(t);
+        install({ view: "count" });
+        install({ view: "count", watcher: "count" });
+        assert.deepEqual(origins(), { "mail.read": 2 });
+        install({ view: "count" });
+        assert.deepEqual(origins(), { "mail.read": 1 });
+    });
+
+    it("saves it with the decision, for each component", (t) => {
+        const { stateDir, gate, install } = setup(t);
+        const first = install({ view: "count" });
+        const second = install({ view: "count", watcher: "count" });
+        const third = install({ view: "count", watcher: "count", code: "new code" });
+        gate.planApp(manifestOf({ view: "full" }));
+        const files = { source: "x", bundle: "x" };
+        const { revision: declined } = gate.submitUpdate(APP_ID, {
+            parentId: third.id,
+            manifest: manifestOf({ view: "full" }),
+            files: { view: files, watcher: files },
+        });
+        gate.declineUpdate(APP_ID);
+
+        const { decisions } = JSON.parse(fs.readFileSync(installationFile(stateDir), "utf8"));
+        const grant = (component: string, { id, number }: typeof first) => ({
+            component,
+            capability_id: "mail.read",
+            revision_id: id,
+            revision_number: number,
+        });
+        const both = [grant("view", first), grant("watcher", second)];
+        assert.deepEqual(decisions[first.id].access_from, [grant("view", first)]);
+        assert.deepEqual(decisions[second.id].access_from, both);
+        assert.equal(decisions[third.id].by, "policy");
+        assert.deepEqual(decisions[third.id].access_from, both);
+        assert.equal(decisions[declined.id].outcome, "declined");
+        assert.equal("access_from" in decisions[declined.id], false);
+
+        // The shell asks for it separately
+        for (const { decision } of [...gate.listRevisions(APP_ID), gate.accessOrigins(APP_ID)[0].granted_by!]) {
+            assert.deepEqual(Object.keys(decision!), ["outcome", "by", "at"]);
+        }
+    });
+
+    it("still knows it when the older update is damaged or gone, or a source is not connected", async (t) => {
+        const { stateDir, install } = setup(t);
         const first = install({ view: "count" });
         install({ view: "count", code: "new code" });
-        assert.deepEqual(origins(), { "mail.read": 1 });
+        const dir = revisionDir(stateDir, first.id);
+        const damage: Record<string, () => void> = {
+            intact: () => {},
+            changed: () => fs.writeFileSync(path.join(dir, "manifest.json"), JSON.stringify(manifestOf({ view: "full" }))),
+            gone: () => fs.rmSync(dir, { recursive: true }),
+        };
 
-        const disconnected = new WycoGate({ store: new DiskAppStore(stateDir) });
-        disconnected.hydrateFromStore();
-        assert.equal(disconnected.accessOrigins(APP_ID)[0].granted_by, null);
+        for (const [name, harm] of Object.entries(damage)) {
+            harm();
+            const disconnected = new WycoGate({ store: new DiskAppStore(stateDir) });
+            disconnected.hydrateFromStore();
+            for (const gate of [open(stateDir).gate, disconnected]) {
+                const [{ granted_by: from }] = gate.accessOrigins(APP_ID);
+                assert.deepEqual([from?.id, from?.number, from?.decision?.by], [first.id, 1, "user"], name);
+            }
+        }
 
-        const altered = JSON.stringify(manifestOf({ view: "full" }));
-        fs.writeFileSync(path.join(revisionDir(stateDir, first.id), "manifest.json"), altered);
-        assert.deepEqual(open(stateDir).origins(), { "mail.read": null });
+        // Records of calls name it too, and so does whatever comes next
+        const { install: update, call, last, origins } = open(stateDir);
+        update({ view: "count", sends: true });
+        assert.deepEqual(origins(), { "mail.read": 1, "mail.send": 3 });
+        await call("view", "mail.read");
+        assert.equal(last().trace?.access_from?.revision_id, first.id);
+    });
+
+    it("works it out for updates from before it was saved, and saves it from then on", (t) => {
+        const { stateDir, install } = setup(t);
+        const first = install({ view: "count" });
+        install({ view: "count", sends: true });
+        install({ view: "count", sends: true, code: "new code" });
+        forgetGrants(stateDir);
+
+        const later = open(stateDir);
+        assert.deepEqual(later.origins(), { "mail.read": 1, "mail.send": 2 });
+        later.install({ view: "count", sends: true, code: "newer code" });
+        fs.rmSync(revisionDir(stateDir, first.id), { recursive: true });
+        assert.deepEqual(open(stateDir).origins(), { "mail.read": 1, "mail.send": 2 });
+    });
+
+    it("does not guess what it cannot work out, also not after another update", (t) => {
+        const { stateDir, install } = setup(t);
+        const first = install({ view: "count" });
+        install({ view: "count", sends: true });
+        forgetGrants(stateDir);
+        fs.rmSync(revisionDir(stateDir, first.id), { recursive: true });
+        assert.deepEqual(open(stateDir).origins(), { "mail.read": null, "mail.send": null });
+
+        open(stateDir).install({ view: "count", sends: true, code: "new code" });
+        assert.deepEqual(open(stateDir).origins(), { "mail.read": null, "mail.send": null });
+        // Known for the program now, but still not for the view
+        open(stateDir).install({ view: "count", watcher: "count", sends: true });
+        assert.deepEqual(open(stateDir).origins(), { "mail.read": null, "mail.send": null });
+        open(stateDir).install({ view: "full", watcher: "full", sends: true });
+        assert.deepEqual(open(stateDir).origins(), { "mail.read": 5, "mail.send": null });
     });
 
     it("answers the same after a restart", (t) => {
@@ -210,11 +312,13 @@ describe("Which change granted access (M7)", () => {
         assert.equal(access.granted_by?.decision?.by, "user");
     });
 
-    it("uses the same rules as asking does", () => {
-        const [narrow, wide] = [manifestOf({ view: "count", limit: 5 }), manifestOf({ view: "count" })];
-        assert.equal(widensAccess(narrow, wide, new Map(), "mail.read"), true);
-        assert.equal(widensAccess(wide, narrow, new Map(), "mail.read"), false);
-        assert.equal(widensAccess(narrow, wide, new Map(), "mail.read", "watcher"), false);
+    it("uses the same rules as asking does", (t) => {
+        const { install, origins } = setup(t);
+        install({ view: "count" });
+        install({ view: "count", limit: 5 });
+        assert.deepEqual(origins(), { "mail.read": 1 });
+        install({ view: "count" });
+        assert.deepEqual(origins(), { "mail.read": 3 });
     });
 });
 

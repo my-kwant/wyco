@@ -1,13 +1,15 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { ComponentName } from "@wyco/core";
-import { EnvironmentSchema, environmentId, type Environment } from "../gate/environments.js";
-import { RevisionError, readJson, writeJson } from "./revisions.js";
+import {
+    EnvironmentSchema,
+    environmentId,
+    type Environment,
+    type Environments,
+} from "../gate/environments.js";
+import { RevisionError, readJson, writeJson, type EnvironmentIds, type Revision } from "./revisions.js";
 
 const ENVIRONMENT_ID = /^env_[0-9a-f]{64}$/;
-
-/** By component name, as a revision keeps them. */
-export type EnvironmentIds = Record<string, string>;
 
 /**
  * Every Environment that an update was saved with, under `<stateDir>/environments/`. The name of a
@@ -21,10 +23,26 @@ export class EnvironmentStore {
     }
 
     /** Returns only when each one can be read back. */
-    saveAll(environments: Partial<Record<ComponentName, Environment>>): EnvironmentIds {
+    saveAll(environments: Environments): EnvironmentIds {
         return Object.fromEntries(
             Object.entries(environments).map(([name, environment]) => [name, this.save(environment)]),
         );
+    }
+
+    /**
+     * What each component of a revision may use. Throws if that cannot be read for all of them, and
+     * never makes up another.
+     */
+    of({ id: revisionId, manifest, environments = {} }: Revision): Environments {
+        const access: Environments = {};
+        for (const name of Object.keys(manifest.components) as ComponentName[]) {
+            const id = environments[name];
+            if (id === undefined) {
+                throw new RevisionError("CORRUPT", `"${revisionId}" has no record of what its ${name} may use`);
+            }
+            access[name] = this.get(id);
+        }
+        return access;
     }
 
     get(id: string): Environment {

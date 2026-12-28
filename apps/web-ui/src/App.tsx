@@ -23,6 +23,7 @@ import {
     type TileLayout,
 } from "./components/Tile.js";
 import { DEMOS, type Demo } from "./demos.js";
+import { whyClosed } from "./describe.js";
 import { useDaemon } from "./useDaemon.js";
 import { usePersisted } from "./usePersisted.js";
 
@@ -345,11 +346,7 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
             setReviewing(app.id);
             requestAnimationFrame(() => document.querySelector(".main")?.scrollTo({ top: 0 }));
         } else if (!app.frozen) {
-            setError(
-                app.last_update_declined
-                    ? `You declined ${app.manifest.name}. Its agent can send you a new version.`
-                    : `${app.manifest.name} isn't finished yet. Its agent still has to submit working code.`,
-            );
+            setError(whyClosed(app));
         } else if (app.has_view_bundle) {
             void openView(app.id, views[app.id]?.props ?? app.props);
         }
@@ -489,7 +486,7 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
                                     app={app}
                                     bundle={view.bundle}
                                     props={view.props}
-                                    caps={caps}
+                                    catalogue={caps}
                                     frame={frameFor(id)}
                                     asks={waiting.filter((r) => r.kind === "app_call" && r.actor_id === id)}
                                     onDecided={(requestId, ok) => {

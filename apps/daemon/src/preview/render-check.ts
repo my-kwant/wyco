@@ -1,8 +1,8 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import { grantsOf, type ApplicationManifest, type CapabilityDescriptor, type JsonSchema } from "@wyco/core";
+import type { JsonSchema } from "@wyco/core";
 import { NARROWEST_TILE_WIDTH, USUAL_TILE_WIDTHS } from "@wyco/core/shell";
 import { VIEW_SRCDOC } from "@wyco/core/view";
-import { projectJsonSchema } from "../gate/projector.js";
+import type { Environment } from "../gate/environments.js";
 import { SchemaValidator } from "../gate/validator.js";
 import { Browser, findBrowser, type Page } from "./browser.js";
 import { HOST, PROBE, type Measured } from "./render-scripts.js";
@@ -27,8 +27,8 @@ export interface RenderReport {
 }
 
 export interface RenderInput {
-    manifest: ApplicationManifest;
-    registry: ReadonlyMap<string, CapabilityDescriptor>;
+    /** What the view may use. */
+    environment: Environment;
     /** Compiled view, from `bundleViewComponent`. */
     bundle: string;
     /** Props the agent supplied. Made up from `props_schema` when missing. */
@@ -300,7 +300,7 @@ export class RenderChecker {
             return ["sample_data: must be an object keyed by capability id or stream name"];
         }
 
-        const sources = this.sourcesOf(input);
+        const sources = this.sourcesOf(input.environment);
         return Object.entries(samples).flatMap(([id, sample]) => {
             const source = sources.get(id);
             if (!source) {
@@ -317,32 +317,14 @@ export class RenderChecker {
         });
     }
 
-    private sourcesOf({
-        manifest,
-        registry,
-    }: Pick<RenderInput, "manifest" | "registry">): Map<string, Source> {
+    private sourcesOf({ capabilities, streams }: Environment): Map<string, Source> {
         const sources = new Map<string, Source>();
-        const { view, watcher } = manifest.components;
-
-        for (const grant of grantsOf(manifest, "view")) {
-            const capability = registry.get(grant.id);
-            if (capability) {
-                sources.set(grant.id, {
-                    stream: capability.shape === "stream",
-                    schema: projectJsonSchema(
-                        capability.output_schema,
-                        capability.tiers[grant.tier],
-                    ),
-                });
-            }
+        for (const { id, shape, output_schema: schema } of capabilities) {
+            sources.set(id, { stream: shape === "stream", schema });
         }
-
-        if (watcher) {
-            for (const id of view?.allowed_streams ?? []) {
-                sources.set(id, { stream: true, schema: watcher.output_schema });
-            }
+        for (const { id, schema } of streams) {
+            sources.set(id, { stream: true, schema });
         }
-
         return sources;
     }
 
@@ -458,14 +440,14 @@ export class RenderChecker {
 
     private async observe(browser: Browser, input: RenderInput): Promise<Observations> {
         const data: ViewSetup["data"] = {};
-        for (const [id, source] of this.sourcesOf(input)) {
+        for (const [id, source] of this.sourcesOf(input.environment)) {
             data[id] = {
                 stream: source.stream,
                 values: valuesFor(source, input.sampleData?.[id]),
             };
         }
 
-        const propsSchema = input.manifest.components.view?.props_schema;
+        const propsSchema = input.environment.props_schema;
         let props = input.props ?? {};
         if (!input.props && propsSchema) {
             props = sampleFor(propsSchema) as Record<string, unknown>;

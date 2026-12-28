@@ -8,7 +8,7 @@ import {
     SHELL_FRAME,
     WORKSPACE_COLUMNS,
 } from "@wyco/core/shell";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
     fetchAccess,
     fetchAppStatus,
@@ -20,7 +20,7 @@ import {
     type ViewBundle,
     type ViewJsonEntry,
 } from "../api.js";
-import { reachSummary, reveal } from "../describe.js";
+import { capabilitiesOf, reachSummary, reveal } from "../describe.js";
 import { useViewUpdates } from "../useViewUpdates.js";
 import { Access } from "./Disclosure.js";
 import { Icon, Time } from "./Icon.js";
@@ -213,7 +213,7 @@ export function AppTile({
     app,
     bundle,
     props,
-    caps,
+    catalogue,
     frame,
     asks,
     onDecided,
@@ -225,7 +225,7 @@ export function AppTile({
     app: AppSummary;
     bundle: ViewBundle | null;
     props: Record<string, unknown>;
-    caps: ReadonlyMap<string, CapabilityDescriptor>;
+    catalogue: ReadonlyMap<string, CapabilityDescriptor>;
     frame: TileFrameProps;
     asks: ApprovalRequest[];
     onDecided: (requestId: string, approved: boolean) => void;
@@ -246,8 +246,10 @@ export function AppTile({
     const [problems, setProblems] = useState<GatedErrorEntry[]>([]);
     const [error, setError] = useState<string | null>(null);
     const [origins, setOrigins] = useState<AccessOrigin[]>([]);
-    // The approved manifest is the one in force
+    // What is approved is in force, and not what waits for a decision
     const manifest = app.approved_manifest ?? app.manifest;
+    const access = app.approved_access ?? app.access;
+    const caps = useMemo(() => capabilitiesOf(access, catalogue), [access, catalogue]);
 
     useEffect(() => {
         if (!app.has_watcher_bundle) return;
@@ -359,8 +361,8 @@ export function AppTile({
                             <Access
                                 manifest={manifest}
                                 approved={null}
-                                confirmations={app.approved_confirmations ?? app.confirmations}
-                                caps={caps}
+                                access={access}
+                                catalogue={catalogue}
                                 origins={origins}
                             />
                         </div>

@@ -45,16 +45,15 @@ function covers(shown: DisclosureTierSpec, asked: DisclosureTierSpec, output: Js
 }
 
 /**
- * Whether moving from one tier to another can show something new. It goes by what the tiers show,
- * and not by `tier_order`, which may only be the order in which someone wrote them.
+ * Whether one tier can show something that another doesn't. It goes by what the tiers show, and not
+ * by `tier_order`, which may only be the order in which someone wrote them.
  */
-export function isWiderTier({ tiers, output_schema }: Tiers, from: string, to: string): boolean {
-    if (from === to) {
-        return false;
-    }
-
-    const [shown, asked] = [tiers[from], tiers[to]];
-    return !shown || !asked || !covers(shown, asked, output_schema);
+export function showsMore(
+    shown: DisclosureTierSpec,
+    asked: DisclosureTierSpec,
+    output: JsonSchema,
+): boolean {
+    return !covers(shown, asked, output);
 }
 
 const LISTED_FIRST = ["exists", "count", "fields", "full"];
@@ -67,7 +66,9 @@ function isListedBefore(all: Tiers, tier: string, other: string): boolean {
     const [place, otherPlace] = [all.tiers[tier], all.tiers[other]].map((spec) =>
         LISTED_FIRST.indexOf("reduce" in spec ? spec.reduce : "fields"),
     );
-    return place === otherPlace ? isWiderTier(all, tier, other) : place < otherPlace;
+    return place === otherPlace
+        ? showsMore(all.tiers[tier], all.tiers[other], all.output_schema)
+        : place < otherPlace;
 }
 
 /**

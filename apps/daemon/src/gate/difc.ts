@@ -1,11 +1,8 @@
 import type {
-    ApplicationManifest,
     CallerChannel,
-    CapabilityDescriptor,
     CapabilityEffect,
     CapabilityLabel,
     ConfirmationMode,
-    ManifestCapabilityGrant,
     TaintLabel,
 } from "@wyco/core";
 import type { AgentAccess } from "../sources/registry.js";
@@ -72,24 +69,21 @@ export function agentCallPolicy(
 
 /**
  * What the user is asked before an application makes this call, and which of the application's
- * labels are a reason for it. It depends on everything the
+ * labels are a reason for it. It depends on `readable`, the labels of everything that the
  * application is allowed to read, in any of its parts, and not on what it has read so far:
- * wyco cannot follow a value once a component has it.
+ * wyco cannot follow a value once a component has it. It never asks less than the author `wanted`.
  *
  * - `untrusted`: others may have steered what it does, so every change asks.
  * - `sensitive`: private data may be in what it sends, so every `external` call asks.
  * - Both: the user types the name for calls that are `external` or `destructive`.
  */
 export function confirmationForApp(
-    manifest: ApplicationManifest,
     cap: { labels: readonly CapabilityLabel[]; effect: CapabilityEffect },
-    grant: ManifestCapabilityGrant,
-    registry: ReadonlyMap<string, CapabilityDescriptor>,
+    readable: ReadonlySet<CapabilityLabel>,
+    wanted: ConfirmationMode = "none",
 ): { mode: ConfirmationMode; because: TaintLabel[] } {
-    const canRead = (label: CapabilityLabel) =>
-        manifest.capabilities.some((g) => registry.get(g.id)?.labels.includes(label));
-    const canReadUntrusted = canRead("untrusted");
-    const canReadPrivate = canRead("sensitive");
+    const canReadUntrusted = readable.has("untrusted");
+    const canReadPrivate = readable.has("sensitive");
 
     const isChange = cap.effect !== "none";
     const isDestructive = cap.effect === "destructive";
@@ -99,7 +93,7 @@ export function confirmationForApp(
     const canSendPrivate = canReadPrivate && isExternal;
     const isBoth = canReadUntrusted && canReadPrivate && (isExternal || isDestructive);
 
-    let mode: ConfirmationMode = grant.confirm ?? "none";
+    let mode = wanted;
     if (isDestructive || isSteeredChange || canSendPrivate) {
         mode = maxConfirmation(mode, "per_invocation");
     }

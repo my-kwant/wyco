@@ -18,6 +18,7 @@ import {
     findBrowser,
     sampleFor,
 } from "../../dist/exports.js";
+import { environmentOf } from "../helpers.ts";
 
 const needsBrowser = { skip: !findBrowser() && "Chrome is not installed", concurrency: 3 };
 
@@ -47,12 +48,12 @@ const checkers: RenderChecker[] = [];
 after(() => Promise.all(checkers.map((c) => c.close())));
 
 async function render(source: string, view: object = {}): Promise<RenderReport> {
-    const m = manifest(view);
-    const built = await bundleViewComponent(m, new Map(), source);
+    const environment = environmentOf(manifest(view), "view");
+    const built = await bundleViewComponent(environment, source);
     assert.ok(built.ok && built.code, built.diagnostics.join("\n"));
 
     const checker = new RenderChecker();
-    const report = await checker.check({ manifest: m, registry: new Map(), bundle: built.code });
+    const report = await checker.check({ environment, bundle: built.code });
     await checker.close();
     return report;
 }
@@ -292,8 +293,7 @@ export default function V() {
 describe("M6.7: compiling views", () => {
     it("reports classes with no effect, and only those", async () => {
         const res = await bundleViewComponent(
-            manifest(),
-            new Map(),
+            environmentOf(manifest(), "view"),
             `export default function V() {
     const kind = "slate-900";
     const on = kind.length > 3;
@@ -310,8 +310,7 @@ describe("M6.7: compiling views", () => {
     it("accepts views that expect props to arrive late, and rejects other props", async () => {
         const compile = (declaration: string) =>
             bundleViewComponent(
-                manifest({ props_schema: ROWS }),
-                new Map(),
+                environmentOf(manifest({ props_schema: ROWS }), "view"),
                 `import { memo } from "react"; import type { ViewProps } from "@wyco/app"; void memo;\n${declaration}`,
             );
 
@@ -336,8 +335,8 @@ describe("M6.7: compiling views", () => {
     });
 
     it("bundles Recharts only into views that use it", async () => {
-        const plain = await bundleViewComponent(manifest(), new Map(), `export default () => <p>x</p>;`);
-        const withChart = await bundleViewComponent(manifest(), new Map(), chart("v"));
+        const plain = await bundleViewComponent(environmentOf(manifest(), "view"), `export default () => <p>x</p>;`);
+        const withChart = await bundleViewComponent(environmentOf(manifest(), "view"), chart("v"));
         assert.ok(plain.code!.length < 600_000, `${plain.code!.length}`);
         assert.ok(withChart.code!.length > plain.code!.length + 200_000);
     });
@@ -350,8 +349,7 @@ describe("M6.7: compiling views", () => {
             output_schema: { type: "number" },
         };
         const res = await compileAndBundleWatcher(
-            m,
-            new Map(),
+            environmentOf(m, "watcher"),
             `import { LineChart } from "recharts"; import { of } from "rxjs"; void LineChart; export default of(1);`,
         );
         assert.equal(res.ok, false);

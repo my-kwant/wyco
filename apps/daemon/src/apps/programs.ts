@@ -1,12 +1,8 @@
 import type { WycoGate } from "../gate/gate.js";
+import { activeComponent } from "./components.js";
 import type { SlotProvider } from "./slots.js";
 import type { WorkerSupervisor } from "./supervisor.js";
 import { TurnQueue } from "./turns.js";
-
-export interface BuiltComponent {
-    key: string;
-    bundle: string;
-}
 
 /**
  * Starts and stops each app's program, and keeps a running one on the active revision by following
@@ -22,8 +18,6 @@ export class ProgramRunner {
     constructor(
         private readonly gate: WycoGate,
         private readonly supervisor: WorkerSupervisor,
-        /** The program of the active revision, or null if it has none that builds. */
-        private readonly build: (appId: string) => Promise<BuiltComponent | null>,
     ) {
         gate.slots$.subscribe((slot) => {
             slot.component$("watcher").subscribe(() => {
@@ -36,19 +30,15 @@ export class ProgramRunner {
     }
 
     start(appId: string): Promise<void> {
-        return this.turns.run(appId, () => this.startNow(appId));
+        return this.turns.run(appId, async () => this.startNow(appId));
     }
 
     stop(appId: string): Promise<void> {
         return this.turns.run(appId, () => this.supervisor.stopWatcher(appId));
     }
 
-    private async startNow(appId: string): Promise<void> {
-        let program = await this.build(appId);
-        // Updated while it was being built
-        while (program && program.key !== this.gate.getApp(appId)?.slot.component("watcher")?.key) {
-            program = await this.build(appId);
-        }
+    private startNow(appId: string): void {
+        const program = activeComponent(this.gate, appId, "watcher");
         if (!program) {
             throw new Error(`No compiled watcher bundle found for "${appId}"`);
         }
@@ -67,7 +57,7 @@ export class ProgramRunner {
         try {
             await this.supervisor.stopWatcher(appId);
             if (wanted) {
-                await this.startNow(appId);
+                this.startNow(appId);
             }
         } catch (err) {
             // The update itself went through; the shell shows that its program is not running

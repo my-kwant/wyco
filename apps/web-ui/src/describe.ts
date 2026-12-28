@@ -7,7 +7,7 @@ import type {
     ManifestCapabilityGrant,
     RevisionTrace,
 } from "@wyco/core";
-import type { AccessOrigin, RevisionSummary } from "./api.js";
+import type { AccessOrigin, AppAccess, AppSummary, RevisionSummary } from "./api.js";
 
 /** Plain-language and field-level descriptions of what a capability discloses. */
 
@@ -60,6 +60,37 @@ export function humanField(path: string): string {
         .join(" › ");
 }
 
+/** A capability as one app may use it. */
+export type AppCapability = CapabilityDescriptor & { isOffline?: boolean };
+
+/**
+ * The capabilities of an app, with the meaning that wyco enforces. The catalogue only adds the words
+ * for them, and which fields there are that the app doesn't get.
+ */
+export function capabilitiesOf(
+    access: readonly AppAccess[],
+    catalogue: ReadonlyMap<string, CapabilityDescriptor>,
+): Map<string, AppCapability> {
+    return new Map(
+        access.map(({ id, shape, labels, effect, tier, shows, output_schema }) => {
+            const listed = catalogue.get(id);
+            const known = listed ?? {
+                id,
+                server_id: "",
+                description: "",
+                input_schema: {},
+                output_schema,
+                attested: true,
+                isOffline: true,
+            };
+            return [
+                id,
+                { ...known, shape, labels, effect, tiers: { [tier]: shows }, tier_order: [tier] },
+            ];
+        }),
+    );
+}
+
 export type Reach = "changes" | "outside" | "private" | "open" | "unknown";
 
 /** The most consequential thing about a capability, for grouping. */
@@ -80,7 +111,7 @@ export const REACH_TITLE: Record<Reach, string> = {
 };
 
 /** Everything the group heading does not already say. */
-export function factsOf(cap: CapabilityDescriptor | undefined): string[] {
+export function factsOf(cap: AppCapability | undefined): string[] {
     if (!cap) return ["Its source is not running, so wyco can't describe it"];
     const reach = reachOf(cap);
     return [
@@ -91,13 +122,14 @@ export function factsOf(cap: CapabilityDescriptor | undefined): string[] {
         ...(reach !== "private" && cap.labels.includes("sensitive") ? ["Returns private data"] : []),
         ...(cap.labels.includes("untrusted") ? ["Returns text written by others"] : []),
         ...(cap.attested ? [] : ["Described by its server, not checked"]),
+        ...(cap.isOffline ? ["Its source is not running"] : []),
     ];
 }
 
 /** One short line for a view's title bar. */
 export function reachSummary(
     manifest: ApplicationManifest,
-    caps: ReadonlyMap<string, CapabilityDescriptor>,
+    caps: ReadonlyMap<string, AppCapability>,
 ): string {
     const reaches = new Set<Reach>();
     for (const g of manifest.capabilities) {
@@ -105,6 +137,7 @@ export function reachSummary(
         reaches.add(reachOf(cap));
         if (cap?.labels.includes("sensitive")) reaches.add("private");
         if (cap?.labels.includes("external")) reaches.add("outside");
+        if (cap?.isOffline) reaches.add("unknown");
     }
     const parts = [
         reaches.has("private") && "private data",
@@ -127,13 +160,17 @@ export interface GrantDiff {
     previousAsks?: ConfirmationMode;
 }
 
-type Asks = Record<string, ConfirmationMode>;
+/** What the user is told about a capability. A field that its source added is not a change to it. */
+function meaningOf(access: readonly AppAccess[] | null, id: string): string | undefined {
+    const use = access?.find((other) => other.id === id);
+    return use && JSON.stringify({ ...use, output_schema: undefined });
+}
 
 /** Compares grants with the approved manifest. On a first install nothing is marked as new. */
 export function diffGrants(
     approved: ApplicationManifest | null,
     next: ApplicationManifest,
-    asks: { before: Asks | null; after: Asks } = { before: null, after: {} },
+    access: { before: readonly AppAccess[] | null; after: readonly AppAccess[] } = { before: null, after: [] },
 ): { grants: GrantDiff[]; removed: ManifestCapabilityGrant[] } {
     const before = new Map(approved?.capabilities.map((g) => [g.id, g]));
     const after = new Set(next.capabilities.map((g) => g.id));
@@ -143,11 +180,15 @@ export function diffGrants(
             if (!approved) return { grant, change: "same" };
             if (!prev) return { grant, change: "new" };
 
-            const previousAsks = asks.before?.[grant.id];
-            const asksElse = previousAsks !== undefined && previousAsks !== asks.after[grant.id];
-            if (!asksElse && JSON.stringify(prev) === JSON.stringify(grant)) {
+            const isSameMeaning = meaningOf(access.before, grant.id) === meaningOf(access.after, grant.id);
+            if (isSameMeaning && JSON.stringify(prev) === JSON.stringify(grant)) {
                 return { grant, change: "same" };
             }
+
+            const [previousAsks, asks] = [access.before, access.after].map(
+                (uses) => uses?.find(({ id }) => id === grant.id)?.asks,
+            );
+            const asksElse = previousAsks !== undefined && previousAsks !== asks;
             return {
                 grant,
                 change: "changed",
@@ -157,6 +198,17 @@ export function diffGrants(
         }),
         removed: approved?.capabilities.filter((g) => !after.has(g.id)) ?? [],
     };
+}
+
+/** Why an app that is in the list can't be opened. */
+export function whyClosed({ manifest, ...app }: AppSummary): string {
+    if (app.last_update_declined) {
+        return `You declined ${manifest.name}. Its agent can send you a new version.`;
+    }
+    if (app.approval_lost) {
+        return `wyco no longer has a record of what you allowed ${manifest.name}, so it has stopped. To allow it again, restart wyco with all of its sources connected, or have its agent send a new version.`;
+    }
+    return `${manifest.name} isn't finished yet. Its agent still has to submit working code.`;
 }
 
 const INVISIBLE =
@@ -195,9 +247,6 @@ export function revisionOutcome({ status, decision, origin }: RevisionSummary): 
 export function accessOrigin({ granted_by: update }: AccessOrigin): string | null {
     if (!update) {
         return null;
-    }
-    if (update.origin === "imported") {
-        return "You allowed this before wyco kept a list of updates";
     }
     if (update.decision?.by !== "user") {
         return `Part of the app since update ${update.number}`;

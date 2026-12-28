@@ -10,7 +10,7 @@ import {
     WycoGate,
     type CapabilityInvoker,
 } from "../../dist/exports.js";
-import { submitStub } from "../helpers.ts";
+import { environmentOf, submitStub } from "../helpers.ts";
 
 type Kind = Pick<CapabilityDescriptor, "shape" | "effect">;
 
@@ -112,7 +112,7 @@ describe("calls of every shape", () => {
     it("gives views a promise for an action, and an observable for the rest", () => {
         const signatureOf = (kind: Kind) => {
             const { gate, manifest } = setup(kind, async () => "x");
-            const { dts } = generateComponentEnvironment(manifest, "view", gate.registry.descriptorsMap());
+            const { dts } = generateComponentEnvironment(environmentOf(manifest, "view", gate.registry));
             return /function call\(.*\): (.*);/.exec(dts)?.[1];
         };
 

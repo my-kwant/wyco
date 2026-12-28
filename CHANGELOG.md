@@ -21,6 +21,30 @@ M8 was added to 1.0 on 2026-12-27, after using the first apps that agents built 
 
 M7 comes first because the rest depend on it. An application can only be trusted with private data (M8) if an agent cannot quietly replace the code that reads it, and a template can only be reused (M9) if there is one known version to share.
 
+## M7.5, eighth part: each decision says where access came from (2026-12-28)
+
+The access panel says "You allowed this in update 2, on Dec 28". wyco worked that out each time, by comparing every older version of the app with the one before it. If one of those was damaged, it could no longer tell.
+
+- **It is saved when an update goes live.** For the view and the program separately, wyco keeps which update gave them each kind of access. An update that only changes the code passes the list on.
+- **Older versions are no longer needed for it.** One can be damaged or gone, and wyco still knows what you allowed and when.
+- **It names what still counts.** If a program got access later and was then removed, the panel now names the update in which you allowed it for the view. It used to name the later one.
+- **It doesn't guess.** Where the origin is already lost, the panel leaves it out until you allow that access again.
+
+**What you may notice:** nothing, for your current apps. Their next update saves the list.
+
+## M7.5, seventh part: apps go by what you approved (2026-12-28)
+
+The last part saved what each approval means. Now everything goes by that record: the types an agent writes against, the check of a view, the approval screen, and every call.
+
+- **A source can't loosen what you approved.** If it puts more fields into "names only", your apps still get the names. If it stops calling your mail private, a search still asks you first. What it becomes stricter about counts at once.
+- **An update can't loosen it either.** New code takes over what the source says now. If that means something else than you approved, the update waits for you and says what changed, even if the agent only changed the colours. The same goes for a control that takes other input than before.
+- **Your own settings always count.** What you write in `wyco.yaml` applies to every app at the next start, stricter or looser, and asks nothing.
+- **No record, no run.** An app whose record is lost or damaged stops. If its sources still say the same, wyco can prove what the record was and brings it back. If not, it builds the app again from its own code and asks you, once.
+- **Access is described while a source is off.** The title bar and the access panel used to lose track of it.
+- **Two faults fixed on the way.** Agents now see your input limits in the types they code against, and not only in the plan. Sending code for a capability that is no longer connected now gives the reason instead of "Internal error".
+
+**What you may notice:** apps that you approved before 2026-12-27 have no such record, so each asks you once more. wyco doesn't yet pause an app when a source gets stricter. That comes with a later part.
+
 ## Text over other text is found (2026-12-27)
 
 An agent built a set of gauges on which the reading ran into the numbers of the scale. wyco's check passed it, and an agent can't see its own view.

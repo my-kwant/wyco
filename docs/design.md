@@ -585,7 +585,7 @@ servers:
 
 #### 2. Approvals that hold
 
-* [ ] M7.5, steps 4 to 6. Compare sources at startup, and when a stopped one starts again. The second is there in a simple form: wyco refuses a tool that changed, until it is restarted.
+* [ ] M7.5, the rest of step 4, and steps 5 and 6. Compare sources at startup, and when a stopped one starts again. The second is there in a simple form: wyco refuses a tool that changed, until it is restarted.
 * [ ] A manifest that names no tier is refused when there is more than one. Today it gets `full` (T12).
 * [ ] Someone else tries to get past the approvals. F5 was found only by checking the plan, and the private mail in section 1 only by trying an ordinary server.
 
@@ -605,7 +605,7 @@ servers:
 
 #### 5. Loose ends
 
-* [ ] The three smaller faults in M7.5, step 1.
+* [ ] The two smaller faults left in M7.5, step 1.
 * [ ] The render check does not blame a view for a busy computer. Under heavy load it called two working test views stuck, and wyco refuses updates whose view it finds broken.
 * [ ] A view can tell that it is waiting for the user (status frames).
 * [ ] The README matches the code. It says that the render check never blocks a view.
@@ -749,7 +749,7 @@ Keep the existing discover → plan → author → verify → approve workflow. 
 
 ### Environments (M7.5)
 
-**Status — design draft.** The five fixes in step 1, the file moves in step 2 and the list of access in step 3 are complete. Remaining cleanup is listed below. The first part of step 4 is done: Environments are saved, but nothing goes by them yet. The rest of steps 4–6 describes the proposed change to M7. See [current-state.md](current-state.md) for the implementation and the original findings.
+**Status — design draft.** The five fixes in step 1, the file moves in step 2 and the list of access in step 3 are complete. Remaining cleanup is listed below. Step 4 is done except for two checks listed there: builds, the approval screen and calls go by the saved Environments, and each decision names where the access came from. Steps 5 and 6 describe the proposed change to M7. See [current-state.md](current-state.md) for the implementation and the original findings.
 
 An agent asks for access in a manifest. The daemon resolves what that access means into an immutable **Environment** for each component. The compiler, approval screen and gate use that same record. A source can change while every line of application code stays the same. The daemon must then know which builds, decisions and running sessions still hold.
 
@@ -769,7 +769,7 @@ F1 to F5 are fixed:
 
 The history also says who decided and who had asked (T11), which grants (step 4) rely on.
 
-Still to do: the three smaller faults listed there, a lost capability reported as an internal error, a program's lost last value, and a network failure shown as an update.
+Still to do: two smaller faults listed there, a program's lost last value and a network failure shown as an update. The third, a lost capability reported as an internal error, is fixed.
 
 #### 2. Sort the daemon's files
 
@@ -795,28 +795,43 @@ Still to do: the three smaller faults listed there, a lost capability reported a
 * **`used_by` cannot be empty,** so an application cannot ask for something that nothing uses. Naming a component that does not exist is an error.
 * **Widening.** Adding a component to `used_by` asks the user. Taking one away doesn't, also for a capability with an effect, and leaves the other component's session alone.
 * **`entry` and `runtime` are implied** by the names `view` and `watcher`, and may be left out.
-* **Existing manifests** are converted each time they are read. Saved files and their digests stay as they are, and the next revision is saved in the new form. The format change alone never asks.
-* **An unused grant from the old form** is kept with an empty `used_by`. Nothing can call it, but it still counts for what the user is asked, so reading an old application never makes it ask less. Its next manifest has to leave the grant out. That removes access like any other update (M7), and is safe: no component could read through it.
+* **Existing manifests** are converted each time they are read. Saved files and their digests stay as they are, and the next revision is saved in the new form.
+* **An unused grant from the old form** is dropped when it is read. No component could call it, and an application that old has to be allowed again anyway (step 4).
 * **The old form is refused** in new manifests, with an answer that says what to write instead. The daemon's own instructions to agents use the new one.
 
 #### 4. Resolve once, save the result
 
-**First part done (2026-12-27).** Every update is saved with an Environment for each component, next to the checks wyco already had. Those checks still decide.
+**Done (2026-12-28), except for the two items at the end.** Every update is saved with an Environment for each component. Types, builds, the preview, the approval screen, the comparison of updates and every call go by it.
 
 * **The ID is the digest of the content,** in JSON with sorted keys and a `format` number, so a record can't change and equal contracts share one. The IDs are part of the revision's digest. Records are saved, and read back, before the revision that names them.
 * **Rewording changes nothing.** Titles, descriptions, examples and comments are left out of schemas, and the order of `required`, `enum` and `type` doesn't count. A field that the tier holds back is not in the record at all, so a change to it doesn't count either.
 * **What a call asks is saved with its reason,** `sensitive` or `untrusted`, and never with the name of a capability that only another component uses.
 * **A stream carries the labels of everything its program may read.**
 * **`declared` keeps what the source said** apart from what applies. A setting in `wyco.yaml` changes only the second, so the two kinds of change can be told apart.
-* **Compared.** For ten combinations of apps and settings, a component rebuilt from its saved record alone gets the same types, questions, passed-on values and input checks as today.
+* **`assumed` keeps the labels and effect from before the user's settings,** where those changed something. Part of it can be wyco's guess about a tool that declares nothing, and a source can take a guess away without changing anything it declared.
+* **Compared.** For ten combinations of apps and settings, the saved record means the same as what it was made from: the same types, passed-on values and input checks.
 * **At the start,** wyco prints each capability that is no longer as it was approved. A source that is offline is left out.
 * **The approval screen marks a question that changes** because of something else in the update. Adding a news feed makes the fan control ask every time, and the fan stood under "Access that stays the same".
 
+**An update adopts what the source says now,** so it asks if that changes what the user approved: another source or shape, another effect or label in either direction, a tier that shows more, or other input for a capability with an effect. Otherwise an agent that restyles an application would drop a protection for the user without a word.
+
+**An application without a readable record doesn't run.** That is one from before there were records, or one whose record was lost or damaged.
+
+* If the source still says the same, working the record out again gives the same ID, which proves that it is the same record. It is saved again and nothing is asked.
+* Otherwise wyco builds the application again from its own source, and it waits for the user like a new one. Nothing is inferred and no earlier approval is made up. The shell says that the user allowed it before. After a refusal it is not offered again.
+* If a source it needs is not connected, it can't be built. wyco tries again at the next start, and an agent can send a new revision.
+
+**Each decision names where the access came from.** When an update goes live, `installation.json` gets a list with its decision. For each component and capability it names the update that gave the access: this one if it widened it, and otherwise the one that the last decision named.
+
+* The rules are the ones that decide when to ask, so an update that nobody was asked about never appears as the origin.
+* Nothing older has to be read. The answer stays the same when an earlier revision is damaged or gone, a source is offline, or a setting changes. Who decided and when is in the decision that the list points to.
+* The history and the access panel both use it. For an application they name the last update that gave access to a component that still has it.
+* Decisions from before this have no list. It is worked out from the saved revisions, as before, and saved with the next decision. What can't be worked out is left out, and stays unknown until an update widens it.
+
 **Left in this step:**
 
-1. Give updates from before this an inferred record, kept apart, that says it was inferred.
-2. Switch builds, the approval screen and the gate to the saved record together. From then on a lost or damaged record stops the app. Today it is only reported.
-3. Save with each decision where every kind of access came from.
+1. Check what a source returns against the record before it is passed on. Fields outside the tier are cut off, but a value of another type gets through.
+2. Resolve again if a source changes during a build. It can't today: a changed tool is refused until wyco restarts. That ends with step 5.
 
 | Record | What it keeps |
 | --- | --- |
@@ -847,9 +862,9 @@ Use a versioned canonical encoding and hash its contents. Normalize sets and def
 
 **Example.** The user approves revision 1 with view Environment A and watcher B. Revision 2 restyles the view, reuses A and B, and replaces only the view session. Revision 3 removes a private input from B. Recompute the view's obligations too. If external calls would now ask less often, retire the old view before allowing calls under the new rules. The original decision still explains the retained grants.
 
-**The gate uses the approved Environment.** A call is cut down to the approved tier's fields, whatever the source now calls by that name. For labels and effect it goes by both the approved and the current ones: every label of either, and the stricter effect. A source that stops calling something `sensitive` therefore removes no protection.
+**The gate uses the approved Environment (done).** A call is cut down to the approved tier's fields, whatever the source now calls by that name. For labels and effect it goes by both the approved and the current ones: every label of either, and the stricter effect. A source that stops calling something `sensitive` therefore removes no protection. Input has to fit the approved schema and limits, and then what the source accepts now. A capability that comes from another source, or has another shape, is refused.
 
-**The user's settings are not a source change.** What `wyco.yaml` says is the user's own word. It applies at the next start, in either direction, and pauses nothing. An environment notes which parts came from there. Resolve these changes before issuing sessions, record the configuration basis and preserve the old snapshot. Apply source drift checks independently. A simultaneous source change cannot inherit the authority of a settings edit.
+**The user's settings are not a source change (done).** What `wyco.yaml` says is the user's own word. It applies at the next start, in either direction, and pauses nothing. Today's settings are applied to what the source said at approval, which the record keeps, and never to what it says now. A source that changes at the same time therefore gains nothing from a settings edit.
 
 #### 5. A source that changes
 
@@ -876,7 +891,7 @@ Before admitting calls under changed metadata, mark affected bindings unavailabl
     * *Undo the change in the source.* wyco cannot do that. If the source goes back, the old environment matches again and the app resumes without asking.
 * **A new chain.** The first two start a new chain of revisions with a full approval. It begins with a reference to the revision it came from. The installation stays the same, so saved data (M8) and its record of sources survive.
 * **Agents** are told that the app is paused and which capability changed. Capability descriptions are theirs to read already.
-* **Migration.** For pre-M7.5 installations only, associate the first available contracts with the legacy revision in a separate migration record. Mark the baseline inferred and earlier meaning unknown. Keep the original digest intact. Defer missing sources until they connect. This exception never repairs a damaged M7.5 record.
+* **No migration (decided 2026-12-27).** An application from before there were records asks for approval again (step 4). An inferred record would claim an approval that nobody gave.
 * **What this cannot see.** wyco compares what a source says about itself. A source that behaves differently without saying so goes unnoticed.
 
 #### 6. Invalidate running dependents safely
@@ -888,17 +903,17 @@ An Environment records what code may read. A running view can remember what it a
 * Bind pending props to the intended receiving view and policy. Withdraw the request if replacement code would receive it, even if the schema still fits.
 * Keep validity separate from immutable history. Recheck current dependencies on recovery before opening a session. A failed replacement leaves the previous revision selected, paused if its own assumptions no longer hold.
 
-**Implementation order.** First persist resolved records alongside the current declarations and compare both paths on fixtures (done). Next switch builds, disclosure and the gate together. Carry the grant origins forward at activation. Finally enable reconnect checks and session invalidation together, then retire the old lookup paths. Keep legacy import isolated.
+**Implementation order.** First persist resolved records alongside the current declarations and compare both paths on fixtures (done). Next switch builds, disclosure and the gate together, and retire the old lookup paths (done). Carry the grant origins forward at activation (done). Finally enable reconnect checks and session invalidation together.
 
 **What this replaces**
 
 | Today | M7.5 |
 | --- | --- |
-| `generateComponentEnvironment` reads the live registry to produce types | Resolve the Environment once. Render declarations and runtime bindings from it. |
-| Manifest comparison, `widensAccess` and a reverse walk in `grantedBy` | One comparison supplies the approval reasons and the origins to persist at activation. |
+| `generateComponentEnvironment` reads the live registry to produce types | Resolve the Environment once. Render declarations and runtime bindings from it. **Done.** |
+| Manifest comparison, `widensAccess` and a reverse walk in `grantedBy` | One comparison supplies the approval reasons and the origins to persist at activation. **Done.** |
 | Separate tier interpretations in projection, type generation and shell disclosure | One projection description with shared examples for values, types and the shell. |
 | Per-call registry scans for application labels and a component key recomputed from source and grants | Compute static obligations and component identity at resolution. Check current bindings, dynamic protections and quotas at use. |
-| A second frozen manifest in app metadata and one `lifecycle` flag | Read legacy metadata on import. Derive installation and waiting status from the slot, validity from dependencies and liveness from the supervisor. |
+| A second frozen manifest in app metadata and one `lifecycle` flag | Derive installation and waiting status from the slot, validity from dependencies and liveness from the supervisor. |
 
 Keep the revision store, slot, session registry, decision log and one-use approval broker. Extend their existing records. No separate permission tree, transition store or second approval service is required.
 
@@ -916,7 +931,7 @@ The risk is often in a combination: reading private files is fine, and so is sen
 | --- | --- |
 | The user's limits | With `pattern: ^/media/` in `wyco.yaml`, no manifest gets another path through. |
 | Background program | A program cannot call a capability that only the view uses, by declaration or by a forged request. |
-| Existing apps | An approved app with `allowed_capabilities` opens, and revises to the new form, without asking. |
+| Existing apps | An app from before there were records doesn't run. It is built again and waits for the user, who is told that they allowed it before. |
 | Worse meaning | After a source connects and says that a capability is now `destructive`, every app that uses it is paused before its next call. Others are not. |
 | Redefined tier | A source adds a field to a tier with fields. Apps approved before do not receive it, and are not paused. |
 | Dropped label | A source stops calling a capability `sensitive`. External calls of an app that uses it still ask. |
@@ -930,7 +945,8 @@ The risk is often in a combination: reading private files is fine, and so is sen
 | Surviving view | Remove a watcher's sensitive input while a focused view holds its last value. The old view cannot send under weaker rules. A new view cannot replay it, even if the watcher had already stopped. |
 | Stale answers | A source changes during review or a view is replaced while props await approval. The old answer cannot authorize the changed target. |
 | Projection | For objects with optional fields, selecting one field need not reveal existence. For strings, count cannot distinguish empty from nonempty. Both changes to `exists` require review. |
-| Recovery | A missing saved Environment blocks execution. A legacy import records its inferred baseline once and never invents earlier approvals. |
+| Recovery | A missing or damaged Environment blocks execution, unless working it out again gives the same ID. Otherwise the user has to allow the app again. |
+| Restyle after a change | A source drops a label, then an agent sends new colours. The update waits for the user, and until then the app asks as before. |
 
 ### Private State (M8)
 

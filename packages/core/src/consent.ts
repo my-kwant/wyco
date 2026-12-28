@@ -79,13 +79,15 @@ export type DecisionActor = z.infer<typeof DecisionActorSchema>;
 export const DecisionOutcomeSchema = z.enum(["granted", "denied"]);
 export type DecisionOutcome = z.infer<typeof DecisionOutcomeSchema>;
 
-const RevisionRefSchema = z
+export const RevisionRefSchema = z
     .object({
         revision_id: z.string().min(1),
         /** Counts up from 1 for each application, for people to refer to. */
         revision_number: z.number().int().positive(),
     })
     .strict();
+
+export type RevisionRef = z.infer<typeof RevisionRefSchema>;
 
 /** Which version of an application a record is about. */
 export const RevisionTraceSchema = RevisionRefSchema.extend({

@@ -1,6 +1,5 @@
 import { Hono } from "hono";
 import type { Subject } from "rxjs";
-import type { ComponentBuilder } from "../apps/components.js";
 import type { ProgramRunner } from "../apps/programs.js";
 import type { SubmissionQueue } from "../apps/submissions.js";
 import type { WorkerSupervisor } from "../apps/supervisor.js";
@@ -20,7 +19,6 @@ export interface RouteContext {
     auth: DaemonAuth;
     supervisor: WorkerSupervisor;
     programs: ProgramRunner;
-    components: ComponentBuilder;
     submissions: SubmissionQueue;
     /** Apps opened without new props. The gate announces the others itself. */
     opened$: Subject<OpenedApp>;

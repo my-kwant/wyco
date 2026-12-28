@@ -13,9 +13,13 @@ import {
     RevisionStore,
     USER,
     WorkerSupervisor,
+    SubmissionQueue,
     WycoGate,
+    approvedAccess,
     createDaemonApp,
     diffManifestEscalation,
+    resolveEnvironments,
+    type CapabilityRegistry,
     findBrowser,
     safeAppDirName,
     type PersistedAppRecord,
@@ -187,53 +191,10 @@ describe("Revision store (M7)", () => {
     });
 });
 
-describe("Importing apps saved before revisions (M7)", () => {
-    it("makes an approved app revision 1 without asking, once", (t) => {
-        const { store } = tempStore(t);
-        const installation = store.importApp(savedApp());
-
-        const active = store.active(APP_ID);
-        assert.equal(active?.number, 1);
-        assert.equal(active?.origin, "imported");
-        assert.equal(active?.files.view?.source, "saved view");
-        assert.equal(store.waiting(APP_ID), null);
-        assert.deepEqual(store.importApp(savedApp()), installation);
-        assert.equal(store.list(APP_ID).length, 1);
-    });
-
-    it("leaves an app that was never approved waiting", (t) => {
-        const { store } = tempStore(t);
-        store.importApp(savedApp({ lifecycle: "planned", frozenManifest: null }));
-
-        assert.equal(store.active(APP_ID), null);
-        assert.equal(store.waiting(APP_ID)?.number, 1);
-    });
-
-    it("keeps the approved manifest active when a newer one is waiting", (t) => {
-        const { store } = tempStore(t);
-        store.importApp(savedApp({ plannedManifest: manifest("2.0.0", { watcher: WATCHER }) }));
-
-        assert.equal(store.active(APP_ID)?.manifest.version, "1.0.0");
-        const waiting = store.waiting(APP_ID);
-        assert.equal(waiting?.number, 2);
-        assert.equal(waiting?.parent_id, store.active(APP_ID)?.id);
-    });
-
-    it("starts again after an interrupted import", (t) => {
-        const { store, appDir } = tempStore(t);
-        store.importApp(savedApp());
-        fs.rmSync(path.join(appDir, "installation.json"));
-
-        store.importApp(savedApp());
-        assert.equal(store.active(APP_ID)?.number, 1);
-        assert.equal(store.list(APP_ID).length, 1);
-    });
-});
-
 const READ = { id: "notes.list", tier: "full", used_by: ["view" as const] };
 
-function registerRead(gate: WycoGate): void {
-    gate.registry.register(
+function registerRead(registry: CapabilityRegistry): void {
+    registry.register(
         {
             id: READ.id,
             server_id: "notes",
@@ -268,9 +229,9 @@ import { map, timer } from "rxjs";
 export default timer(0, 50).pipe(map(() => ({ from: "${text}" })));`;
 
 /** A daemon with its own saved state, driven over its real routes. */
-function daemon(stateDir: string, renderChecker?: RenderChecker) {
+function daemon(stateDir: string, renderChecker?: RenderChecker, connect = registerRead) {
     const gate = new WycoGate({ store: new DiskAppStore(stateDir) });
-    registerRead(gate);
+    connect(gate.registry);
     gate.hydrateFromStore();
 
     const auth = new DaemonAuth();
@@ -335,9 +296,9 @@ async function approvedDaemon(
     return running;
 }
 
-async function waitFor(check: () => boolean): Promise<void> {
+async function waitFor(check: () => boolean | Promise<boolean>): Promise<void> {
     const deadline = Date.now() + 8000;
-    while (!check()) {
+    while (!(await check())) {
         assert.ok(Date.now() < deadline, "Timed out");
         await new Promise((resolve) => setTimeout(resolve, 20));
     }
@@ -461,15 +422,6 @@ describe("Updating a running app (M7)", () => {
         assert.equal(update({ before: "x" }), "ok");
     });
 
-    it("opens an app saved before revisions, building its view when first needed", async (t) => {
-        const { stateDir } = tempStore(t);
-        new DiskAppStore(stateDir).saveApp(savedApp({ sources: ONE }));
-
-        const { servedView, summary } = daemon(stateDir);
-        assert.deepEqual(await servedView(), ["ONE"]);
-        assert.equal((await summary()).requires_reapproval, false);
-    });
-
     it("does not run an app whose active revision was changed on disk", async (t) => {
         const { stateDir, appDir } = tempStore(t);
         const { gate } = await approvedDaemon(stateDir, manifest("1.0.0"), ONE);
@@ -501,6 +453,107 @@ describe("Updating a running app (M7)", () => {
         await waitFor(() => received().includes("two"));
         assert.ok(!received().includes("one"));
         assert.equal(supervisor.isRunning(APP_ID), true);
+    });
+});
+
+describe("Apps with no record of what they were allowed (M7.5)", () => {
+    const ONE = { view: viewSource("REVISION_ONE") };
+    const reading = { ...manifest("1.0.0"), capabilities: [READ] };
+    const environments = (stateDir: string) => path.join(stateDir, "environments");
+    const nothing = () => {};
+
+    /** Saves an approved app as wyco did before it kept such records. */
+    function saveWithoutRecord(stateDir: string): void {
+        new DiskAppStore(stateDir).saveApp(
+            savedApp({ plannedManifest: reading, frozenManifest: reading, sources: ONE }),
+        );
+        const store = new RevisionStore(stateDir);
+        const files = { view: { source: ONE.view, bundle: "old code" } };
+        const { id } = store.propose(APP_ID, { parentId: null, manifest: reading, files });
+        store.activate(APP_ID, id, "user");
+    }
+
+    const saved: Record<string, (stateDir: string) => void> = {
+        "an update from before they were kept": saveWithoutRecord,
+        "an app from before there were updates": (stateDir) =>
+            new DiskAppStore(stateDir).saveApp(savedApp({ sources: ONE })),
+    };
+    for (const [name, save] of Object.entries(saved)) {
+        it(`builds ${name} again, and runs it only once the user allows that`, async (t) => {
+            t.mock.method(console, "error", nothing);
+            const { stateDir } = tempStore(t);
+            save(stateDir);
+
+            const { summary, servedView, approve, asAgent } = daemon(stateDir);
+            const first = await summary();
+            assert.deepEqual([first.frozen, first.approval_lost, first.approved_manifest], [false, true, null]);
+            assert.deepEqual(await servedView(), []);
+            assert.equal((await asAgent("POST", `/apps/${APP_ID}/open`)).status, 403);
+
+            await waitFor(async () => (await summary()).requires_reapproval);
+            assert.deepEqual(await servedView(), []);
+            assert.equal((await approve()).status, 200);
+            assert.deepEqual(await servedView(), ["ONE"]);
+
+            const restarted = daemon(stateDir);
+            assert.equal((await restarted.summary()).approval_lost, false);
+            assert.deepEqual(await restarted.servedView(), ["ONE"]);
+        });
+    }
+
+    it("does not ask again once the user said no", async (t) => {
+        t.mock.method(console, "error", nothing);
+        const { stateDir } = tempStore(t);
+        saveWithoutRecord(stateDir);
+        const { summary, decline } = daemon(stateDir);
+        await waitFor(async () => (await summary()).requires_reapproval);
+        assert.equal((await decline()).status, 200);
+
+        const { gate, summary: later, plan, submit, approve } = daemon(stateDir);
+        await new SubmissionQueue(gate).prepareLost(APP_ID);
+        assert.equal(gate.getApp(APP_ID)!.waiting, null);
+        assert.equal((await later()).last_update_declined, true);
+
+        // An agent can still send something else
+        await plan(manifest("2.0.0"));
+        assert.equal((await submit(ONE)).json().update, "awaiting_approval");
+        assert.equal((await approve()).status, 200);
+    });
+
+    it("waits for a source that is not connected", async (t) => {
+        const logged = t.mock.method(console, "error", nothing);
+        const { stateDir } = tempStore(t);
+        saveWithoutRecord(stateDir);
+
+        const { summary, asAgent } = daemon(stateDir, undefined, nothing);
+        await waitFor(() => logged.mock.calls.some(({ arguments: [line] }) => /could not prepare/.test(line)));
+        assert.equal((await summary()).requires_reapproval, false);
+        assert.match((await asAgent("POST", `/apps/${APP_ID}/open`)).json().message, /no longer has a record/);
+
+        const connected = daemon(stateDir);
+        await waitFor(async () => (await connected.summary()).requires_reapproval);
+    });
+
+    it("brings a lost record back if the source still says the same, and asks if not", async (t) => {
+        t.mock.method(console, "error", nothing);
+        const { stateDir } = tempStore(t);
+        await approvedDaemon(stateDir, reading, ONE);
+        fs.rmSync(environments(stateDir), { recursive: true });
+
+        const same = daemon(stateDir);
+        assert.deepEqual(await same.servedView(), ["ONE"]);
+        assert.equal(fs.readdirSync(environments(stateDir)).length, 1);
+
+        const [file] = fs.readdirSync(environments(stateDir));
+        fs.writeFileSync(path.join(environments(stateDir), file), "{}");
+        const changed = daemon(stateDir, undefined, (registry) => {
+            registerRead(registry);
+            const { descriptor } = registry.get(READ.id)!;
+            registry.register({ ...descriptor, labels: [] }, async () => []);
+        });
+        assert.deepEqual(await changed.servedView(), []);
+        await waitFor(async () => (await changed.summary()).requires_reapproval);
+        assert.equal((await changed.summary()).approved_manifest, null);
     });
 });
 
@@ -795,9 +848,13 @@ export default function View() {
 
 describe("What counts as wider access (M7)", () => {
     function reasonsFor(previous: ApplicationManifest, next: ApplicationManifest): string[] {
-        const gate = new WycoGate();
-        registerRead(gate);
-        return diffManifestEscalation(previous, next, gate.registry.descriptorsMap());
+        const { registry } = new WycoGate();
+        registerRead(registry);
+        const [before, after] = [previous, next].map((version) => {
+            const access = resolveEnvironments(version, registry);
+            return { manifest: version, access: approvedAccess({ manifest: version, access }, registry) };
+        });
+        return diffManifestEscalation(before, after);
     }
 
     it("asks before an update drops a confirmation", () => {

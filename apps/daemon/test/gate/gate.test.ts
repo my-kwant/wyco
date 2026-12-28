@@ -7,7 +7,6 @@ import {
     WycoGate,
     agentCallPolicy,
     createDaemonApp,
-    generateComponentEnvironment,
     parseWycoYaml,
     projectJsonSchema,
     projectValue,
@@ -262,13 +261,7 @@ describe("Environment codegen (.d.ts with JSDoc constraints & tier narrowing)", 
         // Sibling watcher stream exposed as non-invokable const watcher$
         assert.match(viewDts, /export const watcher\$: Observable/);
 
-        // Ensure generateComponentEnvironment helper matches
-        const direct = generateComponentEnvironment(
-            plan.manifest,
-            "watcher",
-            gate.registry.descriptorsMap(),
-        );
-        assert.ok(direct.outputHarness?.includes("const _assertOutput: Observable<WatcherOutput>"));
+        assert.ok(plan.environments.watcher!.outputHarness?.includes("const _assertOutput: Observable<WatcherOutput>"));
     });
 });
 

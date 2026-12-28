@@ -211,13 +211,7 @@ class FakeSupervisor {
 describe("Programs follow their slot (M7)", () => {
     function runner(gate: WycoGate) {
         const supervisor = new FakeSupervisor();
-        const programs = new ProgramRunner(gate, supervisor as unknown as WorkerSupervisor, async (appId) => {
-            const slot = gate.getApp(appId)!.slot;
-            const component = slot.component("watcher");
-            const bundle = slot.active?.files.watcher?.bundle;
-            await nextTurn();
-            return component && bundle ? { key: component.key, bundle } : null;
-        });
+        const programs = new ProgramRunner(gate, supervisor as unknown as WorkerSupervisor);
         return { supervisor, programs };
     }
 

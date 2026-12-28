@@ -73,11 +73,20 @@ export type CapabilityInvoker = (input: unknown) => Observable<unknown> | Promis
 export interface RegisteredCapability {
     /** With the user's settings and wyco's guesses. */
     descriptor: CapabilityDescriptor;
-    /** Without them. */
+    /** Without the settings. */
+    assumed: Assumed;
+    /** Without either. */
     declared: Declared & Pick<CapabilityDescriptor, "tiers">;
     inputConstraints?: JsonSchema;
     agentAccess?: AgentAccess;
     invoker?: CapabilityInvoker;
+}
+
+/** What applies to a capability once the user's settings are taken into account. */
+export interface CapabilitySettings extends Assumed {
+    /** Only the tiers that the user defined. */
+    tiers: CapabilityDescriptor["tiers"];
+    inputConstraints?: JsonSchema;
 }
 
 export function parseWycoYaml(yamlText: string): WycoYamlConfig {
@@ -91,17 +100,28 @@ export interface Declared {
     effect?: CapabilityEffect;
 }
 
+/** What a source says, with wyco's guesses where it says nothing. */
+export type Assumed = Pick<CapabilityDescriptor, "labels" | "effect">;
+
 /** For tools whose source says nothing about what they return, or where their input goes. */
 export const CAUTIOUS_LABELS: readonly CapabilityLabel[] = ["sensitive", "untrusted", "external"];
 
+function assume(descriptor: CapabilityDescriptor, declared: Declared): Assumed {
+    const isUnlabelled = !descriptor.attested && descriptor.labels.length === 0;
+    const guessed = isUnlabelled ? CAUTIOUS_LABELS : descriptor.labels;
+    return {
+        labels: [...new Set([...declared.labels, ...guessed])],
+        effect: strictestEffect(declared.effect ?? "none", descriptor.effect),
+    };
+}
+
 /** The labels of a capability, unless the user set them for this one. */
 function labelsFor(
-    descriptor: CapabilityDescriptor,
+    assumed: Assumed,
     declared: Declared,
     config: ServerConfig | undefined,
 ): CapabilityLabel[] {
-    const isUnlabelled = !descriptor.attested && descriptor.labels.length === 0;
-    let guessed = isUnlabelled ? CAUTIOUS_LABELS : descriptor.labels;
+    let guessed = assumed.labels;
     if (config?.private === false) {
         guessed = guessed.filter((label) => label !== "sensitive");
     }
@@ -113,7 +133,7 @@ function labelsFor(
     return [...labels];
 }
 
-function strictestEffect(a: CapabilityEffect, b: CapabilityEffect): CapabilityEffect {
+export function strictestEffect(a: CapabilityEffect, b: CapabilityEffect): CapabilityEffect {
     const order = CapabilityEffectSchema.options;
     return order.indexOf(a) > order.indexOf(b) ? a : b;
 }
@@ -137,31 +157,50 @@ export class CapabilityRegistry {
         return this.serverConfigs;
     }
 
+    private overrideFor(serverId: string, id: string) {
+        const overrides = this.serverConfigs.get(serverId)?.overrides;
+        const toolName = id.startsWith(`${serverId}.`) ? id.slice(serverId.length + 1) : id;
+        return overrides?.[toolName] ?? overrides?.[id];
+    }
+
     /**
-     * Registers a capability with the user's settings for its source from `wyco.yaml`:
+     * The user's settings in `wyco.yaml` for one capability, applied to what its source says now or
+     * said when it was approved:
      * - `private` answers whether the source returns private data. It cannot take back what the
      *   source declared.
      * - `defaults` add labels, and take the place of the effect that wyco guessed. They never lower
      *   what the source declared.
      * - `overrides` name one tool, so they are the last word on it.
      */
+    settingsFor(
+        { id, source }: { id: string; source: string },
+        assumed: Assumed,
+        declared: Declared,
+    ): CapabilitySettings {
+        const config = this.serverConfigs.get(source);
+        const override = this.overrideFor(source, id);
+        const defaultEffect = config?.defaults?.effect ?? assumed.effect;
+
+        return {
+            labels: override?.labels ?? labelsFor(assumed, declared, config),
+            effect: override?.effect ?? strictestEffect(declared.effect ?? "none", defaultEffect),
+            tiers: override?.tiers ?? {},
+            inputConstraints: override?.input_constraints,
+        };
+    }
+
+    /** Registers a capability with the user's settings for it. */
     register(
         rawDescriptor: CapabilityDescriptor,
         invoker?: CapabilityInvoker,
         declared: Declared = rawDescriptor,
     ): CapabilityDescriptor {
-        const srvCfg = this.serverConfigs.get(rawDescriptor.server_id);
-        const localToolName = rawDescriptor.id.startsWith(`${rawDescriptor.server_id}.`)
-            ? rawDescriptor.id.slice(rawDescriptor.server_id.length + 1)
-            : rawDescriptor.id;
-        const override = srvCfg?.overrides?.[localToolName] ?? srvCfg?.overrides?.[rawDescriptor.id];
+        const { id, server_id: source } = rawDescriptor;
+        const override = this.overrideFor(source, id);
+        const assumed = assume(rawDescriptor, declared);
+        const { labels, effect, ...settings } = this.settingsFor({ id, source }, assumed, declared);
 
-        const labels = override?.labels ?? labelsFor(rawDescriptor, declared, srvCfg);
-
-        const defaultEffect = srvCfg?.defaults?.effect ?? rawDescriptor.effect;
-        const effect = override?.effect ?? strictestEffect(declared.effect ?? "none", defaultEffect);
-
-        const tiers = { ...rawDescriptor.tiers, ...override?.tiers };
+        const tiers = { ...rawDescriptor.tiers, ...settings.tiers };
         const tierOrder =
             override?.tier_order ??
             placeTiers(rawDescriptor.tier_order, { tiers, output_schema: rawDescriptor.output_schema });
@@ -191,8 +230,9 @@ export class CapabilityRegistry {
 
         this.entries.set(validated.id, {
             descriptor: validated,
+            assumed,
             declared: { ...declared, tiers: rawDescriptor.tiers },
-            inputConstraints: override?.input_constraints,
+            inputConstraints: settings.inputConstraints,
             agentAccess: access,
             invoker,
         });

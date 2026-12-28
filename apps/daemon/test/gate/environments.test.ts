@@ -15,15 +15,16 @@ import {
     CapabilityRegistry,
     DiskAppStore,
     EnvironmentStore,
-    RevisionError,
     SchemaValidator,
     WycoGate,
     environmentId,
+    environmentToSave,
     generateComponentEnvironment,
+    mcpToolToDescriptor,
     parseWycoYaml,
     projectValue,
     resolveEnvironments,
-    withoutWording,
+    type DescribedEnvironment,
     type Environment,
 } from "../../dist/exports.js";
 import { submitStub } from "../helpers.ts";
@@ -66,6 +67,10 @@ const CAPABILITIES: Record<string, Partial<CapabilityDescriptor>> = {
     "web.search": { labels: ["external"], output_schema: { type: "string" } },
 };
 
+const RESULTS: Record<string, unknown> = {
+    "nas.shares": [{ name: "media", usedPct: 4, owner: { name: "Zoë", email: "z@example.org" } }],
+};
+
 type Capabilities = Record<string, Partial<CapabilityDescriptor>>;
 
 function registryOf(capabilities: Capabilities = CAPABILITIES, yaml = ""): CapabilityRegistry {
@@ -89,7 +94,7 @@ function registryOf(capabilities: Capabilities = CAPABILITIES, yaml = ""): Capab
                 attested: true,
                 ...over,
             },
-            async () => "ok",
+            async () => RESULTS[id] ?? "ok",
         );
     }
     return registry;
@@ -122,9 +127,11 @@ function manifestOf(grants: Grants = GRANTS, over: object = {}): ApplicationMani
     });
 }
 
+const savedId = (environment: DescribedEnvironment) => environmentId(environmentToSave(environment));
+
 function idsOf(manifest: ApplicationManifest, registry = registryOf()): Record<ComponentName, string> {
     const { view, watcher } = resolveEnvironments(manifest, registry);
-    return { view: environmentId(view!), watcher: environmentId(watcher!) };
+    return { view: savedId(view!), watcher: savedId(watcher!) };
 }
 
 function useOf(environment: Environment | undefined, id: string) {
@@ -151,9 +158,9 @@ describe("What an Environment holds (M7.5)", () => {
         const grants = { ...GRANTS, "news.latest": { used_by: ["watcher"] } };
         const { view, watcher } = resolveEnvironments(manifestOf(grants), registryOf());
         assert.deepEqual(view!.streams, [
-            { id: "watcher", schema: withoutWording(OUTPUT), labels: ["sensitive", "untrusted"] },
+            { id: "watcher", schema: OUTPUT, labels: ["sensitive", "untrusted"] },
         ]);
-        assert.deepEqual(watcher!.output_schema, withoutWording(OUTPUT));
+        assert.deepEqual(watcher!.output_schema, OUTPUT);
         assert.deepEqual(watcher!.streams, []);
     });
 
@@ -279,46 +286,9 @@ describe("When two Environments are the same (M7.5)", () => {
     });
 });
 
-/** Works out everything that a component gets from its saved Environment alone. */
-function rebuiltFrom(environment: Environment) {
-    const { component, capabilities, streams, props_schema, output_schema } = environment;
-    const descriptors = new Map<string, CapabilityDescriptor>(
-        capabilities.map(({ id, source, shape, labels, effect, input_schema, output_schema: output, tier, shows }) => [
-            id,
-            {
-                id,
-                server_id: source,
-                description: "",
-                shape,
-                labels,
-                effect,
-                input_schema,
-                output_schema: output,
-                tiers: { [tier]: shows },
-                tier_order: [tier],
-                attested: true,
-            },
-        ]),
-    );
-    const [stream] = streams;
-    const manifest = ApplicationManifestSchema.parse({
-        ...manifestOf({}),
-        capabilities: capabilities.map(({ id, tier, input_limits, max_calls_per_minute }) => ({
-            id,
-            tier,
-            used_by: [component],
-            ...(input_limits.app ? { input_constraints: input_limits.app } : {}),
-            ...(max_calls_per_minute ? { max_calls_per_minute } : {}),
-        })),
-        components: {
-            ...(component === "view" ? { view: { props_schema, ...(stream ? { allowed_streams: [stream.id] } : {}) } } : {}),
-            ...(stream || component === "watcher" ? { watcher: { output_schema: output_schema ?? stream.schema } } : {}),
-        },
-    });
-    return { descriptors, manifest };
-}
+const withoutComments = (dts: string) => dts.replace(/ *\/\*\*.*?\*\/\n/gs, "");
 
-describe("A saved Environment and today's checks (M7.5)", () => {
+describe("What is saved, and what a source says (M7.5)", () => {
     const VALUES = [
         undefined,
         null,
@@ -363,36 +333,16 @@ describe("A saved Environment and today's checks (M7.5)", () => {
 
     for (const [settings, yaml] of Object.entries(SETTINGS)) {
         for (const [name, grants] of Object.entries(APPS)) {
-            it(`agree for an app that ${name}, with ${settings} sources`, () => {
+            it(`mean the same for an app that ${name}, with ${settings} sources`, () => {
                 const registry = registryOf(CAPABILITIES, yaml);
                 const manifest = manifestOf(grants);
-                const gate = new WycoGate({ registry });
                 const validator = new SchemaValidator();
-                const live = new Map(
-                    [...registry.descriptorsMap()].map(([id, descriptor]) => [
-                        id,
-                        {
-                            ...descriptor,
-                            description: "",
-                            labels: [...descriptor.labels].sort(),
-                            input_schema: withoutWording(descriptor.input_schema),
-                            output_schema: withoutWording(descriptor.output_schema),
-                        },
-                    ]),
-                );
 
-                for (const [component, saved] of Object.entries(resolveEnvironments(manifest, registry))) {
-                    const rebuilt = rebuiltFrom(JSON.parse(JSON.stringify(saved)));
-                    const inOrder = {
-                        ...manifest,
-                        capabilities: [...manifest.capabilities].sort((a, b) => (a.id < b.id ? -1 : 1)),
-                    };
-                    for (const descriptor of rebuilt.descriptors.values()) {
-                        descriptor.labels.sort();
-                    }
+                for (const [component, described] of Object.entries(resolveEnvironments(manifest, registry))) {
+                    const saved = JSON.parse(JSON.stringify(environmentToSave(described))) as Environment;
                     assert.equal(
-                        generateComponentEnvironment(rebuilt.manifest, component as ComponentName, rebuilt.descriptors).dts,
-                        generateComponentEnvironment(inOrder, component as ComponentName, live).dts,
+                        withoutComments(generateComponentEnvironment(saved).dts),
+                        withoutComments(generateComponentEnvironment(described).dts),
                     );
 
                     const allowed = grantsOf(manifest, component as ComponentName);
@@ -403,7 +353,6 @@ describe("A saved Environment and today's checks (M7.5)", () => {
                     for (const grant of allowed) {
                         const { descriptor, inputConstraints } = registry.get(grant.id)!;
                         const use = useOf(saved, grant.id);
-                        assert.equal(use.asks.mode, gate.confirmationsFor(manifest)[grant.id]);
                         for (const value of VALUES) {
                             assert.deepEqual(
                                 projectValue(value, use.shows),
@@ -439,7 +388,8 @@ function open(stateDir: string, capabilities?: Capabilities, yaml?: string) {
         if (result.status === "awaiting_approval") {
             gate.approveApp(manifest.id);
         }
-        return result.revision;
+        const { view, watcher } = result.revision.access;
+        return { view: environmentId(view), watcher: environmentId(watcher) };
     };
     return { gate, submit };
 }
@@ -448,11 +398,11 @@ describe("Saving Environments with an update (M7.5)", () => {
     it("saves one for each component, and uses it again for the next update and other apps", (t) => {
         const { gate, folder, submit } = setup(t);
         const first = submit(manifestOf());
-        assert.deepEqual(first.environments, idsOf(manifestOf()));
+        const ids = idsOf(manifestOf());
+        assert.deepEqual(first, ids);
 
-        const restyled = submit(manifestOf(GRANTS, { version: "1.1.0" }));
-        assert.deepEqual(restyled.environments, first.environments);
-        assert.deepEqual(submit(manifestOf(GRANTS, { id: "other" })).environments, first.environments);
+        assert.deepEqual(submit(manifestOf(GRANTS, { version: "1.1.0" })), ids);
+        assert.deepEqual(submit(manifestOf(GRANTS, { id: "other" })), ids);
         assert.equal(fs.readdirSync(folder).length, 2);
 
         // Sharing a record is not sharing an approval
@@ -464,34 +414,42 @@ describe("Saving Environments with an update (M7.5)", () => {
         const { stateDir, submit } = setup(t);
         submit(manifestOf());
         const { gate } = open(stateDir);
-        const expected = resolveEnvironments(manifestOf(), registryOf()).view;
-        assert.deepEqual(gate.approvedEnvironment("app", "view"), JSON.parse(JSON.stringify(expected)));
+        const expected = environmentToSave(resolveEnvironments(manifestOf(), registryOf()).view!);
+        assert.deepEqual(gate.getApp("app")!.active?.access.view, JSON.parse(JSON.stringify(expected)));
     });
 
     it("notices a record that was changed or lost, and never makes up another", (t) => {
+        const logged = t.mock.method(console, "error", () => {});
         const { stateDir, folder, submit } = setup(t);
-        const { view, watcher } = submit(manifestOf()).environments!;
-        const file = path.join(folder, `${view}.json`);
-        fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace('"mutating"', '"none"'));
-        fs.rmSync(path.join(folder, `${watcher}.json`));
+        const { view, watcher } = submit(manifestOf());
+        const damage: Record<string, () => void> = {
+            changed: () => {
+                const file = path.join(folder, `${view}.json`);
+                fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace('"mutating"', '"none"'));
+            },
+            lost: () => fs.rmSync(path.join(folder, `${watcher}.json`)),
+        };
+        // Not what was approved, so it can't be worked out again
+        const changed = withChange("nas.shares", { labels: [] });
 
-        const { gate } = open(stateDir);
-        for (const component of ["view", "watcher"] as const) {
-            assert.throws(
-                () => gate.approvedEnvironment("app", component),
-                (err: unknown) => err instanceof RevisionError && err.code === "CORRUPT",
-            );
+        for (const [name, harm] of Object.entries(damage)) {
+            harm();
+            const { gate } = open(stateDir, changed);
+            assert.equal(gate.getApp("app")!.active, null, name);
+            assert.throws(() => gate.openSession("app", "view"), /no approved view/, name);
+            assert.match(String(logged.mock.calls.at(-1)!.arguments[0]), /can't run "app"/, name);
+
+            // The very same content is no guess: its digest is the ID
+            assert.ok(open(stateDir).gate.getApp("app")!.active, name);
         }
         assert.throws(() => new EnvironmentStore(stateDir).get("../agent-token"), /not the ID/);
-
-        // Working out the very same content again is no guess: its digest is the ID
-        open(stateDir).submit(manifestOf(GRANTS, { version: "1.0.1" }));
-        assert.equal(gate.approvedEnvironment("app", "view")?.component, "view");
     });
 
     it("is part of what a revision's digest covers", (t) => {
-        const { stateDir, submit } = setup(t);
-        const { id } = submit(manifestOf());
+        t.mock.method(console, "error", () => {});
+        const { stateDir, gate, submit } = setup(t);
+        submit(manifestOf());
+        const { id } = gate.getApp("app")!.active!;
         const file = path.join(stateDir, "apps", "app", "revisions", id, "revision.json");
         const saved = JSON.parse(fs.readFileSync(file, "utf8"));
 
@@ -504,14 +462,6 @@ describe("Saving Environments with an update (M7.5)", () => {
 
         fs.writeFileSync(file, JSON.stringify(saved));
         assert.ok(open(stateDir).gate.getApp("app")?.active);
-    });
-
-    it("has none for an update from before they were saved", (t) => {
-        const { stateDir } = setup(t);
-        fs.cpSync(path.join(import.meta.dirname, "../fixtures/before-used-by"), stateDir, { recursive: true });
-        const { gate } = open(stateDir);
-        assert.equal(gate.approvedEnvironment("with_updates", "view"), null);
-        assert.deepEqual(gate.changedAccess(), []);
     });
 });
 
@@ -549,5 +499,203 @@ describe("Access that is no longer what was approved (M7.5)", () => {
         const { "nas.fan": _, ...others } = CAPABILITIES;
         assert.deepEqual(changedAfter(t, others), []);
         assert.deepEqual(changedAfter(t, {}), []);
+    });
+});
+
+describe("Calls go by what was approved (M7.5)", () => {
+    const READS_AND_SENDS: Grants = {
+        "nas.shares": { tier: "names", used_by: ["view"] },
+        "nas.fan": { used_by: ["view"] },
+        "web.search": { used_by: ["view"] },
+    };
+    const SHOWN = [{ name: "media", owner: { name: "Zoë" } }];
+
+    /** Installs an app, and starts wyco again with sources and settings that may differ. */
+    function after(t: TestContext, capabilities: Capabilities, yaml?: string, grants = READS_AND_SENDS, before?: string) {
+        const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "wyco-approved-"));
+        t.after(() => fs.rmSync(stateDir, { recursive: true, force: true }));
+        open(stateDir, CAPABILITIES, before).submit(manifestOf(grants));
+
+        const { gate } = open(stateDir, capabilities, yaml);
+        const call = async (id: string, input: object = {}) => {
+            const sessionId = gate.openSession("app", "view").id;
+            const result = await gate.invokeAsApp({ sessionId, capabilityId: id, input });
+            return result.signal?.value ?? result.required_confirmation ?? result.code;
+        };
+        /** Why the same app with new code would need a decision. */
+        const reasons = () => {
+            gate.planApp(manifestOf(grants, { version: "1.1.0" }));
+            return submitStub(gate, "app").reasons;
+        };
+        return { gate, call, reasons };
+    }
+
+    const tiers = (names: string[]) => ({ tiers: { ...CAPABILITIES["nas.shares"].tiers, names: { fields: names } } });
+
+    it("passes on the approved fields, whatever the source now calls by that name", async (t) => {
+        const more = after(t, withChange("nas.shares", tiers(["name", "owner"])));
+        assert.deepEqual(await more.call("nas.shares"), SHOWN);
+        assert.deepEqual(more.reasons(), ['The tier "names" of "nas.shares" shows more now']);
+
+        const less = after(t, withChange("nas.shares", tiers(["name"])));
+        assert.deepEqual(await less.call("nas.shares"), SHOWN);
+        assert.deepEqual(less.reasons(), []);
+
+        const gone = after(t, withChange("nas.shares", { tiers: { all: { reduce: "full" } }, tier_order: ["all"] }));
+        assert.deepEqual(await gone.call("nas.shares"), SHOWN);
+    });
+
+    it("keeps a protection that the source no longer asks for, also through an update", async (t) => {
+        const unlabelled = after(t, withChange("nas.shares", { labels: [] }));
+        assert.equal(await unlabelled.call("web.search"), "per_invocation");
+        assert.deepEqual(unlabelled.reasons(), ['"nas.shares" no longer counts as returning private data']);
+        assert.equal(await unlabelled.call("web.search"), "per_invocation", "it only waits");
+
+        const grants = { "nas.fan": { used_by: ["view"] }, "news.latest": { used_by: ["view"] } };
+        const harmless = after(t, withChange("nas.fan", { effect: "none" }), undefined, grants);
+        assert.equal(await harmless.call("nas.fan", { targetC: 50 }), "per_invocation");
+        assert.deepEqual(harmless.reasons(), ['The effect of "nas.fan" is "none" now, and was "mutating"']);
+    });
+
+    it("adds what the source has become stricter about", async (t) => {
+        const destructive = after(t, withChange("nas.fan", { effect: "destructive" }));
+        assert.equal(await destructive.call("nas.fan", { targetC: 50 }), "per_invocation");
+        assert.deepEqual(destructive.reasons(), ['The effect of "nas.fan" is "destructive" now, and was "mutating"']);
+
+        const labels = { "nas.shares": { tier: "names", used_by: ["view"] }, "nas.metrics": { used_by: ["view"] } };
+        const sends = after(t, withChange("nas.metrics", { labels: ["external"] }), undefined, labels);
+        assert.equal(await sends.call("nas.metrics"), "per_invocation");
+        assert.deepEqual(sends.reasons(), ['"nas.metrics" now counts as sending its input outside this computer']);
+    });
+
+    it("notices a source that only takes away what wyco had guessed", async (t) => {
+        const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "wyco-guess-"));
+        t.after(() => fs.rmSync(stateDir, { recursive: true, force: true }));
+        const start = (tool: Omit<Parameters<typeof mcpToolToDescriptor>[1], "name">) => {
+            const gate = new WycoGate({ store: new DiskAppStore(stateDir) });
+            // Neither tool declares a label or an effect, so what they declare is the same
+            gate.registry.register(mcpToolToDescriptor("mail", { name: "find", ...tool }), async () => "ok", { labels: [] });
+            gate.hydrateFromStore();
+            return gate;
+        };
+        const app = manifestOf({ "mail.find": { used_by: ["view"] } });
+        const first = start({});
+        first.planApp(app);
+        submitStub(first, "app");
+        first.approveApp("app");
+
+        for (const tool of [{ _meta: { wyco: {} } }, { annotations: { openWorldHint: false } }]) {
+            const gate = start(tool);
+            const sessionId = gate.openSession("app", "view").id;
+            const { required_confirmation: asks } = await gate.invokeAsApp({ sessionId, capabilityId: "mail.find", input: {} });
+            assert.equal(asks, "typed_confirm", JSON.stringify(tool));
+            assert.ok(gate.planApp(app).requires_reapproval, JSON.stringify(tool));
+            assert.ok(gate.changedAccess()[0].changed.includes("declared"), JSON.stringify(tool));
+        }
+    });
+
+    describe("with the user's settings of today", () => {
+        const nas = (settings: string) => `servers: { nas: { command: ["nas"], ${settings} } }`;
+        const OPEN = nas("overrides: { shares: { labels: [] } }");
+        const PRIVATE = nas("private: true");
+
+        it("applies them in either direction, and asks nothing because of them", async (t) => {
+            const loosened = after(t, CAPABILITIES, OPEN);
+            assert.equal(await loosened.call("web.search"), "ok");
+            assert.deepEqual(loosened.reasons(), []);
+
+            const undone = after(t, CAPABILITIES, "", READS_AND_SENDS, OPEN);
+            assert.equal(await undone.call("web.search"), "per_invocation");
+            assert.deepEqual(undone.reasons(), []);
+
+            const fan = { "nas.fan": { used_by: ["view"] }, "web.search": { used_by: ["view"] } };
+            const tightened = after(t, CAPABILITIES, PRIVATE, fan);
+            assert.equal(await tightened.call("web.search"), "per_invocation");
+            const relaxed = after(t, CAPABILITIES, "", fan, PRIVATE);
+            assert.equal(await relaxed.call("web.search"), "ok");
+            assert.deepEqual(relaxed.reasons(), []);
+        });
+
+        it("applies them to tiers and input too", async (t) => {
+            const settings = nas(
+                `overrides: { shares: { tiers: { names: { fields: ["name"] } } }, fan: { input_constraints: { properties: { targetC: { maximum: 60 } } } } }`,
+            );
+            const now = after(t, CAPABILITIES, settings);
+            assert.deepEqual(await now.call("nas.shares"), [{ name: "media" }]);
+            assert.equal(await now.call("nas.fan", { targetC: 70 }), "INVALID_INPUT");
+            assert.equal(await now.call("nas.fan", { targetC: 50 }), "ok");
+
+            const later = after(t, CAPABILITIES, "", READS_AND_SENDS, settings);
+            assert.deepEqual(await later.call("nas.shares"), SHOWN);
+            assert.equal(await later.call("nas.fan", { targetC: 70 }), "ok");
+        });
+
+        it("does not let a source that changes at the same time profit from them", async (t) => {
+            const both = after(
+                t,
+                withChange("nas.shares", { labels: [], ...tiers(["name", "owner"]) }),
+                nas("defaults: { effect: none }"),
+            );
+            assert.equal(await both.call("web.search"), "per_invocation");
+            assert.deepEqual(await both.call("nas.shares"), SHOWN);
+        });
+    });
+
+    it("goes on asking while the private source is not connected", async (t) => {
+        const { "nas.shares": _, ...others } = CAPABILITIES;
+        const { gate, call } = after(t, others);
+        assert.equal(await call("web.search"), "per_invocation");
+        assert.equal(await call("nas.shares"), "CAPABILITY_NOT_FOUND");
+        assert.deepEqual(gate.accessInForce(gate.getApp("app")!.active!).get("nas.shares")?.labels, ["sensitive"]);
+    });
+
+    it("refuses a capability that works in another way, or comes from another source", async (t) => {
+        const stream = after(t, withChange("nas.shares", { shape: "stream" }));
+        assert.equal(await stream.call("nas.shares"), "CAPABILITY_CHANGED");
+        assert.deepEqual(stream.reasons(), ['"nas.shares" is a "stream" now, and was a "request"']);
+
+        const other = after(t, withChange("nas.shares", { server_id: "other" }));
+        assert.equal(await other.call("nas.shares"), "CAPABILITY_CHANGED");
+        assert.match(other.reasons().join(), /comes from "other" now, and not from "nas"/);
+    });
+
+    it("checks input against what was approved, and what the source accepts now", async (t) => {
+        const input = (properties: object, required: string[]) =>
+            withChange("nas.fan", { input_schema: { type: "object", properties, required } });
+
+        const wider = after(t, input({ targetC: { type: "integer" } }, ["targetC"]));
+        assert.equal(await wider.call("nas.fan", { targetC: 200 }), "INVALID_INPUT");
+        assert.equal(await wider.call("nas.fan", { targetC: 50 }), "ok");
+        assert.deepEqual(wider.reasons(), ['"nas.fan" takes other input now']);
+        assert.equal(await wider.call("nas.fan", { targetC: 200 }), "INVALID_INPUT", "it only waits");
+
+        const needsMore = after(t, input({ targetC: { type: "integer" }, room: {} }, ["targetC", "room"]));
+        assert.equal(await needsMore.call("nas.fan", { targetC: 50 }), "INVALID_INPUT");
+    });
+
+    it("lets a source take other input without a question if the call changes nothing", (t) => {
+        const input_schema = { type: "object", properties: { q: { type: "string" }, page: { type: "integer" } } };
+        assert.deepEqual(after(t, withChange("web.search", { input_schema })).reasons(), []);
+    });
+
+    it("shows the user what it enforces, and takes no answer for something else", (t) => {
+        const digest = (capabilities: Capabilities) => {
+            const { gate, reasons } = after(t, CAPABILITIES);
+            gate.planApp(manifestOf({ ...READS_AND_SENDS, "news.latest": { used_by: ["view"] } }));
+            submitStub(gate, "app");
+            void reasons;
+            const app = gate.getApp("app")!;
+            const shown = gate.approvalDigest(app);
+            for (const [id, over] of Object.entries(capabilities)) {
+                gate.registry.register({ ...gate.registry.get(id)!.descriptor, ...over }, async () => "ok");
+            }
+            return { before: shown, now: gate.approvalDigest(app), gate };
+        };
+
+        const unchanged = digest({ "nas.fan": { description: "New words" } });
+        assert.equal(unchanged.now, unchanged.before);
+        const { before, now, gate } = digest({ "nas.fan": { effect: "destructive" } });
+        assert.notEqual(now, before);
+        assert.throws(() => gate.approveApp("app", before), /changed since it was displayed/);
     });
 });

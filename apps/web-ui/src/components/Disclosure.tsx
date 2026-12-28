@@ -6,15 +6,17 @@ import type {
 import {
     REACH_TITLE,
     accessOrigin,
+    capabilitiesOf,
     diffGrants,
     disclose,
     factsOf,
     humanField,
     reachOf,
+    type AppCapability,
     type GrantDiff,
     type Reach,
 } from "../describe.js";
-import type { AccessOrigin } from "../api.js";
+import type { AccessOrigin, AppAccess } from "../api.js";
 
 type Caps = ReadonlyMap<string, CapabilityDescriptor>;
 
@@ -70,7 +72,7 @@ function Grant({
     origin,
 }: {
     diff: GrantDiff;
-    cap: CapabilityDescriptor | undefined;
+    cap: AppCapability | undefined;
     asks: ConfirmationMode | undefined;
     origin: AccessOrigin | undefined;
 }) {
@@ -120,23 +122,24 @@ const ORDER: Reach[] = ["unknown", "changes", "outside", "private", "open"];
 export function Access({
     manifest,
     approved,
-    confirmations,
-    approvedConfirmations = null,
-    caps,
+    access,
+    approvedAccess = null,
+    catalogue,
     origins = [],
 }: {
     manifest: ApplicationManifest;
     approved: ApplicationManifest | null;
-    confirmations: Record<string, ConfirmationMode>;
-    /** What its calls ask now, to point out what an update changes. */
-    approvedConfirmations?: Record<string, ConfirmationMode> | null;
-    caps: Caps;
+    access: AppAccess[];
+    /** What it may do now, to point out what an update changes. */
+    approvedAccess?: AppAccess[] | null;
+    catalogue: Caps;
     /** Which update gave it each kind of access, when it already has it. */
     origins?: AccessOrigin[];
 }) {
+    const caps = capabilitiesOf(access, catalogue);
     const { grants, removed } = diffGrants(approved, manifest, {
-        before: approvedConfirmations,
-        after: confirmations,
+        before: approvedAccess,
+        after: access,
     });
 
     const sections = (shown: GrantDiff[]) =>
@@ -152,7 +155,7 @@ export function Access({
                                 key={g.grant.id}
                                 diff={g}
                                 cap={caps.get(g.grant.id)}
-                                asks={confirmations[g.grant.id]}
+                                asks={access.find(({ id }) => id === g.grant.id)?.asks}
                                 origin={origins.find((o) => o.capability_id === g.grant.id)}
                             />
                         ))}
@@ -174,7 +177,7 @@ export function Access({
                     <ul>
                         {removed.map((g) => (
                             <li key={g.id} className="grant removed">
-                                {caps.get(g.id)?.description || g.id}
+                                {catalogue.get(g.id)?.description || g.id}
                             </li>
                         ))}
                     </ul>

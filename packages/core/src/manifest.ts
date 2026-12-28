@@ -63,11 +63,8 @@ const WatcherComponentSchema = z
     })
     .strict();
 
-/**
- * A manifest as wyco keeps it. Unlike a new one, it can hold a capability that no component uses:
- * apps from before `used_by` could ask for one, and it still counts for what the user is asked.
- */
-export const StoredManifestSchema = z
+/** Static manifest (`wyco.json`) governing an Application's capabilities and components. */
+export const ApplicationManifestSchema = z
     .object({
         id: z.string().min(1),
         name: z.string().min(1),
@@ -102,6 +99,13 @@ export const StoredManifestSchema = z
             }
             declaredCaps.add(cap.id);
 
+            if (cap.used_by.length === 0) {
+                ctx.addIssue({
+                    code: z.ZodIssueCode.custom,
+                    path: ["capabilities", idx, "used_by"],
+                    message: "Name at least one component, or leave out a capability that nothing uses",
+                });
+            }
             for (const name of cap.used_by) {
                 if (!manifest.components[name]) {
                     ctx.addIssue({
@@ -134,19 +138,6 @@ export const StoredManifestSchema = z
             }
         }
     });
-
-/** Static manifest (`wyco.json`) governing an Application's capabilities and components. */
-export const ApplicationManifestSchema = StoredManifestSchema.superRefine((manifest, ctx) => {
-    manifest.capabilities.forEach((cap, idx) => {
-        if (cap.used_by.length === 0) {
-            ctx.addIssue({
-                code: z.ZodIssueCode.custom,
-                path: ["capabilities", idx, "used_by"],
-                message: "Name at least one component, or leave out a capability that nothing uses",
-            });
-        }
-    });
-});
 
 export type ApplicationManifest = z.infer<typeof ApplicationManifestSchema>;
 

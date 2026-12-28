@@ -1,18 +1,21 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { ApplicationManifest, CapabilityDescriptor, ConfirmationMode, DecisionRecord } from "@wyco/core";
-import type { RevisionSummary } from "../src/api.ts";
+import type { AppAccess, AppSummary, RevisionSummary } from "../src/api.ts";
 import {
     accessOrigin,
+    capabilitiesOf,
     changeLines,
     diffGrants,
     disclose,
     factsOf,
     leafFields,
     reachOf,
+    reachSummary,
     reveal,
     revisionOutcome,
     whoDecided,
+    whyClosed,
 } from "../src/describe.ts";
 
 const cap = (over: Partial<CapabilityDescriptor> = {}): CapabilityDescriptor => ({
@@ -46,6 +49,19 @@ const cap = (over: Partial<CapabilityDescriptor> = {}): CapabilityDescriptor => 
     },
     tier_order: ["count", "senders", "odd", "full"],
     attested: true,
+    ...over,
+});
+
+/** What wyco enforces for one capability of an app. */
+const use = (over: Partial<AppAccess> = {}): AppAccess => ({
+    id: "mail.inbox",
+    shape: "request",
+    labels: ["sensitive"],
+    effect: "none",
+    output_schema: {},
+    tier: "full",
+    shows: { reduce: "full" },
+    asks: "none",
     ...over,
 });
 
@@ -104,7 +120,7 @@ describe("disclosure descriptions", () => {
         const fan = { id: "nas.fan", tier: "full", used_by: ["view" as const] };
         const chat = { id: "chat.read", tier: "full", used_by: ["view" as const] };
         const [before, after] = [manifest([fan]), manifest([fan, chat])];
-        const asks = (fanAsks: ConfirmationMode) => ({ "nas.fan": fanAsks, "chat.read": "none" as const });
+        const asks = (fanAsks: ConfirmationMode) => [use({ id: "nas.fan", asks: fanAsks }), use({ id: "chat.read" })];
         const changes = (was: ConfirmationMode, is: ConfirmationMode) =>
             diffGrants(before, after, { before: asks(was), after: asks(is) }).grants.map((g) => [
                 g.grant.id,
@@ -120,6 +136,49 @@ describe("disclosure descriptions", () => {
 
         // On a first install there is nothing to compare with
         assert.ok(diffGrants(null, after, { before: null, after: asks("none") }).grants.every((g) => g.change === "same"));
+    });
+
+    it("marks access whose source means something else now, and says nothing about a new field", () => {
+        const app = manifest([{ id: "mail.inbox", tier: "full", used_by: ["view"] }]);
+        const change = (after: Partial<AppAccess>) =>
+            diffGrants(app, app, { before: [use()], after: [use(after)] }).grants[0]!.change;
+
+        assert.equal(change({ labels: [] }), "changed");
+        assert.equal(change({ effect: "mutating" }), "changed");
+        assert.equal(change({ shows: { fields: ["messages"] } }), "changed");
+        assert.equal(change({ output_schema: { type: "object" } }), "same");
+    });
+
+    it("describes access as wyco enforces it, whatever the catalogue says by now", () => {
+        const access = [use({ tier: "senders", shows: { fields: ["messages[].from.name"] } })];
+        const harmless = cap({ labels: [], tiers: { senders: { reduce: "full" } }, tier_order: ["senders"] });
+        const mail = capabilitiesOf(access, new Map([["mail.inbox", harmless]])).get("mail.inbox")!;
+
+        assert.equal(reachOf(mail), "private");
+        assert.equal(mail.description, "Mail");
+        // The fields that the app doesn't get are still named
+        assert.deepEqual(disclose(mail, "senders"), {
+            kind: "fields",
+            shown: ["messages.from.name"],
+            hidden: ["messages.subject", "messages.from.email"],
+            undeclared: [],
+        });
+    });
+
+    it("goes on describing access whose source is not connected", () => {
+        const app = manifest([{ id: "mail.inbox", tier: "full", used_by: ["view"] }]);
+        const caps = capabilitiesOf([use()], new Map());
+        assert.equal(reachOf(caps.get("mail.inbox")), "private");
+        assert.ok(factsOf(caps.get("mail.inbox")).includes("Its source is not running"));
+        assert.equal(reachSummary(app, caps), "Private data, missing source");
+    });
+
+    it("says why an app can't be opened", () => {
+        const closed = (over: Partial<AppSummary>) =>
+            whyClosed({ manifest: manifest([]), last_update_declined: false, approval_lost: false, ...over } as AppSummary);
+        assert.match(closed({}), /isn't finished/);
+        assert.match(closed({ approval_lost: true }), /no longer has a record of what you allowed/);
+        assert.match(closed({ approval_lost: true, last_update_declined: true }), /You declined/);
     });
 
     it("makes hidden and reordering characters visible, and leaves ordinary text alone", () => {
@@ -174,7 +233,6 @@ describe("Saying which update granted access (M7)", () => {
     const update = {
         id: "rev_2",
         number: 2,
-        origin: "submitted" as const,
         decision: { outcome: "activated" as const, by: "user" as const, at },
     };
 
@@ -182,7 +240,6 @@ describe("Saying which update granted access (M7)", () => {
         const say = (granted_by: typeof update | object | null) =>
             accessOrigin({ capability_id: "a", granted_by: granted_by as typeof update | null });
         assert.match(say(update)!, /^You allowed this in update 2, on .*3/);
-        assert.match(say({ ...update, origin: "imported" })!, /before wyco kept a list/);
         assert.equal(say(null), null);
     });
 });

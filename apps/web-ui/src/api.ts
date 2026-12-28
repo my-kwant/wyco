@@ -8,6 +8,7 @@ import type {
     CapabilityDescriptor,
     ConfirmationMode,
     DecisionRecord,
+    DisclosureTierSpec,
     NotificationLevel,
     Signal,
 } from "@wyco/core";
@@ -83,8 +84,17 @@ export interface RevisionSummary {
 /** Which update gave an app the access it has. */
 export interface AccessOrigin {
     capability_id: string;
-    /** Null when that cannot be told. */
-    granted_by: Pick<RevisionSummary, "id" | "number" | "origin" | "decision"> | null;
+    /** Null when that is not known. */
+    granted_by: Pick<RevisionSummary, "id" | "number" | "decision"> | null;
+}
+
+/** What wyco enforces for one capability of an app, whatever its source says by now. */
+export interface AppAccess
+    extends Pick<CapabilityDescriptor, "id" | "shape" | "labels" | "effect" | "output_schema"> {
+    tier: string;
+    shows: DisclosureTierSpec;
+    /** The decision it needs before every call. */
+    asks: ConfirmationMode;
 }
 
 export interface AppSummary {
@@ -93,8 +103,11 @@ export interface AppSummary {
     /** The update waiting for a decision, or else what is in force. */
     manifest: ApplicationManifest;
     approved_manifest: ApplicationManifest | null;
-    confirmations: Record<string, ConfirmationMode>;
-    approved_confirmations: Record<string, ConfirmationMode> | null;
+    /** Of the shown version. Empty while that is only a plan. */
+    access: AppAccess[];
+    approved_access: AppAccess[] | null;
+    /** The user approved it, but wyco no longer has a record of what for, so it can't run. */
+    approval_lost: boolean;
     frozen: boolean;
     approval_digest: string;
     props: Record<string, unknown>;

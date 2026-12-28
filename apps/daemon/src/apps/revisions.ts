@@ -1,16 +1,30 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { RequesterSchema, type ApplicationManifest, type Requester } from "@wyco/core";
+import { RequesterSchema, RevisionRefSchema, type ApplicationManifest, type Requester } from "@wyco/core";
 import { z } from "zod";
 import { SavedManifestSchema } from "./saved-manifest.js";
-import { safeAppDirName, type PersistedAppRecord } from "./storage.js";
+import { safeAppDirName } from "./storage.js";
+
+const AccessGrantSchema = RevisionRefSchema.extend({
+    component: z.string().min(1),
+    capability_id: z.string().min(1),
+});
+
+/** Which update gave one component its access to one capability. */
+export type AccessGrant = z.infer<typeof AccessGrantSchema>;
 
 const DecisionSchema = z.object({
     outcome: z.enum(["activated", "declined"]),
     /** `policy` when an update needed no more access, so nobody was asked. */
     by: z.enum(["user", "policy"]),
     at: z.number().int().nonnegative(),
+    /**
+     * Where all of the update's access came from: itself, or an earlier update that the user allowed.
+     * An entry is left out if that was not known. Missing on refusals, which give no access, and on
+     * decisions from before this was kept.
+     */
+    access_from: z.array(AccessGrantSchema).optional(),
 });
 
 export type RevisionDecision = z.infer<typeof DecisionSchema>;
@@ -34,17 +48,17 @@ const RevisionMetaSchema = z.object({
     number: z.number().int().positive(),
     installation_id: z.string().startsWith("inst_"),
     app_id: z.string().min(1),
-    /** The revision that was active when this one was written. */
+    /** The revision that was active when this one was written, or null if none could run then. */
     parent_id: z.string().startsWith("rev_").nullable(),
-    /** Imported revisions come from apps saved before revisions existed. */
+    /** Older versions of wyco imported apps from before there were revisions. */
     origin: z.enum(["submitted", "imported"]),
     created_at: z.number().int().nonnegative(),
     /** Missing on imported revisions, and on those saved before this was kept. */
     submitted_by: RequesterSchema.optional(),
     components: z.array(z.string()),
     /**
-     * What each component could use when this was saved, by component name. Missing on imported
-     * revisions, and on those saved before this was kept.
+     * What each component could use when this was saved, by component name. Without it a revision
+     * can't run. Missing on those saved before this was kept.
      */
     environments: z.record(z.string(), z.string().startsWith("env_")).optional(),
     /** What the render check found. Missing on imported revisions and those without a view. */
@@ -53,6 +67,8 @@ const RevisionMetaSchema = z.object({
 });
 
 export type RevisionMeta = z.infer<typeof RevisionMetaSchema>;
+
+export type EnvironmentIds = NonNullable<RevisionMeta["environments"]>;
 
 /**
  * `previous` ran before the active one. `replaced` never ran, because a newer update took its
@@ -168,11 +184,15 @@ export class RevisionStore {
      * Saves a complete, verified update and leaves it waiting, in place of any update that was
      * waiting before. It changes nothing that runs until it is activated. Save the environments
      * first: a revision must never name one that does not exist.
+     *
+     * `lostId` is the active revision, if it can't run any more. An update can't be made from that,
+     * so it has no parent, like a first install.
      */
     propose(
         appId: string,
         proposal: RevisionProposal,
-        environments?: RevisionMeta["environments"],
+        environments?: EnvironmentIds,
+        lostId?: string | null,
     ): Revision {
         const manifest = SavedManifestSchema.parse(proposal.manifest);
         if (manifest.id !== appId) {
@@ -189,13 +209,13 @@ export class RevisionStore {
         }
 
         const installation = this.installation(appId) ?? this.newInstallation(appId);
-        if (proposal.parentId !== installation.active_revision) {
+        const { active_revision: activeId } = installation;
+        if (proposal.parentId !== (activeId === lostId ? null : activeId)) {
             throw new RevisionError("STALE_PARENT", `"${appId}" was updated since this change was made`);
         }
 
         const revision = this.write(installation, {
             parentId: proposal.parentId,
-            origin: "submitted",
             manifest,
             files,
             environments,
@@ -210,7 +230,12 @@ export class RevisionStore {
      * Switches to the waiting revision. The store does not know who approved it, so only the gate
      * may call this. Refuses a revision that was declined or replaced since it was shown.
      */
-    activate(appId: string, revisionId: string, by: RevisionDecision["by"]): Installation {
+    activate(
+        appId: string,
+        revisionId: string,
+        by: RevisionDecision["by"],
+        accessFrom?: AccessGrant[],
+    ): Installation {
         const installation = this.installationWaitingOn(appId, revisionId);
 
         // Reading it checks that nothing in it changed since it was verified
@@ -222,7 +247,7 @@ export class RevisionStore {
             waiting_revision: null,
             decisions: {
                 ...installation.decisions,
-                [revision.id]: { outcome: "activated", by, at: Date.now() },
+                [revision.id]: { outcome: "activated", by, at: Date.now(), access_from: accessFrom },
             },
         };
         this.saveInstallation(next);
@@ -318,65 +343,13 @@ export class RevisionStore {
         }
     }
 
-    /**
-     * Turns an app saved before revisions existed into an installation, without asking again: the
-     * user approved its manifest. A manifest that was never approved becomes the waiting revision.
-     * Does nothing for an app that already has revisions.
-     */
-    importApp(record: PersistedAppRecord): Installation {
-        const existing = this.installation(record.id);
-        if (existing) {
-            return existing;
-        }
-
-        const installation = this.newInstallation(record.id);
-        const { frozenManifest, plannedManifest, sources } = record;
-
-        if (frozenManifest) {
-            const approved = this.importRevision(installation, frozenManifest, sources);
-            installation.active_revision = approved.id;
-            installation.decisions[approved.id] = { outcome: "activated", by: "user", at: record.updated_at };
-        }
-
-        const hasNewerPlan = canonicalJson(plannedManifest) !== canonicalJson(frozenManifest);
-        if (hasNewerPlan) {
-            const waiting = this.importRevision(installation, plannedManifest, sources);
-            installation.waiting_revision = waiting.id;
-        }
-
-        // Written last: if this is interrupted, the next start imports the app again from scratch
-        this.saveInstallation(installation);
-        return installation;
-    }
-
-    private importRevision(
-        installation: Installation,
-        manifest: ApplicationManifest,
-        sources: PersistedAppRecord["sources"],
-    ): Revision {
-        const files: Record<string, RevisionComponent> = {};
-        for (const [name, source] of Object.entries(sources)) {
-            if (source !== undefined && name in manifest.components) {
-                files[name] = { source };
-            }
-        }
-
-        return this.write(installation, {
-            parentId: installation.active_revision,
-            origin: "imported",
-            manifest,
-            files,
-        });
-    }
-
     private write(
         installation: Installation,
         content: {
             parentId: string | null;
-            origin: RevisionMeta["origin"];
             manifest: ApplicationManifest;
             files: Record<string, RevisionComponent>;
-            environments?: RevisionMeta["environments"];
+            environments?: EnvironmentIds;
             viewCheck?: RevisionMeta["view_check"];
             submittedBy?: Requester;
         },
@@ -400,7 +373,7 @@ export class RevisionStore {
             number: (newest?.number ?? 0) + 1,
             ...identity,
             app_id: installation.app_id,
-            origin: content.origin,
+            origin: "submitted",
             created_at: Date.now(),
             ...(content.submittedBy ? { submitted_by: content.submittedBy } : {}),
             components: names,

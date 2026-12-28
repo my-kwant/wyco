@@ -11,7 +11,7 @@ import {
     parseWycoYaml,
     typecheckWatcher,
 } from "../../dist/exports.js";
-import { submitStub } from "../helpers.ts";
+import { environmentOf, submitStub } from "../helpers.ts";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 
@@ -53,8 +53,6 @@ servers:
 
         try {
             await mcp.connectAll(gate.registry, REPO_ROOT);
-            const descriptors = gate.registry.descriptorsMap();
-
             const plan = gate.planApp({
                 id: "app_nas_watcher_e2e",
                 name: "Home NAS Watcher E2E",
@@ -81,10 +79,11 @@ servers:
                 },
             });
 
+            const environment = environmentOf(plan.manifest, "watcher", gate.registry);
+
             // 1. Compile-time checks catch stripped field (`mountPath`) and disallowed imports
             const badTierCheck = typecheckWatcher(
-                plan.manifest,
-                descriptors,
+                environment,
                 `
 import { map } from "rxjs";
 import { sharesList } from "@wyco/nas";
@@ -97,8 +96,7 @@ export default sharesList().pipe(
             assert.ok(badTierCheck.diagnostics.some((d) => d.includes("mountPath")));
 
             const badImportCheck = typecheckWatcher(
-                plan.manifest,
-                descriptors,
+                environment,
                 `
 import fs from "node:fs";
 import { of } from "rxjs";
@@ -136,8 +134,7 @@ export default merge(tempAlerts$, shareAlerts$).pipe(
 `;
 
             const compiled = await compileAndBundleWatcher(
-                plan.manifest,
-                descriptors,
+                environment,
                 validWatcherSource,
             );
             assert.equal(compiled.ok, true, compiled.diagnostics.join("\n"));
@@ -290,8 +287,7 @@ const said$ = read().pipe(catchError((err: Error) => of(err.message)));
 export default concat(said$, NEVER).pipe(map((said) => ({ said })));
 `;
         const { ok, code, diagnostics } = await compileAndBundleWatcher(
-            manifest,
-            gate.registry.descriptorsMap(),
+            environmentOf(manifest, "watcher", gate.registry),
             source,
         );
         assert.ok(ok && code, diagnostics.join("\n"));
