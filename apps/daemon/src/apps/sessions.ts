@@ -7,12 +7,18 @@ import type { SlotProvider } from "./slots.js";
 const MAX_VIEW_SESSIONS = 200;
 
 export class SessionError extends Error {
-    readonly code: "NOT_INSTALLED" | "OUTDATED";
+    readonly code: "NOT_INSTALLED" | "OUTDATED" | "PAUSED";
 
     constructor(code: SessionError["code"], message: string) {
         super(message);
         this.name = "SessionError";
         this.code = code;
+    }
+}
+
+export function refuseWhilePaused({ appId, pausedBy }: SlotProvider): void {
+    if (pausedBy.length > 0) {
+        throw new SessionError("PAUSED", `"${appId}" is paused. ${pausedBy.join(". ")}`);
     }
 }
 
@@ -42,9 +48,9 @@ interface StoredSession extends ComponentSession {
 }
 
 /**
- * Issues sessions, and ends each one when an update changes or removes its component, or changes what
- * the user is asked before its calls. Any other update does not interrupt it: the session goes on in
- * the new revision.
+ * Issues sessions, and ends each one when its app is paused, or when an update changes or removes its
+ * component, or changes what the user is asked before its calls. Any other update does not interrupt
+ * it: the session goes on in the new revision.
  */
 export class SessionRegistry {
     private readonly sessions = new Map<string, StoredSession>();
@@ -53,6 +59,7 @@ export class SessionRegistry {
 
     /** Refuses if `key` names another version of the component than the active one. */
     open(slot: SlotProvider, component: ComponentName, key?: string): ComponentSession {
+        refuseWhilePaused(slot);
         const current = slot.component(component);
         if (!current) {
             throw new SessionError("NOT_INSTALLED", `"${slot.appId}" has no approved ${component}`);

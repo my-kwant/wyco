@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
     CapabilityDescriptorSchema,
     CapabilityEffectSchema,
@@ -10,7 +11,7 @@ import {
     type CapabilityLabel,
     type JsonSchema,
 } from "@wyco/core";
-import type { Observable } from "rxjs";
+import { Subject, type Observable } from "rxjs";
 import YAML from "yaml";
 import { z } from "zod";
 import { placeTiers } from "../gate/tiers.js";
@@ -82,6 +83,13 @@ export interface RegisteredCapability {
     invoker?: CapabilityInvoker;
 }
 
+/** A capability as its source describes it, and how to call it. */
+export interface OfferedCapability {
+    descriptor: CapabilityDescriptor;
+    declared: Declared;
+    invoker: CapabilityInvoker;
+}
+
 /** What applies to a capability once the user's settings are taken into account. */
 export interface CapabilitySettings extends Assumed {
     /** Only the tiers that the user defined. */
@@ -138,6 +146,14 @@ export function strictestEffect(a: CapabilityEffect, b: CapabilityEffect): Capab
     return order.indexOf(a) > order.indexOf(b) ? a : b;
 }
 
+function isSameButWording(a: RegisteredCapability | undefined, b: RegisteredCapability | undefined): boolean {
+    const meaning = ({ descriptor, declared }: RegisteredCapability) => ({
+        descriptor: { ...descriptor, description: undefined },
+        declared,
+    });
+    return a && b ? isDeepStrictEqual(meaning(a), meaning(b)) : a === b;
+}
+
 /**
  * Curated daemon capability registry.
  * - Stores validated CapabilityDescriptors and runtime invokers.
@@ -146,6 +162,14 @@ export function strictestEffect(a: CapabilityEffect, b: CapabilityEffect): Capab
 export class CapabilityRegistry {
     private readonly entries = new Map<string, RegisteredCapability>();
     private readonly serverConfigs = new Map<string, ServerConfig>();
+    private readonly connected = new Set<string>();
+    private readonly changes = new Subject<ReadonlySet<string>>();
+
+    /**
+     * The IDs of the capabilities that a source describes differently since it was started again, or
+     * no longer offers. Subscribers hear of it before any call goes to that source.
+     */
+    readonly changes$: Observable<ReadonlySet<string>> = this.changes.asObservable();
 
     loadConfig(config: WycoYamlConfig): void {
         for (const [serverId, srvCfg] of Object.entries(config.servers)) {
@@ -196,6 +220,7 @@ export class CapabilityRegistry {
         declared: Declared = rawDescriptor,
     ): CapabilityDescriptor {
         const { id, server_id: source } = rawDescriptor;
+        this.connected.add(source);
         const override = this.overrideFor(source, id);
         const assumed = assume(rawDescriptor, declared);
         const { labels, effect, ...settings } = this.settingsFor({ id, source }, assumed, declared);
@@ -240,8 +265,56 @@ export class CapabilityRegistry {
         return validated;
     }
 
+    /** Registers what a source offers when wyco starts. Throws on a mistake in the user's settings. */
+    connect(source: string, offered: readonly OfferedCapability[]): CapabilityDescriptor[] {
+        this.connected.add(source);
+        return offered.map(({ descriptor, invoker, declared }) =>
+            this.register(descriptor, invoker, declared),
+        );
+    }
+
+    /**
+     * Takes over what a source offers after it was started again. Here, a mistake in the settings only
+     * costs the capability it is about.
+     */
+    replace(source: string, offered: readonly OfferedCapability[]): void {
+        const offeredNow = () =>
+            new Map([...this.entries].filter(([, { descriptor }]) => descriptor.server_id === source));
+
+        const before = offeredNow();
+        for (const id of before.keys()) {
+            this.entries.delete(id);
+        }
+
+        for (const { descriptor, invoker, declared } of offered) {
+            const other = this.entries.get(descriptor.id)?.descriptor.server_id;
+            if (other) {
+                console.error(`wyco: "${source}" now offers "${descriptor.id}" too, which stays with "${other}"`);
+                continue;
+            }
+            try {
+                this.register(descriptor, invoker, declared);
+            } catch (err) {
+                const reason = err instanceof Error ? err.message : String(err);
+                console.error(`wyco: source "${source}" can't offer "${descriptor.id}" any more: ${reason}`);
+            }
+        }
+
+        const after = offeredNow();
+        const ids = [...new Set([...before.keys(), ...after.keys()])];
+        const changed = ids.filter((id) => !isSameButWording(before.get(id), after.get(id)));
+        if (changed.length > 0) {
+            this.changes.next(new Set(changed));
+        }
+    }
+
     get(id: string): RegisteredCapability | undefined {
         return this.entries.get(id);
+    }
+
+    /** Whether a source has said what it offers, so that what is missing is gone and not offline. */
+    isConnected(source: string): boolean {
+        return this.connected.has(source);
     }
 
     descriptorsMap(): Map<string, CapabilityDescriptor> {

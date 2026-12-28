@@ -122,7 +122,7 @@ export function factsOf(cap: AppCapability | undefined): string[] {
         ...(reach !== "private" && cap.labels.includes("sensitive") ? ["Returns private data"] : []),
         ...(cap.labels.includes("untrusted") ? ["Returns text written by others"] : []),
         ...(cap.attested ? [] : ["Described by its server, not checked"]),
-        ...(cap.isOffline ? ["Its source is not running"] : []),
+        ...(cap.isOffline ? ["Its source doesn't offer it right now"] : []),
     ];
 }
 
@@ -202,6 +202,9 @@ export function diffGrants(
 
 /** Why an app that is in the list can't be opened. */
 export function whyClosed({ manifest, ...app }: AppSummary): string {
+    if (app.paused_by.length > 0) {
+        return `${manifest.name} is paused, because a source changed: ${app.paused_by.join("; ")}. Its agent can send you a version that fits.`;
+    }
     if (app.last_update_declined) {
         return `You declined ${manifest.name}. Its agent can send you a new version.`;
     }
@@ -240,6 +243,8 @@ export function revisionOutcome({ status, decision, origin }: RevisionSummary): 
             return "A newer update took its place before you decided. It never ran.";
         case "unfinished":
             return "The agent never finished it. It never ran.";
+        case "outdated":
+            return "What it uses has changed since, so it no longer waits for you. It never ran.";
     }
 }
 

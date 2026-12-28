@@ -9,7 +9,7 @@ Agents build small applications for the user, and the user decides what those ap
 | Milestone | What the user gains | Status |
 | --- | --- | --- |
 | **M7: Application Revisions & Trace** | Safe updates, with a record of what changed and who allowed it | Done, with follow-ups |
-| **M7.5: Environments** | Approvals that still hold when a source changes, and a simpler manifest | Started |
+| **M7.5: Environments** | Approvals that still hold when a source changes, and a simpler manifest | Done, with follow-ups |
 | **M8: Private State** | Apps that remember what the user enters, without agents seeing it | Planned, for 1.0 |
 | **M8.5: Combined Applications** | Larger apps made of smaller ones that share information | Planned |
 | **M9: Saved Copies** | One approved template used for many sets of data | Planned |
@@ -20,6 +20,19 @@ Version 1.0 comes after M8, once people can build apps over the MCP servers they
 M8 was added to 1.0 on 2026-12-27, after using the first apps that agents built over real sources. Most of them lost something when they closed or stopped, such as the tickers you had added.
 
 M7 comes first because the rest depend on it. An application can only be trusted with private data (M8) if an agent cannot quietly replace the code that reads it, and a template can only be reused (M9) if there is one known version to share.
+
+## M7.5, ninth part: an app pauses when a source changes (2026-12-28)
+
+You approve an app because of what its sources say: this tool only reads, that one returns nothing private. A source can change its mind. Until now wyco only printed that to its log.
+
+- **The app pauses.** That happens when something it uses becomes private, comes from others, can change or delete more than before, works in another way, or is gone. Its program stops and its view closes before another call gets through. Other apps go on.
+- **You see it at once.** The tile gets a red title bar and says what changed. If wyco can offer the app as it is, "Review" shows the same code with only the difference marked. If not, it says that your agent has to update it.
+- **Harmless changes don't stop anything:** other words, a milder effect, other fields, or a source that is only switched off.
+- **Undoing the change is enough.** When the source says the same as before, the app goes on without asking you.
+- **Nothing goes on under the old rules.** With a paused or replaced view go its open questions, its streams, and what you had allowed but it hadn't done yet. An update that waited while a source changed is built again, and an answer to the old one no longer counts.
+- **Agents are told** that the app is paused and why, so they can send a version that fits.
+
+**What you may notice:** nothing, unless one of your sources changes. wyco compares when it starts, and when a source that stopped starts again. A source that changes its tools while it runs isn't noticed until then. What you had typed into a view is lost when its app pauses.
 
 ## M7.5, eighth part: each decision says where access came from (2026-12-28)
 
@@ -43,7 +56,7 @@ The last part saved what each approval means. Now everything goes by that record
 - **Access is described while a source is off.** The title bar and the access panel used to lose track of it.
 - **Two faults fixed on the way.** Agents now see your input limits in the types they code against, and not only in the plan. Sending code for a capability that is no longer connected now gives the reason instead of "Internal error".
 
-**What you may notice:** apps that you approved before 2026-12-27 have no such record, so each asks you once more. wyco doesn't yet pause an app when a source gets stricter. That comes with a later part.
+**What you may notice:** apps that you approved before 2026-12-27 have no such record, so each asks you once more. wyco doesn't yet pause an app when a source gets stricter. That comes with the ninth part.
 
 ## Text over other text is found (2026-12-27)
 

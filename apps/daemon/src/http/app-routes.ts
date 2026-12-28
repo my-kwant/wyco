@@ -17,7 +17,7 @@ function whyNotInstalled(record: AppRecord): { status: string; message: string }
             message: "The user has to approve the application in the Trusted Shell before it can open",
         };
     }
-    if (record.lastUpdateDeclined) {
+    if (record.declined) {
         return {
             status: "declined",
             message: "The user declined this application. Ask them what they would like changed",
@@ -32,6 +32,17 @@ function whyNotInstalled(record: AppRecord): { status: string; message: string }
     return {
         status: "unfinished",
         message: "Submit working source for every component. The user can approve it after that",
+    };
+}
+
+/** Tells the agent why an app that the user approved is not running, and whose turn it is. */
+function whyPaused({ slot, waiting }: AppRecord): { status: string; message: string } {
+    const next = waiting
+        ? "The user has been asked whether it may go on"
+        : "Submit an update that fits what its sources offer now";
+    return {
+        status: "paused",
+        message: `The application is paused, because a source changed: ${slot.pausedBy.join("; ")}. ${next}`,
     };
 }
 
@@ -82,10 +93,12 @@ export function appRoutes({
                 approved_access: a.active ? shownAccess(gate, a.active) : null,
                 /** It was approved, but wyco no longer has a record of what for, so it can't run. */
                 approval_lost: a.lost !== null,
+                /** What its sources say now that the user never agreed to. It is paused if there is any. */
+                paused_by: a.slot.pausedBy,
                 approval_digest: gate.approvalDigest(a),
                 props: a.props,
                 requires_reapproval: a.waiting !== null,
-                last_update_declined: a.lastUpdateDeclined,
+                last_update_declined: a.declined !== null,
                 /** What the render check said about the shown view, or null if nothing was recorded. */
                 view_check: shown?.view_check ?? null,
                 escalation_reasons: a.waiting?.reasons ?? [],
@@ -186,8 +199,9 @@ export function appRoutes({
             session_id?: unknown;
         };
 
-        if (!record.active) {
-            const reason = whyNotInstalled(record);
+        const isPaused = record.slot.pausedBy.length > 0;
+        if (!record.active || isPaused) {
+            const reason = isPaused ? whyPaused(record) : whyNotInstalled(record);
             return c.json({ ok: false, app_id: appId, lifecycle: record.lifecycle, ...reason }, 403);
         }
 

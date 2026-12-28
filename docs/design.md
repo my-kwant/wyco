@@ -1,6 +1,6 @@
 # wyco — v1 Design Specification
 
-> **Status:** Locked v1 baseline with the agent release policy in §4 (M6.5) and M7 revisions, the M7.5 Environment draft and planned milestones M8–M10 in §7. Items marked **[OPEN]** are explicitly deferred beyond v1.
+> **Status:** Locked v1 baseline with the agent release policy in §4 (M6.5) and M7 revisions, the M7.5 Environments, and planned milestones M8–M10 in §7. Items marked **[OPEN]** are explicitly deferred beyond v1.
 > **Date:** 2026-12-21
 
 ---
@@ -585,7 +585,8 @@ servers:
 
 #### 2. Approvals that hold
 
-* [ ] M7.5, the rest of step 4, and steps 5 and 6. Compare sources at startup, and when a stopped one starts again. The second is there in a simple form: wyco refuses a tool that changed, until it is restarted.
+* [x] M7.5, steps 5 and 6. An application pauses when a source changes what the user approved, and nothing goes on under the old rules.
+* [ ] M7.5, the two checks left in step 4.
 * [ ] A manifest that names no tier is refused when there is more than one. Today it gets `full` (T12).
 * [ ] Someone else tries to get past the approvals. F5 was found only by checking the plan, and the private mail in section 1 only by trying an ordinary server.
 
@@ -649,7 +650,7 @@ There is no "allow everything" mode. When an agent's own harness has stopped ask
 | Upgrade | A 0.9 folder opens with the same applications, props, saved data and history, and asks for no new approval. |
 | Daily use | A few weeks with real sources and no new way around an approval. |
 
-**Suggested order.** The faults in section 1 that needed no new design came first, with the trial of proposed shapes. Both are done. Next comes M7.5, while there are few saved manifests to convert, with the generated file as part of it. Then M8, which builds on the saved environments. Then Connect with output shapes, then remote servers, then Manage. Installing and the outside review come last, on the version meant for release.
+**Suggested order.** The faults in section 1 that needed no new design came first, with the trial of proposed shapes. Both are done, and so is M7.5, except for the generated file. Next comes M8, which builds on the saved environments. Then Connect with output shapes, then remote servers, then Manage. Installing and the outside review come last, on the version meant for release.
 
 ### View Toolkit (M6.7)
 
@@ -749,7 +750,7 @@ Keep the existing discover → plan → author → verify → approve workflow. 
 
 ### Environments (M7.5)
 
-**Status — design draft.** The five fixes in step 1, the file moves in step 2 and the list of access in step 3 are complete. Remaining cleanup is listed below. Step 4 is done except for two checks listed there: builds, the approval screen and calls go by the saved Environments, and each decision names where the access came from. Steps 5 and 6 describe the proposed change to M7. See [current-state.md](current-state.md) for the implementation and the original findings.
+**Status — done, with follow-ups.** All six steps are built. Left are the cleanup listed in step 1 and two checks in step 4: resolving again when a source changes during a build, and checking what a source returns against the record. Steps 5 and 6 say where the result differs from the draft. See [current-state.md](current-state.md) for the implementation and the original findings.
 
 An agent asks for access in a manifest. The daemon resolves what that access means into an immutable **Environment** for each component. The compiler, approval screen and gate use that same record. A source can change while every line of application code stays the same. The daemon must then know which builds, decisions and running sessions still hold.
 
@@ -862,48 +863,56 @@ Use a versioned canonical encoding and hash its contents. Normalize sets and def
 
 **Example.** The user approves revision 1 with view Environment A and watcher B. Revision 2 restyles the view, reuses A and B, and replaces only the view session. Revision 3 removes a private input from B. Recompute the view's obligations too. If external calls would now ask less often, retire the old view before allowing calls under the new rules. The original decision still explains the retained grants.
 
-**The gate uses the approved Environment (done).** A call is cut down to the approved tier's fields, whatever the source now calls by that name. For labels and effect it goes by both the approved and the current ones: every label of either, and the stricter effect. A source that stops calling something `sensitive` therefore removes no protection. Input has to fit the approved schema and limits, and then what the source accepts now. A capability that comes from another source, or has another shape, is refused.
+**The gate uses the approved Environment (done).** A call is cut down to the approved tier's fields, whatever the source now calls by that name. The approved labels and effect decide what it asks, so a source that stops calling something `sensitive` removes no protection. One that becomes stricter pauses the application (step 5). Input has to fit the approved schema and limits, and then what the source accepts now.
 
 **The user's settings are not a source change (done).** What `wyco.yaml` says is the user's own word. It applies at the next start, in either direction, and pauses nothing. Today's settings are applied to what the source said at approval, which the record keeps, and never to what it says now. A source that changes at the same time therefore gains nothing from a settings edit.
 
 #### 5. A source that changes
 
-On startup and reconnect, find the Environments that depend on the changed source, capability or projection, then their active and waiting revisions. Follow stream dependencies too. Rebuild this lookup from saved records at startup. A scan suffices initially. Unrelated tools on the same server need no work.
+**Done.** wyco compares when it starts, and when a stopped source starts again, before it lets a call through. For every application, what the user approved is compared with what the source says now, both under today's settings. The result is worked out each time and not saved, so it can't be out of date.
 
-Before admitting calls under changed metadata, mark affected bindings unavailable to the gate. Compare against the saved contract. Decide independently whether the code builds, whether the grant still applies and whether live execution can continue. A hash difference triggers comparison. It cannot decide consent.
-
-| The source changed | Code | Approval |
-| --- | --- | --- |
-| A description | Still valid | Still valid |
-| A label removed, or a milder effect | Still valid | Still valid. The approved meaning still applies |
-| A label added, or a stricter effect | Still valid | **Ask again** |
-| The shape | Has to be revised | **Ask again** |
-| A schema | Rebuild against the changed interface. A failed build requires revision | Still valid within the approved projection, constraints and effect. Review any other widening |
-| A named field list changes | Keep projecting the saved fields if the schema still supports them | Still valid for that projection only |
-| A capability or tier removed | Has to be revised | Nothing to ask |
+| The source changed | What happens |
+| --- | --- |
+| A description | Nothing |
+| A label removed, or a milder effect | Nothing. The approved meaning still applies |
+| A label added, a stricter effect, another shape, or another source for the same capability | **The application pauses** |
+| A capability is gone, while its source is connected | **The application pauses.** It has to be revised |
+| A schema | Nothing. Input has to fit the approved schema and today's |
+| The fields of a tier, or the tier is gone | Nothing. The record holds what it showed, and that is what is shown |
 
 * **`full` means everything,** including fields that the source adds later. For a tool whose shape was proposed or learned, it means everything in that shape. The approval screen says so. Someone who wants a fixed list chooses a tier with fields.
-* **Offline is not a change.** Keep the old contract and refuse calls to unavailable sources. Compare before the first call on reconnect.
-* **Compatible rebuild.** Where the effective contract is unchanged, reuse the Environment. If a compatible schema requires a different Environment or executable, save a successor revision with the same source and a policy decision. Never edit an old revision. Recheck waiting proposals too. Repeated reconnects with the same contract create no further revision.
-* **Pause.** If the code or the approval no longer holds, the program stops and the view does not open. Other applications go on. In its place the shell shows which capability changed, from what to what, and three ways on:
-    * *Accept it as it is,* if the code still builds. The user grants the new environments.
-    * *Have it revised.* An agent submits a new revision for them.
-    * *Undo the change in the source.* wyco cannot do that. If the source goes back, the old environment matches again and the app resumes without asking.
-* **A new chain.** The first two start a new chain of revisions with a full approval. It begins with a reference to the revision it came from. The installation stays the same, so saved data (M8) and its record of sources survive.
-* **Agents** are told that the app is paused and which capability changed. Capability descriptions are theirs to read already.
+* **Offline is not a change.** Calls to that source are refused until it is back.
+* **Pause.** The slot offers no component while its application is paused, and everything follows the slot: the program stops, the view closes and does not open. Other applications go on. The shell gives the tile a red title bar and shows what changed there, with the ways on:
+    * *Accept it as it is.* wyco builds the same code against today's sources and offers it like any update. The review marks what is different.
+    * *Have it revised.* An agent submits an update. One that needs nothing new goes live without a question, for example because it does without the changed capability.
+    * *Undo the change in the source.* wyco cannot do that. Once the source says the same as before, the application goes on without a question, and an offer that nobody answered is gone.
+* **A no holds.** wyco does not offer the same version again after the user declined it, until its sources say something else.
+* **A waiting update** is compared too. If a source changed since it was built, it no longer waits. wyco builds it again and offers that, and an answer to the old one is refused.
+* **Agents** are told that the application is paused and what changed. Capability descriptions are theirs to read already.
 * **No migration (decided 2026-12-27).** An application from before there were records asks for approval again (step 4). An inferred record would claim an approval that nobody gave.
-* **What this cannot see.** wyco compares what a source says about itself. A source that behaves differently without saying so goes unnoticed.
+
+**Different from the draft**, decided while building it:
+
+* **No new chain.** The draft started a new chain of revisions with a full approval. The accepted version is now an ordinary update with the paused one as its parent. The review can therefore show only what changed, and the rest is still traced to the approval it came from.
+* **No automatic successor.** The draft rebuilt an application after a compatible schema change. That would add revisions that change nothing for anyone. The view keeps working or shows an error, and its agent can send an update.
+* **No union of old and new.** Step 4 added what a source became stricter about to the approved access. Such a change now pauses the application, so calls go by the approval alone.
+
+**What this cannot see.** wyco compares what a source says about itself. A source that behaves differently without saying so goes unnoticed, and so does one that changes its list of tools while it runs, until it is started again. Pauses are printed to the daemon's log. They are not part of the trace, which records decisions.
 
 #### 6. Invalidate running dependents safely
 
 An Environment records what code may read. A running view can remember what it already read. Losing a permission cannot make those earlier values easier to send.
 
-* Before publishing weaker protections, block affected sessions, withdraw pending and unused confirmations, end subscriptions and discard buffered emissions from the affected producer, even if it has already stopped. Reject late deliveries from the old binding. An action already dispatched may finish. Never replay it automatically.
-* Compare executable identity, resolved access and effective protections when deciding whether a session survives. A focused outdated view may remain visible with calls disabled. Require a fresh execution context before applying weaker rules. Preserve unaffected sessions. Restart only a previously running program.
-* Bind pending props to the intended receiving view and policy. Withdraw the request if replacement code would receive it, even if the schema still fits.
-* Keep validity separate from immutable history. Recheck current dependencies on recovery before opening a session. A failed replacement leaves the previous revision selected, paused if its own assumptions no longer hold.
+**Done.** One rule covers most of it: a session belongs to one version of its component, and that version includes what its calls ask. When the version changes or the application pauses, the session ends.
 
-**Implementation order.** First persist resolved records alongside the current declarations and compare both paths on fixtures (done). Next switch builds, disclosure and the gate together, and retire the old lookup paths (done). Carry the grant origins forward at activation (done). Finally enable reconnect checks and session invalidation together.
+* **With the session go** its subscriptions, the questions it asked, and what the user allowed but it had not done. Values its program sent are dropped at once, even if the program had already stopped. An action already sent to the source may finish. It is never repeated.
+* **A call that waits for its source to start again** was allowed by what the source said before. If any of that changed, the call is refused, even if its own tool is the same.
+* **Programs** start again only if they ran until the pause and the application goes on as it was. After a new approval the user chooses, with "Allow and start".
+* **Pending props** are withdrawn when the view they were meant for is replaced or paused.
+* **An agent's own question** about a capability is withdrawn when that capability changes. The agent gets "expired" and can ask again.
+* **Views** of a paused application close and start afresh. Anything typed into them is lost. A view that is only outdated stays, as before, until the user reloads it.
+
+**Implementation order.** First persist resolved records alongside the current declarations and compare both paths on fixtures (done). Next switch builds, disclosure and the gate together, and retire the old lookup paths (done). Carry the grant origins forward at activation (done). Finally enable reconnect checks and session invalidation together (done).
 
 **What this replaces**
 
@@ -938,10 +947,10 @@ The risk is often in a combination: reading private files is fine, and so is sen
 | Reworded | A source changes only a description. Nothing is paused or asked. |
 | Shared environment | Two apps use the same environment. Approving one does not approve the other. |
 | Change undone | The source returns to its old meaning. The app resumes without a new approval. |
-| Accepted | After accepting, the history shows a new chain, the revision it came from, and who allowed what. The answer for the old chain does not change. |
+| Accepted | After accepting, the history shows a new update, the revision it came from, and who allowed what. What did not change is still traced to its first approval. |
 | Offline source | Restarting without the source pauses nothing. |
 | Edit and restrict | Restyling reuses both Environments. Removing write then adding it back asks again. The shell can trace each retained grant offline. |
-| Scope of invalidation | A change to a tool no component uses leaves all sessions alone. A changed schema that builds within its grant creates at most one successor on repeated reconnects. |
+| Scope of invalidation | A change to a tool no component uses leaves all sessions alone. Repeated reconnects create no revisions. |
 | Surviving view | Remove a watcher's sensitive input while a focused view holds its last value. The old view cannot send under weaker rules. A new view cannot replay it, even if the watcher had already stopped. |
 | Stale answers | A source changes during review or a view is replaced while props await approval. The old answer cannot authorize the changed target. |
 | Projection | For objects with optional fields, selecting one field need not reveal existence. For strings, count cannot distinguish empty from nonempty. Both changes to `exists` require review. |

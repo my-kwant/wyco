@@ -70,6 +70,13 @@ function NoteGroup({
     );
 }
 
+function reviewLine(app: AppSummary): string {
+    if (app.paused_by.length > 0) {
+        return "is paused until you decide";
+    }
+    return app.approved_manifest ? "wants different access" : "is waiting for your approval";
+}
+
 export function Inbox({
     requests,
     reviews,
@@ -111,6 +118,8 @@ export function Inbox({
         else groups.set(n.app_id, [n]);
     }
     const waiting = requests.length + reviews.length;
+    // The others that are paused can be reviewed
+    const stuck = [...apps.values()].filter((a) => a.paused_by.length > 0 && !a.requires_reapproval);
 
     return (
         <aside className="inbox" aria-label="Inbox">
@@ -125,7 +134,13 @@ export function Inbox({
                 {reviews.map((app) => (
                     <button type="button" key={app.id} className="ask ask-row" onClick={() => onReview(app.id)}>
                         <strong>{app.manifest.name}</strong>
-                        {app.approved_manifest ? "wants different access" : "is waiting for your approval"}
+                        {reviewLine(app)}
+                    </button>
+                ))}
+                {stuck.map((app) => (
+                    <button type="button" key={app.id} className="stopped-row" onClick={() => onShowApp(app.id)}>
+                        <strong>{app.manifest.name}</strong>
+                        is paused, because a source changed
                     </button>
                 ))}
                 {requests.map((r) =>
@@ -169,7 +184,7 @@ export function Inbox({
                 </section>
             )}
 
-            {waiting === 0 && groups.size === 0 && (
+            {waiting === 0 && stuck.length === 0 && groups.size === 0 && (
                 <p className="faint">Nothing needs you. Questions from wyco and messages from your apps arrive here.</p>
             )}
 

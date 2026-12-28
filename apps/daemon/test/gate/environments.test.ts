@@ -465,43 +465,6 @@ describe("Saving Environments with an update (M7.5)", () => {
     });
 });
 
-describe("Access that is no longer what was approved (M7.5)", () => {
-    function changedAfter(t: TestContext, capabilities: Capabilities, yaml?: string) {
-        const { stateDir, submit } = setup(t);
-        submit(manifestOf());
-        return open(stateDir, capabilities, yaml)
-            .gate.changedAccess()
-            .map(({ app_id, capability_id, changed }) => [app_id, capability_id, changed.join()]);
-    }
-
-    it("is nothing when nothing changed, or only the wording did", (t) => {
-        assert.deepEqual(changedAfter(t, CAPABILITIES), []);
-        assert.deepEqual(changedAfter(t, withChange("nas.fan", { description: "New words" })), []);
-    });
-
-    it("names each capability once, with what changed about it", (t) => {
-        const stricter = withChange("nas.shares", { labels: ["sensitive", "untrusted"] });
-        assert.deepEqual(changedAfter(t, stricter), [["app", "nas.shares", "labels,declared"]]);
-        assert.deepEqual(changedAfter(t, withChange("nas.fan", { effect: "destructive" })), [
-            ["app", "nas.fan", "effect,declared"],
-        ]);
-        assert.deepEqual(changedAfter(t, withChange("nas.metrics", { shape: "request" })), [
-            ["app", "nas.metrics", "shape"],
-        ]);
-    });
-
-    it("shows a setting of the user as such, because the source still says the same", (t) => {
-        const yaml = `servers: { nas: { command: ["nas"], overrides: { fan: { effect: destructive } } } }`;
-        assert.deepEqual(changedAfter(t, CAPABILITIES, yaml), [["app", "nas.fan", "effect"]]);
-    });
-
-    it("does not count a source that is offline", (t) => {
-        const { "nas.fan": _, ...others } = CAPABILITIES;
-        assert.deepEqual(changedAfter(t, others), []);
-        assert.deepEqual(changedAfter(t, {}), []);
-    });
-});
-
 describe("Calls go by what was approved (M7.5)", () => {
     const READS_AND_SENDS: Grants = {
         "nas.shares": { tier: "names", used_by: ["view"] },
@@ -557,14 +520,12 @@ describe("Calls go by what was approved (M7.5)", () => {
         assert.deepEqual(harmless.reasons(), ['The effect of "nas.fan" is "none" now, and was "mutating"']);
     });
 
-    it("adds what the source has become stricter about", async (t) => {
+    it("asks before an update takes over what the source has become stricter about", (t) => {
         const destructive = after(t, withChange("nas.fan", { effect: "destructive" }));
-        assert.equal(await destructive.call("nas.fan", { targetC: 50 }), "per_invocation");
         assert.deepEqual(destructive.reasons(), ['The effect of "nas.fan" is "destructive" now, and was "mutating"']);
 
         const labels = { "nas.shares": { tier: "names", used_by: ["view"] }, "nas.metrics": { used_by: ["view"] } };
         const sends = after(t, withChange("nas.metrics", { labels: ["external"] }), undefined, labels);
-        assert.equal(await sends.call("nas.metrics"), "per_invocation");
         assert.deepEqual(sends.reasons(), ['"nas.metrics" now counts as sending its input outside this computer']);
     });
 
@@ -590,7 +551,6 @@ describe("Calls go by what was approved (M7.5)", () => {
             const { required_confirmation: asks } = await gate.invokeAsApp({ sessionId, capabilityId: "mail.find", input: {} });
             assert.equal(asks, "typed_confirm", JSON.stringify(tool));
             assert.ok(gate.planApp(app).requires_reapproval, JSON.stringify(tool));
-            assert.ok(gate.changedAccess()[0].changed.includes("declared"), JSON.stringify(tool));
         }
     });
 
@@ -642,20 +602,18 @@ describe("Calls go by what was approved (M7.5)", () => {
     });
 
     it("goes on asking while the private source is not connected", async (t) => {
-        const { "nas.shares": _, ...others } = CAPABILITIES;
-        const { gate, call } = after(t, others);
+        const others = Object.entries(CAPABILITIES).filter(([id]) => !id.startsWith("nas."));
+        const { gate, call } = after(t, Object.fromEntries(others));
         assert.equal(await call("web.search"), "per_invocation");
         assert.equal(await call("nas.shares"), "CAPABILITY_NOT_FOUND");
         assert.deepEqual(gate.accessInForce(gate.getApp("app")!.active!).get("nas.shares")?.labels, ["sensitive"]);
     });
 
-    it("refuses a capability that works in another way, or comes from another source", async (t) => {
+    it("asks before an update uses a capability that works in another way, or has another source", (t) => {
         const stream = after(t, withChange("nas.shares", { shape: "stream" }));
-        assert.equal(await stream.call("nas.shares"), "CAPABILITY_CHANGED");
         assert.deepEqual(stream.reasons(), ['"nas.shares" is a "stream" now, and was a "request"']);
 
         const other = after(t, withChange("nas.shares", { server_id: "other" }));
-        assert.equal(await other.call("nas.shares"), "CAPABILITY_CHANGED");
         assert.match(other.reasons().join(), /comes from "other" now, and not from "nas"/);
     });
 

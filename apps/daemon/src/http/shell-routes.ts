@@ -12,7 +12,7 @@ export function shellRoutes({ gate, auth, supervisor, opened$, sources }: RouteC
     /** Something about the apps changed. Close changes are joined: the shell reloads its list. */
     const appChanges$ = merge(
         gate.slots$.pipe(
-            mergeMap((slot) => merge(slot.active$, slot.waiting$)),
+            mergeMap((slot) => merge(slot.active$, slot.pausedBy$, slot.waiting$)),
             map(() => undefined),
         ),
         supervisor.programChanges$.pipe(map(() => undefined)),
@@ -65,6 +65,7 @@ export function shellRoutes({ gate, auth, supervisor, opened$, sources }: RouteC
             // Only nudges: the shell fetches the details from /requests and /apps
             const unsubRequests = gate.approvals.onChange(() => send("requests", {}));
             const changes = appChanges$.subscribe(() => send("apps", {}));
+            const sourceChanges = gate.registry.changes$.subscribe(() => send("catalogue", {}));
 
             await new Promise<void>((resolve) => {
                 sse.onAbort(() => {
@@ -74,6 +75,7 @@ export function shellRoutes({ gate, auth, supervisor, opened$, sources }: RouteC
                     opened.unsubscribe();
                     unsubRequests();
                     changes.unsubscribe();
+                    sourceChanges.unsubscribe();
                     resolve();
                 });
             });

@@ -1,6 +1,7 @@
 /*
  * --ask is reserved for wyco's own questions. Views can only paint inside their frame, so this
  * colour outside a frame always means wyco itself is asking. Do not use it for anything else.
+ * --stopped is the same for apps that wyco has stopped.
  */
 :root {
     color-scheme: light dark;
@@ -15,6 +16,8 @@
     --running: light-dark(#1c7344, #7fd6a3);
     --ask: #ffd23e;
     --ask-ink: #1c1700;
+    --stopped: #b3261e;
+    --stopped-ink: #ffffff;
     --well: light-dark(#ffffff, #1e1e1f);
     --mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, monospace;
     font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -64,6 +67,7 @@ summary { cursor: pointer; }
 .running { width: 8px; height: 8px; border-radius: 50%; background: var(--running); flex: none; }
 .count { font-size: 13px; font-weight: 600; color: var(--accent); }
 .needs-you { background: var(--ask); color: var(--ask-ink); border-radius: 5px; padding: 1px 7px; font-size: 13px; font-weight: 600; }
+.stopped { background: var(--stopped); color: var(--stopped-ink); border-radius: 5px; padding: 1px 7px; font-size: 13px; font-weight: 600; }
 .examples { padding: 0 10px; font-size: 14px; display: grid; gap: 8px; }
 .places { margin-top: auto; }
 .places button { justify-content: space-between; }
@@ -81,10 +85,11 @@ summary { cursor: pointer; }
 .inbox .ask { --card: var(--ground); --panel: var(--well); }
 .ask h3 { background: var(--ask); color: var(--ask-ink); margin: 0 -16px; padding: 9px 16px 11px; font-size: 17px; line-height: 1.25; letter-spacing: -0.01em; }
 .ask-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
-.ask-actions button { min-height: 40px; padding: 0 14px; border-radius: 8px; background: var(--ask); color: var(--ask-ink); font-weight: 600; }
+.ask-actions button, .ask-button { min-height: 40px; padding: 0 14px; border-radius: 8px; background: var(--ask); color: var(--ask-ink); font-weight: 600; }
 .ask-actions .secondary { background: transparent; color: var(--ink); box-shadow: inset 0 0 0 1.5px var(--line); }
 .ask-row, .inbox .ask-row { width: 100%; display: block; padding: 10px 14px; background: var(--ask); color: var(--ask-ink); }
-.ask-row strong { display: block; }
+.ask-row strong, .stopped-row strong { display: block; }
+.stopped-row { width: 100%; padding: 10px 14px; border-radius: 12px; background: var(--stopped); color: var(--stopped-ink); }
 .typed { display: grid; gap: 6px; }
 .typed input { height: 40px; padding: 0 10px; border: 1.5px solid var(--muted); border-radius: 8px; background: transparent; }
 .reasons { list-style: disc; padding-inline-start: 18px; font-size: 14px; }
@@ -135,6 +140,11 @@ summary { cursor: pointer; }
 .tile-tools { margin-inline-start: auto; display: flex; align-items: center; gap: 2px; font-size: 13px; }
 .tile-tools .switch, .tile-tools .link { margin-inline-end: 8px; }
 .only-focus:not(:focus-visible) { position: absolute; opacity: 0; pointer-events: none; }
+.tile[data-paused] .tile-bar { background: var(--stopped); color: var(--stopped-ink); border-color: var(--stopped); }
+.tile[data-paused] .tile-bar :is(.link, .icon-button) { color: inherit; }
+.tile[data-paused] .tile-bar .icon-button:hover { background: rgb(255 255 255 / 0.2); }
+.tile[data-paused] .tile-bar :focus-visible { outline-color: currentColor; }
+.paused { justify-items: start; }
 .tile > .ask { border-radius: 0; border-width: 0 0 2px; }
 .tile-panel { padding: 16px; border-bottom: 1px solid var(--line); max-height: 420px; overflow: auto; }
 .tile-body { overflow: auto; }

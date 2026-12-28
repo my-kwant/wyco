@@ -10,8 +10,9 @@ export interface ViewUpdatesOptions {
     appId: string;
     /** The open view, or null while it loads for the first time. */
     open: { key: string | null } | null;
-    /** The view in use, or null if an update removed it. */
+    /** The view in use, or null if an update removed it, or the app is paused. */
     currentKey: string | null;
+    isPaused: boolean;
     /** Replaces the open view with the one in use. */
     onReload: () => Promise<void>;
     onRemoved: () => void;
@@ -19,13 +20,15 @@ export interface ViewUpdatesOptions {
 
 /**
  * Keeps an open view on the version in use. A view that the user is in, or has entered something
- * in, is left alone until they choose to reload it.
+ * in, is left alone until they choose to reload it. The view of a paused app is closed, and starts
+ * afresh when the app goes on.
  */
 export function useViewUpdates(options: ViewUpdatesOptions) {
-    const { appId, open, currentKey } = options;
+    const { appId, open, currentKey, isPaused } = options;
     const [isWaitingForUser, setIsWaitingForUser] = useState(false);
     const [failed, setFailed] = useState(false);
     const hasInput = useRef(false);
+    const wasPaused = useRef(isPaused);
     const latest = useRef(options);
     latest.current = options;
 
@@ -61,10 +64,21 @@ export function useViewUpdates(options: ViewUpdatesOptions) {
     }, [appId, currentKey, isOutdated, openKey, reload]);
 
     useEffect(() => {
-        if (isLoaded && currentKey === null) {
+        if (isLoaded && currentKey === null && !isPaused) {
             latest.current.onRemoved();
         }
-    }, [currentKey, isLoaded]);
+    }, [currentKey, isLoaded, isPaused]);
+
+    useEffect(() => {
+        if (wasPaused.current && !isPaused) {
+            if (currentKey === null) {
+                latest.current.onRemoved();
+            } else {
+                void reload();
+            }
+        }
+        wasPaused.current = isPaused;
+    }, [currentKey, isPaused, reload]);
 
     const noteInput = useCallback(() => {
         hasInput.current = true;

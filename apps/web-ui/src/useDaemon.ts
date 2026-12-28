@@ -99,6 +99,8 @@ export function useDaemon(onUnpaired: () => void, events: DaemonEvents) {
         );
         on("requests", () => void refresh());
         on("apps", () => void refresh());
+        // A source was started again, and describes something differently
+        on("catalogue", () => void loadAll());
         type AppEvent = { app_id: string; props?: Record<string, unknown> };
         on<AppEvent>("open_app", (e) => eventsRef.current.onOpenApp(e.app_id, e.props ?? {}));
         on<AppEvent>("app_props", (e) => eventsRef.current.onAppProps(e.app_id, e.props ?? {}));

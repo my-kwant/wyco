@@ -1,6 +1,7 @@
 import type { ApplicationManifest, CapabilityLabel, ComponentName, RevisionRef } from "@wyco/core";
 import { canonicalJson, type AccessGrant } from "../apps/revisions.js";
-import type { ApprovedUse } from "./access.js";
+import { strictestEffect, type CapabilityRegistry } from "../sources/registry.js";
+import { approvedAccess, type ApprovedUse, type RecordedApp } from "./access.js";
 import { maxConfirmation } from "./difc.js";
 import { showsMore } from "./tiers.js";
 
@@ -21,12 +22,11 @@ const LABEL_MEANING: Record<CapabilityLabel, string> = {
     external: "sending its input outside this computer",
 };
 
-/**
- * How one capability means something else than when it was approved, because its source changed. An
- * update takes that over, so without asking it could drop a protection that the user relied on.
- */
-function changedMeaning(before: ApprovedUse, after: ApprovedUse): string[] {
-    const { id } = after;
+type Meaning = Pick<ApprovedUse, "id" | "source" | "shape" | "effect" | "labels">;
+
+/** How a capability does something else, or more, than the user approved. */
+function graverMeaning(before: Meaning, after: Meaning): string[] {
+    const { id } = before;
     const reasons: string[] = [];
 
     if (before.source !== after.source) {
@@ -35,20 +35,50 @@ function changedMeaning(before: ApprovedUse, after: ApprovedUse): string[] {
     if (before.shape !== after.shape) {
         reasons.push(`"${id}" is a "${after.shape}" now, and was a "${before.shape}"`);
     }
-    if (before.effect !== after.effect) {
+    if (strictestEffect(before.effect, after.effect) !== before.effect) {
+        reasons.push(`The effect of "${id}" is "${after.effect}" now, and was "${before.effect}"`);
+    }
+    for (const label of after.labels.filter((l) => !before.labels.includes(l))) {
+        reasons.push(`"${id}" now counts as ${LABEL_MEANING[label]}`);
+    }
+    return reasons;
+}
+
+/**
+ * How one capability means something else than when it was approved, because its source changed. An
+ * update takes that over, so without asking it could drop a protection that the user relied on.
+ */
+function changedMeaning(before: ApprovedUse, after: ApprovedUse): string[] {
+    const { id } = after;
+    const reasons = graverMeaning(before, after);
+
+    if (strictestEffect(before.effect, after.effect) !== after.effect) {
         reasons.push(`The effect of "${id}" is "${after.effect}" now, and was "${before.effect}"`);
     }
     // What a call that changes something can do is in its input
     if (after.effect !== "none" && canonicalJson(before.input_schema) !== canonicalJson(after.input_schema)) {
         reasons.push(`"${id}" takes other input now`);
     }
-    for (const label of after.labels.filter((l) => !before.labels.includes(l))) {
-        reasons.push(`"${id}" now counts as ${LABEL_MEANING[label]}`);
-    }
     for (const label of before.labels.filter((l) => !after.labels.includes(l))) {
         reasons.push(`"${id}" no longer counts as ${LABEL_MEANING[label]}`);
     }
     return reasons;
+}
+
+/**
+ * Why a version of an app can't go on as it was approved: what its sources say now that the user
+ * never agreed to. Empty while it can. A source that is not connected says nothing, and one that says
+ * less than before takes no protection away.
+ */
+export function changesAtSource(app: RecordedApp, registry: CapabilityRegistry): string[] {
+    return [...approvedAccess(app, registry).values()].flatMap((approved) => {
+        const current = registry.get(approved.id)?.descriptor;
+        if (current) {
+            return graverMeaning(approved, { ...current, source: current.server_id });
+        }
+        const isGone = registry.isConnected(approved.source);
+        return isGone ? [`"${approved.source}" no longer offers "${approved.id}"`] : [];
+    });
 }
 
 /** Why an update needs a decision by the user. Empty if it asks for no more than was approved. */

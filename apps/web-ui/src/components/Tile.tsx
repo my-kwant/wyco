@@ -62,6 +62,7 @@ export interface TileFrameProps {
 function TileFrame({
     frame,
     title,
+    isPaused = false,
     aside,
     actions,
     above,
@@ -70,6 +71,7 @@ function TileFrame({
 }: {
     frame: TileFrameProps;
     title: string;
+    isPaused?: boolean;
     aside?: ReactNode;
     actions?: ReactNode;
     /** Trusted content between the title bar and the body, where a view cannot draw. */
@@ -134,6 +136,7 @@ function TileFrame({
             className="tile"
             id={`tile-${frame.id}`}
             data-max={maximized || undefined}
+            data-paused={isPaused || undefined}
             style={{ order: frame.order, gridColumn: `span ${layout.span}` }}
             aria-label={title}
             onDragOver={(e) => {
@@ -209,6 +212,36 @@ function TileFrame({
     );
 }
 
+/** In place of the view: why wyco stopped the app, and how it can go on. */
+function Paused({ app, onReview }: { app: AppSummary; onReview: () => void }) {
+    let next = "It can't go on as it is. Ask your agent to update it.";
+    if (app.requires_reapproval) {
+        next = "It can go on if you allow this.";
+    } else if (app.last_update_declined) {
+        next = "You didn't allow this. Your agent can send you a version that does without it.";
+    }
+
+    return (
+        <div className="pad paused">
+            <p>Something it uses is no longer what you allowed, so wyco has stopped it:</p>
+            <ul className="reasons">
+                {app.paused_by.map((change) => (
+                    <li key={change}>{change}</li>
+                ))}
+            </ul>
+            <p>{next}</p>
+            {app.requires_reapproval && (
+                <button type="button" className="ask-button" onClick={onReview}>
+                    Review
+                </button>
+            )}
+            <p className="faint">
+                If the source goes back to how it was, the app goes on by itself once wyco is restarted.
+            </p>
+        </div>
+    );
+}
+
 export function AppTile({
     app,
     bundle,
@@ -221,6 +254,7 @@ export function AppTile({
     onNotify,
     onChanged,
     onReload,
+    onReview,
 }: {
     app: AppSummary;
     bundle: ViewBundle | null;
@@ -240,6 +274,7 @@ export function AppTile({
     onChanged: () => Promise<void>;
     /** Replaces the view with the one now in use. */
     onReload: () => Promise<void>;
+    onReview: () => void;
 }) {
     const [panel, setPanel] = useState<"access" | "problems" | null>(null);
     const [contentHeight, setContentHeight] = useState<number>();
@@ -250,6 +285,7 @@ export function AppTile({
     const manifest = app.approved_manifest ?? app.manifest;
     const access = app.approved_access ?? app.access;
     const caps = useMemo(() => capabilitiesOf(access, catalogue), [access, catalogue]);
+    const isPaused = app.paused_by.length > 0;
 
     useEffect(() => {
         if (!app.has_watcher_bundle) return;
@@ -284,6 +320,7 @@ export function AppTile({
         appId: app.id,
         open: bundle,
         currentKey: app.view_key,
+        isPaused,
         onReload,
         onRemoved: frame.onClose,
     });
@@ -303,7 +340,8 @@ export function AppTile({
         <TileFrame
             frame={frame}
             title={manifest.name}
-            contentHeight={contentHeight}
+            isPaused={isPaused}
+            contentHeight={isPaused ? undefined : contentHeight}
             aside={
                 <button
                     type="button"
@@ -311,7 +349,7 @@ export function AppTile({
                     aria-expanded={panel === "access"}
                     onClick={() => toggle("access")}
                 >
-                    {reachSummary(manifest, caps)}
+                    {isPaused ? "Paused" : reachSummary(manifest, caps)}
                 </button>
             }
             actions={
@@ -321,7 +359,7 @@ export function AppTile({
                             {problems.length} {problems.length === 1 ? "problem" : "problems"}
                         </button>
                     )}
-                    {app.has_watcher_bundle && (
+                    {app.has_watcher_bundle && !isPaused && (
                         <label className="switch" title="Keeps running when this view is closed">
                             <input
                                 type="checkbox"
@@ -379,9 +417,9 @@ export function AppTile({
                 </>
             }
         >
-            {bundle === null ? (
-                <p className="faint pad">Opening…</p>
-            ) : (
+            {isPaused && <Paused app={app} onReview={onReview} />}
+            {!isPaused && bundle === null && <p className="faint pad">Opening…</p>}
+            {!isPaused && bundle && (
                 <SandboxedViewHost
                     appId={app.id}
                     title={manifest.name}

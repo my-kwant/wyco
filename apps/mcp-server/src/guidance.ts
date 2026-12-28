@@ -79,7 +79,9 @@ Answers with compiler diagnostics, or { ok: true, compiled, update, next_step }.
 
 For a view, \`render\` says what it shows when opened with made-up data in a tile of usual size: visible text, shapes drawn, and problems, also those at smaller widths. Fix the problems and submit again. A \`broken\` view shows nothing, stops responding or leaves its page: the submission is refused and nothing changes for the user. If a view only shows something for particular values, supply them in sample_data. \`not_checked\` means it was not opened.
 
-If wyco.list_apps shows \`last_update_declined\`, the user turned the last update down, and an app they already use has its draft set back to the version in use. Ask what they want before submitting it again.`;
+If wyco.list_apps shows \`last_update_declined\`, the user turned the last update down, and an app they already use has its draft set back to the version in use. Ask what they want before submitting it again.
+
+If it shows \`paused_by\`, one of the app's sources changed, and the app has stopped. The user may be able to let it go on as it is, so ask them first. Otherwise plan it again with what wyco.catalogue offers now, and submit code that fits.`;
 
 /** How to write a watcher. `viewGuide` is the same for views. */
 const WATCHER_GUIDE = [

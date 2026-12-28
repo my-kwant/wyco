@@ -151,6 +151,11 @@ export function ReviewCard({
         (r) => !/^(Added new capability|Widened disclosure tier)/.test(r),
     );
     const ready = app.has_view_bundle || app.has_watcher_bundle;
+    const isPaused = app.paused_by.length > 0;
+    let title = `Allow ${manifest.name}?`;
+    if (approved) {
+        title = isPaused ? `Let ${manifest.name} go on?` : `${manifest.name} wants different access`;
+    }
 
     const approve = async (start: boolean) => {
         setBusy(true);
@@ -178,7 +183,7 @@ export function ReviewCard({
     };
 
     return (
-        <Ask title={approved ? `${manifest.name} wants different access` : `Allow ${manifest.name}?`}>
+        <Ask title={title}>
             <p>{manifest.purpose}</p>
             {app.approval_lost && (
                 <p>
@@ -186,13 +191,18 @@ export function ReviewCard({
                     has stopped until you allow it again.
                 </p>
             )}
-            {approved ? (
+            {!approved && <p>If you allow it, it can:</p>}
+            {approved && isPaused && (
+                <p>
+                    A source it uses has changed, so it has stopped until you decide. What is different from
+                    what you allowed is marked.
+                </p>
+            )}
+            {approved && !isPaused && (
                 <p>
                     Changes from version {approved.version} to {manifest.version} are marked. It keeps its
                     current access until you decide.
                 </p>
-            ) : (
-                <p>If you allow it, it can:</p>
             )}
             {otherReasons.length > 0 && (
                 <ul className="reasons">

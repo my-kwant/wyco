@@ -15,6 +15,7 @@ import {
     CAUTIOUS_LABELS,
     type CapabilityRegistry,
     type Declared,
+    type OfferedCapability,
     type ServerConfig,
 } from "./registry.js";
 
@@ -578,6 +579,8 @@ class McpSource {
     stopped?: string;
     private connection?: StdioMcpConnection;
     private tools = new Map<string, McpToolEntry>();
+    /** Goes up when it offers something else than before. Null until it has started once. */
+    private version: number | null = null;
     private starting?: Promise<StdioMcpConnection>;
     private restartAfter = 0;
     private isShutDown = false;
@@ -587,6 +590,8 @@ class McpSource {
         private readonly config: ServerConfig,
         private readonly cwd: string | undefined,
         private readonly secrets: Record<string, string>,
+        /** Hears what it offers each time it was started again, before any call goes to it. */
+        private readonly onRestart: (source: McpSource, tools: McpToolEntry[]) => void,
     ) {}
 
     async start(): Promise<McpToolEntry[]> {
@@ -594,19 +599,38 @@ class McpSource {
         return [...this.tools.values()];
     }
 
-    /** Runs a tool as it was when wyco started. A call that is lost with its server is not repeated. */
-    call(tool: McpToolEntry, shape: CapabilityShape, input: unknown): Observable<unknown> {
+    /** What the registry needs of each tool. */
+    offer(tools: readonly McpToolEntry[]): OfferedCapability[] {
+        const { version } = this;
+        return tools.map((tool) => {
+            const descriptor = mcpToolToDescriptor(this.id, tool);
+            const { shape } = descriptor;
+            return {
+                descriptor,
+                declared: declaredBy(tool),
+                invoker: (input) => this.call({ name: tool.name, shape, version }, input),
+            };
+        });
+    }
+
+    /**
+     * Runs a tool. A call that is lost with its server is not repeated. One that waited for the server
+     * to start again was allowed by what that said before. If any of it changed, the caller may no
+     * longer make this call, even if its own tool is the same.
+     */
+    private call(
+        { name, shape, version }: { name: string; shape: CapabilityShape; version: number | null },
+        input: unknown,
+    ): Observable<unknown> {
         return defer(() => from(this.running())).pipe(
             switchMap((connection) => {
-                if (!isSameTool(tool, this.tools.get(tool.name))) {
-                    throw new Error(
-                        `"${tool.name}" of "${this.id}" changed since wyco started. Restart wyco to use it as it is now`,
-                    );
+                if (version !== this.version) {
+                    throw new Error(`"${this.id}" changed when it was started again, so "${name}" was not called`);
                 }
                 if (shape === "stream") {
-                    return connection.subscribeStream(tool.name, input);
+                    return connection.subscribeStream(name, input);
                 }
-                return connection.callTool(tool.name, input);
+                return connection.callTool(name, input);
             }),
         );
     }
@@ -663,8 +687,16 @@ class McpSource {
                     );
                 }),
             ]);
+            const isSame =
+                tools.length === this.tools.size &&
+                tools.every((tool) => isSameTool(tool, this.tools.get(tool.name)));
+            const isRestart = this.version !== null;
             this.tools = new Map(tools.map((tool) => [tool.name, tool]));
+            this.version = (this.version ?? 0) + (isSame ? 0 : 1);
             this.stopped = undefined;
+            if (isRestart) {
+                this.onRestart(this, tools);
+            }
             return connection;
         } catch (err) {
             const reason = err instanceof Error ? err.message : String(err);
@@ -759,14 +791,16 @@ export class McpServerManager {
         const found = await Promise.all(
             [...registry.getServerConfigs()].map(async ([serverId, config]) => {
                 const secrets = this.secretsFor(serverId, config, lookup);
-                const source = new McpSource(serverId, config, cwd, secrets);
+                const source = new McpSource(serverId, config, cwd, secrets, (restarted, tools) =>
+                    registry.replace(serverId, restarted.offer(tools)),
+                );
                 try {
                     const tools = await source.start();
                     this.running.set(serverId, source);
                     if (isPrivacyUnknown(config, tools)) {
                         this.privacyUnknown.add(serverId);
                     }
-                    return { serverId, source, tools };
+                    return { serverId, offered: source.offer(tools) };
                 } catch (err) {
                     const reason = err instanceof Error ? err.message : String(err);
                     this.failures.set(serverId, source.stopped ?? reason);
@@ -777,17 +811,9 @@ export class McpServerManager {
         );
 
         // Configuration mistakes, such as an unknown tier in agent_access, still stop the daemon
-        return found.flatMap((connected) => {
-            if (!connected) {
-                return [];
-            }
-            const { serverId, source, tools } = connected;
-            return tools.map((tool) => {
-                const descriptor = mcpToolToDescriptor(serverId, tool);
-                const invoker = (input: unknown) => source.call(tool, descriptor.shape, input);
-                return registry.register(descriptor, invoker, declaredBy(tool));
-            });
-        });
+        return found.flatMap((source) =>
+            source ? registry.connect(source.serverId, source.offered) : [],
+        );
     }
 
     async shutdown(): Promise<void> {

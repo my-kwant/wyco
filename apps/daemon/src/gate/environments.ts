@@ -16,7 +16,7 @@ import {
     type TaintLabel,
 } from "@wyco/core";
 import { z } from "zod";
-import { canonicalJson } from "../apps/revisions.js";
+import { canonicalJson, type EnvironmentIds } from "../apps/revisions.js";
 import type { CapabilityRegistry, RegisteredCapability } from "../sources/registry.js";
 import { confirmationForApp } from "./difc.js";
 import { projectJsonSchema } from "./projector.js";
@@ -310,44 +310,8 @@ export function environmentId(environment: unknown): string {
     return `env_${digest}`;
 }
 
-/** What a source or `wyco.yaml` can change. The rest is up to the app, whose updates are compared. */
-const TERMS = [
-    "source",
-    "shape",
-    "labels",
-    "effect",
-    "shows",
-    "input_schema",
-    "output_schema",
-    "input_limits",
-    "declared",
-] as const satisfies readonly (keyof CapabilityUse)[];
-
-export type ChangedTerm = (typeof TERMS)[number];
-
-/** A term of a use, to compare with another. What wyco guesses about a source is part of what it says. */
-function termToCompare(use: Omit<CapabilityUse, "asks">, term: ChangedTerm): string {
-    if (term !== "declared") {
-        return canonicalJson(use[term]);
-    }
-    const { labels, effect, assumed = { labels, effect }, declared } = use;
-    return canonicalJson([declared, assumed]);
-}
-
-/**
- * What is no longer as it was approved. `declared` is among it only if the source itself says
- * something else, and not if only the user's settings changed.
- */
-export function changedTerms(
-    approved: CapabilityUse,
-    registered: RegisteredCapability,
-    grant: ManifestCapabilityGrant,
-): ChangedTerm[] {
-    // Without its tier there is nothing to work out
-    if (!Object.hasOwn(registered.descriptor.tiers, grant.tier)) {
-        return ["shows"];
-    }
-
-    const current = useToSave({ ...termsOf(registered, grant), asks: approved.asks });
-    return TERMS.filter((term) => termToCompare(approved, term) !== termToCompare(current, term));
+export function environmentIds(environments: Environments): EnvironmentIds {
+    return Object.fromEntries(
+        Object.entries(environments).map(([name, environment]) => [name, environmentId(environment)]),
+    );
 }

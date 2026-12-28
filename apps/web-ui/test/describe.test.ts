@@ -169,16 +169,17 @@ describe("disclosure descriptions", () => {
         const app = manifest([{ id: "mail.inbox", tier: "full", used_by: ["view"] }]);
         const caps = capabilitiesOf([use()], new Map());
         assert.equal(reachOf(caps.get("mail.inbox")), "private");
-        assert.ok(factsOf(caps.get("mail.inbox")).includes("Its source is not running"));
+        assert.ok(factsOf(caps.get("mail.inbox")).includes("Its source doesn't offer it right now"));
         assert.equal(reachSummary(app, caps), "Private data, missing source");
     });
 
     it("says why an app can't be opened", () => {
         const closed = (over: Partial<AppSummary>) =>
-            whyClosed({ manifest: manifest([]), last_update_declined: false, approval_lost: false, ...over } as AppSummary);
+            whyClosed({ manifest: manifest([]), last_update_declined: false, approval_lost: false, paused_by: [], ...over } as AppSummary);
         assert.match(closed({}), /isn't finished/);
         assert.match(closed({ approval_lost: true }), /no longer has a record of what you allowed/);
         assert.match(closed({ approval_lost: true, last_update_declined: true }), /You declined/);
+        assert.match(closed({ paused_by: ["It wipes now"], last_update_declined: true }), /is paused.*It wipes now/);
     });
 
     it("makes hidden and reordering characters visible, and leaves ordinary text alone", () => {

@@ -510,7 +510,7 @@ describe("Apps with no record of what they were allowed (M7.5)", () => {
         assert.equal((await decline()).status, 200);
 
         const { gate, summary: later, plan, submit, approve } = daemon(stateDir);
-        await new SubmissionQueue(gate).prepareLost(APP_ID);
+        await new SubmissionQueue(gate).renew(APP_ID);
         assert.equal(gate.getApp(APP_ID)!.waiting, null);
         assert.equal((await later()).last_update_declined, true);
 

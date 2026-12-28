@@ -71,7 +71,7 @@ export interface RevisionSummary {
     number: number;
     created_at: number;
     origin: "submitted" | "imported";
-    status: "active" | "waiting" | "declined" | "previous" | "replaced" | "unfinished";
+    status: "active" | "waiting" | "declined" | "previous" | "replaced" | "unfinished" | "outdated";
     /** `policy` when it needed no more access, so nobody was asked. */
     decision: { outcome: "activated" | "declined"; by: "user" | "policy"; at: number } | null;
     view_check: ViewCheck | null;
@@ -108,6 +108,8 @@ export interface AppSummary {
     approved_access: AppAccess[] | null;
     /** The user approved it, but wyco no longer has a record of what for, so it can't run. */
     approval_lost: boolean;
+    /** What its sources say now that the user never agreed to. It is paused if there is any. */
+    paused_by: string[];
     frozen: boolean;
     approval_digest: string;
     props: Record<string, unknown>;
@@ -198,10 +200,15 @@ export interface ViewBundle {
     key: string;
 }
 
-export async function fetchViewBundle(appId: string): Promise<ViewBundle> {
+/** Null while the app is paused. */
+export async function fetchViewBundle(appId: string): Promise<ViewBundle | null> {
     const res = await fetch(`${DAEMON_URL}/apps/${encodeURIComponent(appId)}/view-bundle`);
     if (!res.ok) {
-        throw new Error(await res.text());
+        const answer = await res.text();
+        if (res.status === 409 && (JSON.parse(answer) as { code?: string }).code === "PAUSED") {
+            return null;
+        }
+        throw new Error(answer);
     }
     const key = res.headers.get("X-Wyco-View-Key");
     if (!key) {
@@ -210,7 +217,7 @@ export async function fetchViewBundle(appId: string): Promise<ViewBundle> {
     return { code: await res.text(), key };
 }
 
-/** Refused if the view with this key is no longer the one in use. */
+/** Refused if the view with this key is no longer the one in use, or the app is paused. */
 export async function openViewSession(appId: string, viewKey: string): Promise<string> {
     const res = await fetch(`${DAEMON_URL}/apps/${encodeURIComponent(appId)}/sessions`, {
         method: "POST",

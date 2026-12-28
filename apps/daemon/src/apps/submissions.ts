@@ -154,26 +154,27 @@ export class SubmissionQueue {
     }
 
     /**
-     * Builds an app again that the user allowed, when there is no longer a record of what they allowed
-     * it. It then waits for them like a new one. Does nothing if they have already answered.
+     * Builds an app again from its own source, if it can't run or be decided on because a source
+     * changed, or because the record of what the user allowed is lost. It then waits for them. If its
+     * code no longer fits, only an agent can help.
      */
-    prepareLost(appId: string): Promise<void> {
+    renew(appId: string): Promise<void> {
         return this.turns.run(appId, async () => {
-            const record = this.gate.getApp(appId);
-            const lost = record?.lost;
-            if (!lost || record.waiting || record.lastUpdateDeclined) {
-                return;
-            }
-
             try {
-                const environments = resolveEnvironments(lost.manifest, this.gate.registry);
-                const { files, unfinished } = await this.buildParts(environments, lost.sources, {});
+                const version = this.gate.versionToRenew(appId);
+                if (!version) {
+                    return;
+                }
+
+                const { manifest, sources, viewCheck, submittedBy } = version;
+                const parentId = this.gate.getApp(appId)?.active?.id ?? null;
+                const environments = resolveEnvironments(manifest, this.gate.registry);
+                const { files, unfinished } = await this.buildParts(environments, sources, {});
                 const problems = Object.values(unfinished).flat();
                 if (problems.length > 0) {
                     throw new Error(problems.join("; "));
                 }
-                const { manifest, viewCheck } = lost;
-                this.gate.submitUpdate(appId, { parentId: null, manifest, files, viewCheck });
+                this.gate.submitUpdate(appId, { parentId, manifest, files, viewCheck, submittedBy });
             } catch (err) {
                 const reason = err instanceof Error ? err.message : String(err);
                 console.error(`wyco daemon could not prepare "${appId}" to be allowed again: ${reason}`);

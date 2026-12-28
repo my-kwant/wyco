@@ -258,10 +258,15 @@ export class ApprovalBroker {
         return true;
     }
 
-    /** Takes back what a view was asking, or was allowed but had not done yet. */
-    withdraw(sessionId: string): void {
+    /**
+     * Takes back questions whose answer would no longer mean what the user was shown, and what they
+     * allowed that was not done yet.
+     */
+    withdraw(
+        isOver: (req: Readonly<Pick<StoredRequest, "kind" | "status" | "target" | "sessionId">>) => boolean,
+    ): void {
         for (const req of this.requests.values()) {
-            if (req.sessionId === sessionId && OPEN_STATUSES.has(req.status)) {
+            if (OPEN_STATUSES.has(req.status) && isOver(req)) {
                 this.finish(req, "expired");
             }
         }

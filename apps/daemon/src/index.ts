@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { serve } from "@hono/node-server";
+import { filter } from "rxjs";
 import { DiskAppStore } from "./apps/storage.js";
 import { WorkerSupervisor } from "./apps/supervisor.js";
 import { AuditLog } from "./gate/audit.js";
@@ -72,11 +73,11 @@ if (restored.length > 0) {
     console.log(`wyco daemon restored ${restored.length} persisted app(s) from ${stateDir}`);
 }
 
-for (const { app_id, capability_id, changed } of gate.changedAccess()) {
-    console.log(
-        `wyco daemon found that "${capability_id}" is no longer as "${app_id}" was approved for: ${changed.join(", ")}`,
-    );
-}
+gate.slots$.subscribe(({ appId, pausedBy$ }) => {
+    pausedBy$.pipe(filter((changes) => changes.length > 0)).subscribe((changes) => {
+        console.log(`wyco daemon paused "${appId}": ${changes.join("; ")}`);
+    });
+});
 
 const auth = new DaemonAuth({ stateDir });
 const devOrigins = process.env.WYCO_DEV_ORIGIN ? [process.env.WYCO_DEV_ORIGIN] : [];

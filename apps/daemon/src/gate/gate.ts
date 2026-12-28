@@ -28,6 +28,7 @@ import {
     fromEvent,
     map,
     of,
+    pairwise,
     ReplaySubject,
     share,
     takeUntil,
@@ -40,6 +41,7 @@ import {
     RevisionStore,
     canonicalJson,
     type AccessGrant,
+    type EnvironmentIds,
     type Revision,
     type RevisionDecision,
     type RevisionListing,
@@ -60,14 +62,18 @@ import { ApprovalBroker, ApprovalError } from "./approvals.js";
 import { AuditLog, POLICY, USER } from "./audit.js";
 import { agentCallPolicy } from "./difc.js";
 import {
-    changedTerms,
+    environmentIds,
     environmentToSave,
     resolveEnvironments,
     type CapabilityUse,
-    type ChangedTerm,
     type Environments,
 } from "./environments.js";
-import { diffManifestEscalation, traceGrants, type ComparedApp } from "./escalation.js";
+import {
+    changesAtSource,
+    diffManifestEscalation,
+    traceGrants,
+    type ComparedApp,
+} from "./escalation.js";
 import { projectValue } from "./projector.js";
 import { SlidingWindowRateLimiter } from "./ratelimit.js";
 import { SchemaValidator } from "./validator.js";
@@ -94,19 +100,24 @@ export interface AppRecord {
      * nothing is made up in place of the record: the user has to allow the app again.
      */
     lost: LostApproval | null;
-    /** The user turned down the latest update, and the agent has not sent another. */
-    lastUpdateDeclined: boolean;
+    /** What the latest update would have used, if the user turned it down. */
+    declined: EnvironmentIds | null;
 
     props: Record<string, unknown>;
     updatedAt: number;
 }
 
-export interface LostApproval {
-    /** Null for an app from before there were revisions. */
-    revisionId: string | null;
+/** A version of an app to build again from its own source, for the user to decide on. */
+export interface VersionToRenew {
     manifest: ApplicationManifest;
     sources: Partial<Record<ComponentName, string>>;
     viewCheck?: Revision["view_check"];
+    submittedBy?: Requester;
+}
+
+export interface LostApproval extends VersionToRenew {
+    /** Null for an app from before there were revisions. */
+    revisionId: string | null;
 }
 
 type ShownDecision = Omit<RevisionDecision, "access_from">;
@@ -117,8 +128,11 @@ export interface RevisionSummary {
     number: number;
     created_at: number;
     origin: Revision["origin"];
-    /** `unfinished` was saved before all its code was written, so it can never be approved. */
-    status: RevisionStatus | "unfinished";
+    /**
+     * `unfinished` was saved before all its code was written, so it can never be approved. `outdated`
+     * can't be decided on, because a source says something else now.
+     */
+    status: RevisionStatus | "unfinished" | "outdated";
     decision: ShownDecision | null;
     view_check: Revision["view_check"] | null;
     /** Missing when the saved files are damaged. */
@@ -141,13 +155,6 @@ export interface AccessOrigin {
     capability_id: string;
     /** Null when that is not known. */
     granted_by: Pick<RevisionSummary, "id" | "number" | "decision"> | null;
-}
-
-/** A capability in use that no longer means what the user approved. */
-export interface ChangedAccess {
-    app_id: string;
-    capability_id: string;
-    changed: ChangedTerm[];
 }
 
 export interface SubmitUpdateResult {
@@ -259,6 +266,14 @@ function isPrivileged(use: { labels: readonly CapabilityLabel[]; effect: Capabil
     return use.labels.includes("sensitive") || use.labels.includes("external") || use.effect !== "none";
 }
 
+function versionOf({ manifest, files, view_check: viewCheck, submitted_by: submittedBy }: Pick<
+    Revision,
+    "manifest" | "files" | "view_check" | "submitted_by"
+>): VersionToRenew {
+    const sources = { view: files.view?.source, watcher: files.watcher?.source };
+    return { manifest, sources, viewCheck, submittedBy };
+}
+
 function refTo({ id, number }: RunnableRevision): RevisionRef {
     return { revision_id: id, revision_number: number };
 }
@@ -297,7 +312,9 @@ export class WycoGate {
     /** Where the access of a revision came from, by its ID. */
     private readonly grants = new Map<string, AccessGrant[]>();
     /** Ending a session also withdraws the questions it was asking the user. */
-    private readonly sessions = new SessionRegistry(({ id }) => this.approvals.withdraw(id));
+    private readonly sessions = new SessionRegistry(({ id }) =>
+        this.approvals.withdraw(({ sessionId }) => sessionId === id),
+    );
     private readonly newSlots = new ReplaySubject<SlotProvider>();
 
     /** The slot of every app: those known now, then each new one. */
@@ -320,6 +337,19 @@ export class WycoGate {
         this.revisions = opts.store && new RevisionStore(opts.store.rootDir);
         this.environments = opts.store && new EnvironmentStore(opts.store.rootDir);
         this.notifyRateLimitPerMinute = opts.notifyRateLimitPerMinute ?? 30;
+        this.registry.changes$.subscribe((changed) => this.followSources(changed));
+    }
+
+    /** Cuts off what goes by what a source said before, and lets every app know. */
+    private followSources(changed: ReadonlySet<string>): void {
+        this.approvals.withdraw(
+            ({ kind, status, target }) =>
+                kind === "agent_call" && status === "awaiting_confirmation" && changed.has(target),
+        );
+        for (const record of this.apps.values()) {
+            record.environments = this.environmentsOrNone(record.plannedManifest);
+            this.slotOf(record.id).refresh();
+        }
     }
 
     /** Reloads previously persisted apps from DiskAppStore into memory. */
@@ -329,19 +359,12 @@ export class WycoGate {
         const restored: AppRecord[] = [];
 
         for (const item of persisted) {
-            let environments: AppRecord["environments"] = {};
-            try {
-                environments = this.generateEnvironments(item.plannedManifest);
-            } catch {
-                // Keep app recallable even if a referenced MCP server is currently offline
-            }
-
             const revisions = this.loadRevisions(item);
             if (!revisions) {
                 continue;
             }
 
-            const { active, waiting, lost, lastUpdateDeclined } = revisions;
+            const { active, waiting, lost, declined } = revisions;
             this.slotOf(item.id).publish({
                 active,
                 waiting: waiting && this.waitingUpdate(active, waiting),
@@ -350,10 +373,10 @@ export class WycoGate {
                 id: item.id,
                 lifecycle: lifecycleAtStart(item.lifecycle, active !== null),
                 plannedManifest: item.plannedManifest,
-                environments,
+                environments: this.environmentsOrNone(item.plannedManifest),
                 sources: item.sources,
                 lost,
-                lastUpdateDeclined,
+                declined,
                 props: item.props,
                 updatedAt: item.updated_at,
             });
@@ -370,7 +393,7 @@ export class WycoGate {
      */
     private loadRevisions(
         item: PersistedAppRecord,
-    ): (Pick<AppRecord, "active" | "lost" | "lastUpdateDeclined"> & { waiting: RunnableRevision | null }) | null {
+    ): (Pick<AppRecord, "active" | "lost" | "declined"> & { waiting: RunnableRevision | null }) | null {
         const { revisions } = this;
         if (!revisions) {
             return null;
@@ -381,6 +404,7 @@ export class WycoGate {
             const active = saved && this.runnableOrNull(saved);
             const proposed = revisions.waiting(item.id);
             const listings = revisions.list(item.id);
+            const [latest] = listings;
             const grants = listings.find(({ status }) => status === "active")?.decision?.access_from;
             if (saved && grants) {
                 this.grants.set(saved.id, grants);
@@ -389,7 +413,7 @@ export class WycoGate {
                 active,
                 waiting: proposed && this.runnableOrNull(proposed),
                 lost: active ? null : this.lostApproval(item, saved),
-                lastUpdateDeclined: listings[0]?.status === "declined",
+                declined: latest?.status === "declined" ? (latest.environments ?? {}) : null,
             };
         } catch (err) {
             if (!(err instanceof RevisionError)) {
@@ -440,12 +464,7 @@ export class WycoGate {
 
     private lostApproval(item: PersistedAppRecord, saved: Revision | null): LostApproval | null {
         if (saved) {
-            return {
-                revisionId: saved.id,
-                manifest: saved.manifest,
-                sources: { view: saved.files.view?.source, watcher: saved.files.watcher?.source },
-                viewCheck: saved.view_check,
-            };
+            return { ...versionOf(saved), revisionId: saved.id };
         }
 
         // Approved before there were revisions
@@ -471,6 +490,29 @@ export class WycoGate {
     /** What the calls of an app go by now, by capability ID. */
     accessInForce(app: RecordedApp): Map<string, CapabilityUse> {
         return accessInForce(app, this.registry);
+    }
+
+    /**
+     * The version of an app to build again and offer to the user, or null if there is nothing to
+     * offer: the update they were to decide on, or else what ran before, if a change in a source or a
+     * lost record keeps them from it. Not if they have already turned down the same access.
+     */
+    versionToRenew(appId: string): VersionToRenew | null {
+        const { active, lost, declined, slot } = this.mustGetApp(appId);
+        if (slot.waiting) {
+            return null;
+        }
+        if (slot.proposed) {
+            return versionOf(slot.proposed.revision);
+        }
+
+        const paused = active && slot.pausedBy.length > 0 ? versionOf(active) : null;
+        const version = lost ?? paused;
+        if (!version || !declined) {
+            return version;
+        }
+        const access = environmentIds(this.resolveAccess(version.manifest));
+        return canonicalJson(access) === canonicalJson(declined) ? null : version;
     }
 
     /**
@@ -538,7 +580,7 @@ export class WycoGate {
 
         const revision = this.saveRevision(record, update);
         const waiting = this.waitingUpdate(parent, revision);
-        record.lastUpdateDeclined = false;
+        record.declined = null;
 
         if (parent === null || waiting.reasons.length > 0) {
             record.updatedAt = Date.now();
@@ -700,24 +742,6 @@ export class WycoGate {
         return grants;
     }
 
-    /**
-     * Compares what was approved with what the sources and `wyco.yaml` say now. A source that is
-     * not connected says nothing, so its capabilities are left out.
-     */
-    changedAccess(): ChangedAccess[] {
-        return this.listApps().flatMap(({ id: appId, active }) => {
-            const grants = active?.manifest.capabilities ?? [];
-            const uses = Object.values(active?.access ?? {}).flatMap(({ capabilities }) => capabilities);
-            return grants.flatMap((grant) => {
-                // The same in every component that uses it
-                const approved = uses.find(({ id }) => id === grant.id);
-                const registered = this.registry.get(grant.id);
-                const changed = approved && registered ? changedTerms(approved, registered, grant) : [];
-                return changed.length > 0 ? [{ app_id: appId, capability_id: grant.id, changed }] : [];
-            });
-        });
-    }
-
     /** For each capability in use, which update gave the app that access. */
     accessOrigins(appId: string): AccessOrigin[] {
         const { active } = this.mustGetApp(appId);
@@ -760,11 +784,27 @@ export class WycoGate {
     private slotOf(appId: string): AppSlot {
         let slot = this.slots.get(appId);
         if (!slot) {
-            slot = new AppSlot(appId, (app) => this.accessInForce(app));
+            slot = new AppSlot(appId, {
+                accessInForce: (app) => this.accessInForce(app),
+                changesAtSource: (app) => changesAtSource(app, this.registry),
+            });
             this.slots.set(appId, slot);
+            this.withdrawPropsOf(slot);
             this.newSlots.next(slot);
         }
         return slot;
+    }
+
+    /** The user allowed new props for the view they saw, and not for one that takes its place. */
+    private withdrawPropsOf(slot: AppSlot): void {
+        slot.component$("view")
+            .pipe(pairwise())
+            .subscribe(([before]) => {
+                // Before there was a view, they could only be meant for the first one
+                if (before) {
+                    this.approvals.withdraw(({ kind, target }) => kind === "props" && target === slot.appId);
+                }
+            });
     }
 
     private recordOf(rest: Omit<AppRecord, "slot" | "active" | "waiting">): AppRecord {
@@ -885,7 +925,8 @@ export class WycoGate {
                 ...(propsSchema ? { props_schema: structuredClone(propsSchema) } : {}),
                 // The listed access is only proposed until the user approves it
                 ...(record.waiting ? { awaiting_approval: true } : {}),
-                ...(record.lastUpdateDeclined ? { last_update_declined: true } : {}),
+                ...(record.declined ? { last_update_declined: true } : {}),
+                ...(record.slot.pausedBy.length > 0 ? { paused_by: record.slot.pausedBy } : {}),
             };
         });
     }
@@ -901,7 +942,9 @@ export class WycoGate {
             id: record.id,
             lifecycle: record.lifecycle,
             frozen: record.active !== null,
-            last_update_declined: record.lastUpdateDeclined,
+            last_update_declined: record.declined !== null,
+            /** What its sources say now that the user never agreed to. It is paused if there is any. */
+            paused_by: record.slot.pausedBy,
             privileged: this.isRecordPrivileged(record),
             manifest: structuredClone(record.plannedManifest),
             sources: structuredClone(record.sources),
@@ -931,6 +974,15 @@ export class WycoGate {
             environments[environment.component] = generateComponentEnvironment(environment);
         }
         return environments;
+    }
+
+    /** None if a capability is not available, so that an app can still be read and updated. */
+    private environmentsOrNone(manifest: ApplicationManifest): AppRecord["environments"] {
+        try {
+            return this.generateEnvironments(manifest);
+        } catch {
+            return {};
+        }
     }
 
     getApp(appId: string): AppRecord | undefined {
@@ -977,7 +1029,7 @@ export class WycoGate {
             environments,
             sources: existing?.sources ?? {},
             lost: existing?.lost ?? null,
-            lastUpdateDeclined: existing?.lastUpdateDeclined ?? false,
+            declined: existing?.declined ?? null,
             props: existing?.props ?? {},
             updatedAt: Date.now(),
         });
@@ -1029,7 +1081,7 @@ export class WycoGate {
         const { revision } = this.updateToDecide(record, expectedDigest);
 
         this.revisions?.decline(appId, revision.id);
-        record.lastUpdateDeclined = true;
+        record.declined = environmentIds(revision.access);
         this.dropDeclinedDraft(record, revision);
         record.updatedAt = Date.now();
         this.persistApp(record);
@@ -1063,12 +1115,7 @@ export class WycoGate {
             watcher: active.files.watcher?.source,
             view: active.files.view?.source,
         };
-        try {
-            record.environments = this.generateEnvironments(active.manifest);
-        } catch {
-            // Its source may be offline. The agent gets new declarations when it plans again
-            record.environments = {};
-        }
+        record.environments = this.environmentsOrNone(active.manifest);
     }
 
     private updateToDecide(record: AppRecord, expectedDigest: string | undefined): WaitingUpdate {
@@ -1134,9 +1181,12 @@ export class WycoGate {
         return revision && access && !(access instanceof RevisionError) ? { ...revision, access } : null;
     }
 
-    private shownStatus(record: AppRecord, { id, status }: RevisionListing): RevisionSummary["status"] {
-        const canBeDecided = record.waiting?.revision.id === id;
-        return status === "waiting" && !canBeDecided ? "unfinished" : status;
+    private shownStatus(record: AppRecord, listing: RevisionListing): RevisionSummary["status"] {
+        const { id, status, environments } = listing;
+        if (status !== "waiting" || record.waiting?.revision.id === id) {
+            return status;
+        }
+        return environments ? "outdated" : "unfinished";
     }
 
     /** Null if there is no record of what one of them may use. */
@@ -1322,20 +1372,12 @@ export class WycoGate {
                 `Capability "${capabilityId}" has no runtime invoker attached`,
             );
         }
-        const { server_id: source, shape, input_schema: currentInput } = reg.descriptor;
-        if (source !== use.source || shape !== use.shape) {
-            return refuse(
-                "changed",
-                "CAPABILITY_CHANGED",
-                `"${capabilityId}" is no longer what this app was approved to use. The app has to be updated`,
-            );
-        }
 
         // What the source accepts now can differ from what was approved, and has to fit both
         const { user, app } = use.input_limits;
         const approvedCheck = this.validator.validateInput(use.input_schema, params.input, user, app);
         const inputCheck = approvedCheck.ok
-            ? this.validator.validate(currentInput, params.input)
+            ? this.validator.validate(reg.descriptor.input_schema, params.input)
             : approvedCheck;
         if (!inputCheck.ok) {
             // The errors can quote the input, so only the caller gets them

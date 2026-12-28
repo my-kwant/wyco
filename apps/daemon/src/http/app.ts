@@ -1,6 +1,6 @@
 import { bodyLimit } from "hono/body-limit";
 import { getCookie } from "hono/cookie";
-import { Subject } from "rxjs";
+import { startWith, Subject } from "rxjs";
 import { ProgramRunner } from "../apps/programs.js";
 import { SubmissionQueue } from "../apps/submissions.js";
 import { WorkerSupervisor } from "../apps/supervisor.js";
@@ -44,11 +44,11 @@ export function createDaemonApp(
     };
 
     // In the background, one at a time for each app. They wait for the user after that
-    for (const { id, lost } of gate.listApps()) {
-        if (lost) {
-            void context.submissions.prepareLost(id);
+    gate.registry.changes$.pipe(startWith(null)).subscribe(() => {
+        for (const { id } of gate.listApps()) {
+            void context.submissions.renew(id);
         }
-    }
+    });
 
     const app = newRoutes();
     app.onError(answerError);

@@ -121,8 +121,14 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
 
     const loadView = useCallback(async (appId: string) => {
         const bundle = await fetchViewBundle(appId);
-        // Closed while loading: stay closed
-        setViews((v) => (v[appId] ? { ...v, [appId]: { ...v[appId], bundle } } : v));
+        setViews((v) => {
+            const view = v[appId];
+            // Closed while loading: stay closed. Loaded twice: don't start it again
+            if (!view || (bundle && view.bundle?.key === bundle.key)) {
+                return v;
+            }
+            return { ...v, [appId]: { ...view, bundle } };
+        });
     }, []);
 
     const openView = useCallback(
@@ -162,6 +168,20 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
     const { apps, caps, pending, refresh } = daemon;
     const appMap = useMemo(() => new Map((apps ?? []).map((a) => [a.id, a])), [apps]);
     const nameOf = useCallback((id: string) => appMap.get(id)?.manifest.name ?? id, [appMap]);
+
+    // The view of a paused app is closed. Its tile stays, and says why
+    useEffect(() => {
+        const isClosed = (id: string, view: OpenView) =>
+            view.bundle !== null && (appMap.get(id)?.paused_by.length ?? 0) > 0;
+        setViews((v) => {
+            if (!Object.entries(v).some(([id, view]) => isClosed(id, view))) {
+                return v;
+            }
+            return Object.fromEntries(
+                Object.entries(v).map(([id, view]) => [id, isClosed(id, view) ? { ...view, bundle: null } : view]),
+            );
+        });
+    }, [appMap]);
 
     // Reopen the views from last time, once the app list is known
     const restored = useRef(false);
@@ -279,6 +299,7 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
 
     // --- Inbox and notifications ---------------------------------------------------------------
     const reviews = (apps ?? []).filter((a) => a.requires_reapproval);
+    const paused = useMemo(() => (apps ?? []).filter((a) => a.paused_by.length > 0), [apps]);
     const reviewApp = reviews.find((a) => a.id === reviewing);
     const notifications = daemon.notifications.filter((n) => n.at > (clearedAt[n.app_id] ?? 0));
     const unread = notifications.filter((n) => n.at > readAt && !muted.includes(n.app_id));
@@ -304,8 +325,14 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
 
     // Outside this tab: say who, never what, because it may show on a lock screen
     const announced = useRef(new Set<string>());
+    const pausedAtStart = useRef<string[] | null>(null);
     useEffect(() => {
+        const pauses = paused.map((a) => ({ id: `${a.id}:${a.paused_by.join()}`, name: a.manifest.name }));
+        if (apps) pausedAtStart.current ??= pauses.map(({ id }) => id);
         const fresh = [
+            ...pauses
+                .filter(({ id }) => !pausedAtStart.current?.includes(id))
+                .map(({ id, name }) => ({ id, at: Date.now(), text: `${name} is paused` })),
             ...waiting.map((r) => ({ id: `${r.id}:${r.status}`, at: r.created_at, text: "wyco is waiting for your answer" })),
             ...unread
                 .filter((n) => n.level !== "info")
@@ -316,7 +343,7 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
         if (!("Notification" in window) || Notification.permission !== "granted") return;
         const note = new Notification("wyco", { body: fresh[0]!.text, tag: "wyco" });
         note.onclick = () => window.focus();
-    }, [waiting, unread, desktopAlerts, nameOf]);
+    }, [apps, paused, waiting, unread, desktopAlerts, nameOf]);
 
     const toggleDesktopAlerts = async () => {
         if (desktopAlerts) return setDesktopAlerts(false);
@@ -340,12 +367,19 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
     }, [toastId, toastLevel]);
 
     // --- Actions -------------------------------------------------------------------------------
+    const review = (appId: string) => {
+        setPage("workspace");
+        setReviewing(appId);
+        requestAnimationFrame(() => document.querySelector(".main")?.scrollTo({ top: 0 }));
+    };
     const openApp = (app: AppSummary) => {
-        if (app.requires_reapproval && (!app.frozen || reviewing !== app.id)) {
-            setPage("workspace");
-            setReviewing(app.id);
-            requestAnimationFrame(() => document.querySelector(".main")?.scrollTo({ top: 0 }));
-        } else if (!app.frozen) {
+        const isPaused = app.paused_by.length > 0;
+        if (isPaused && app.has_view_bundle) {
+            // Its tile says why, and leads to the review
+            void openView(app.id);
+        } else if (app.requires_reapproval && (!app.frozen || reviewing !== app.id)) {
+            review(app.id);
+        } else if (!app.frozen || isPaused) {
             setError(whyClosed(app));
         } else if (app.has_view_bundle) {
             void openView(app.id, views[app.id]?.props ?? app.props);
@@ -374,7 +408,8 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
                 <div className="brand">wyco</div>
                 <ul className="apps">
                     {(apps ?? []).map((app) => {
-                        const review = app.requires_reapproval;
+                        const isPaused = app.paused_by.length > 0;
+                        const needsReview = app.requires_reapproval && !isPaused;
                         const count = unread.filter((n) => n.app_id === app.id).length;
                         return (
                             <li key={app.id}>
@@ -384,8 +419,9 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
                                     onClick={() => openApp(app)}
                                 >
                                     <span className="app-name">{app.manifest.name}</span>
-                                    {review && <span className="needs-you">Review</span>}
-                                    {!review && count > 0 && <span className="count" aria-label={`${count} new`}>{count}</span>}
+                                    {isPaused && <span className="stopped">Paused</span>}
+                                    {needsReview && <span className="needs-you">Review</span>}
+                                    {!isPaused && !needsReview && count > 0 && <span className="count" aria-label={`${count} new`}>{count}</span>}
                                     {app.watcher_running && <span className="running" title="Running in the background" />}
                                 </button>
                             </li>
@@ -497,6 +533,7 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
                                     onNotify={daemon.addViewNote}
                                     onChanged={refresh}
                                     onReload={() => loadView(id)}
+                                    onReview={() => review(id)}
                                 />
                             );
                         })}
@@ -515,14 +552,13 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
                     readAt={readAt}
                     muted={muted}
                     onReview={(id) => {
-                        setPage("workspace");
-                        setReviewing(id);
+                        review(id);
                         if (window.innerWidth <= 1100) setInboxOpen(false);
-                        requestAnimationFrame(() => document.querySelector(".main")?.scrollTo({ top: 0 }));
                     }}
                     onShowApp={(id) => {
                         const app = appMap.get(id);
-                        if (app?.frozen) void openView(id, views[id]?.props ?? app.props);
+                        if (app && app.paused_by.length > 0) openApp(app);
+                        else if (app?.frozen) void openView(id, views[id]?.props ?? app.props);
                         if (window.innerWidth <= 1100) setInboxOpen(false);
                     }}
                     onDecided={() => void refresh()}

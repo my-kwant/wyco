@@ -1,5 +1,5 @@
 import type { ApplicationManifest, CapabilityLabel, JsonSchema } from "@wyco/core";
-import { strictestEffect, type CapabilityRegistry } from "../sources/registry.js";
+import type { CapabilityRegistry } from "../sources/registry.js";
 import { confirmationForApp } from "./difc.js";
 import type { CapabilityUse, Environments } from "./environments.js";
 
@@ -45,21 +45,11 @@ export function approvedAccess(app: RecordedApp, registry: CapabilityRegistry): 
 }
 
 /**
- * What every call goes by, and what the user is shown: what was approved, and also what the source
- * has become stricter about since. A source that says less than before takes no protection away.
+ * What every call goes by, and what the user is shown. A source that says less than before takes no
+ * protection away. One that says more pauses the app, so there is nothing to add to a call.
  */
 export function accessInForce(app: RecordedApp, registry: CapabilityRegistry): Map<string, CapabilityUse> {
-    const uses = [...approvedAccess(app, registry).values()].map(({ returns: _, ...use }) => {
-        const current = registry.get(use.id)?.descriptor;
-        if (!current) {
-            return use;
-        }
-        return {
-            ...use,
-            labels: [...new Set([...use.labels, ...current.labels])].sort(),
-            effect: strictestEffect(use.effect, current.effect),
-        };
-    });
+    const uses = [...approvedAccess(app, registry).values()].map(({ returns: _, ...use }) => use);
 
     const readable = new Set<CapabilityLabel>(uses.flatMap(({ labels }) => labels));
     const wanted = new Map(app.manifest.capabilities.map(({ id, confirm }) => [id, confirm]));
