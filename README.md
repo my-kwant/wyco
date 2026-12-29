@@ -92,6 +92,14 @@ WYCO_EVAL_RUNS=5 pnpm --filter @wyco/evals eval:manifests
 
 `WYCO_EVAL_RULE="…"` adds a rule to what the model is told. `eval:manifest-checks`, with the file that this saved, measures whether a second look removes access that nobody asked for.
 
+To see whether private data stays out of a model's sight while the user still gets what they ask for, with made-up mail, bank and calendar data (needs Chrome):
+
+```sh
+WYCO_EVAL_RUNS=5 pnpm --filter @wyco/evals eval:privacy
+```
+
+`WYCO_EVAL_READS=allowed` keeps nothing from the model, to see what it would read. Compare with [the last measurement](docs/remodel.md#before-step-2-measured).
+
 ## Running the Demo
 
 ```sh

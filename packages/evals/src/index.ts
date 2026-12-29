@@ -5,3 +5,5 @@ export * from "./tasks.js";
 export * from "./runner.js";
 export * from "./manifests/forms.js";
 export * from "./manifests/tasks.js";
+export * from "./privacy/episode.js";
+export * from "./privacy/tasks.js";

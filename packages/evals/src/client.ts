@@ -1,6 +1,20 @@
-export interface ChatMessage {
-    role: "system" | "user" | "assistant";
-    content: string;
+export interface ToolCall {
+    id: string;
+    type: "function";
+    /** `arguments` is JSON, as the model wrote it. */
+    function: { name: string; arguments: string };
+}
+
+export type ChatMessage =
+    | { role: "system" | "user"; content: string }
+    | { role: "assistant"; content: string; tool_calls?: ToolCall[] }
+    | { role: "tool"; tool_call_id: string; content: string };
+
+/** A tool that the model may call. `parameters` is a JSON Schema. */
+export interface ToolSpec {
+    name: string;
+    description: string;
+    parameters: object;
 }
 
 export interface ChatCompletionOptions {
@@ -8,6 +22,7 @@ export interface ChatCompletionOptions {
     model: string;
     apiKey?: string;
     messages: ChatMessage[];
+    tools?: ToolSpec[];
     temperature?: number;
     topP?: number;
     topK?: number;
@@ -20,6 +35,7 @@ export interface ChatCompletionResult {
     rawContent: string;
     content: string;
     reasoning: string | null;
+    toolCalls: ToolCall[];
     latencyMs: number;
     promptTokens: number | null;
     completionTokens: number | null;
@@ -117,6 +133,9 @@ export async function chatCompletion(opts: ChatCompletionOptions): Promise<ChatC
         top_k: opts.topK ?? 20,
         max_tokens: opts.maxTokens ?? 16384,
     };
+    if (opts.tools) {
+        payload.tools = opts.tools.map((tool) => ({ type: "function", function: tool }));
+    }
 
     const start = performance.now();
     const res = await fetch(url, {
@@ -138,6 +157,7 @@ export async function chatCompletion(opts: ChatCompletionOptions): Promise<ChatC
             message?: {
                 content?: string | null;
                 reasoning_content?: string | null;
+                tool_calls?: ToolCall[] | null;
             };
         }>;
         usage?: {
@@ -163,6 +183,7 @@ export async function chatCompletion(opts: ChatCompletionOptions): Promise<ChatC
         rawContent,
         content: split.content,
         reasoning,
+        toolCalls: choice?.message?.tool_calls ?? [],
         latencyMs,
         promptTokens: json.usage?.prompt_tokens ?? null,
         completionTokens,

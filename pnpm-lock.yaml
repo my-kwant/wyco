@@ -331,6 +331,9 @@ importers:
       '@wyco/daemon':
         specifier: workspace:*
         version: link:../../apps/daemon
+      '@wyco/mcp-server':
+        specifier: workspace:*
+        version: link:../../apps/mcp-server
       rxjs:
         specifier: ^7.8.0
         version: 7.8.2

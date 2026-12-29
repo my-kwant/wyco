@@ -30,7 +30,7 @@ export { SlidingWindowRateLimiter } from "./gate/ratelimit.js";
 export { SchemaValidator } from "./gate/validator.js";
 export { createDaemonApp } from "./http/app.js";
 export { DaemonAuth } from "./http/auth.js";
-export { findBrowser } from "./preview/browser.js";
+export { Browser, findBrowser } from "./preview/browser.js";
 export { RenderChecker, type RenderReport } from "./preview/render-check.js";
 export { sampleFor } from "./preview/sample.js";
 export { McpServerManager, mcpToolToDescriptor } from "./sources/mcp-client.js";

@@ -277,6 +277,7 @@ Blocking keys inside each view instead would not be enough. An app that opens a 
 Found on 2026-12-28 and still open:
 
 * **Six connections.** A browser allows six connections to wyco at a time, over all its tabs. Each stream in an open view holds one, and so does the shell itself. With six of them open, everything else waits, your answers included.
+* **A limit can forbid every call.** If an app limits one input and adds `additionalProperties: false`, the fields it didn't list are refused, also those the call needs. wyco accepts the manifest, and the preview finds nothing wrong. Found on 2026-12-29, in [4 of 34 apps](remodel.md#before-step-2-measured) by a small local model.
 * **Programs stay off after a restart,** and an open view doesn't say so. It goes on showing the last value.
 * **A question that is open when wyco stops** reaches the app as "User denied".
 * **Ctrl-C twice** can leave a slow source running.
