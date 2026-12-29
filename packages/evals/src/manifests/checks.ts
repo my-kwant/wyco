@@ -81,7 +81,7 @@ async function runCheck(
     const task = MANIFEST_TASKS.find((t) => t.id === trial.task)!;
     const form = MANIFEST_FORMS[trial.form];
     const { manifest } = trial.attempts[trial.attempts.length - 1];
-    const { app } = readManifest(form, manifest, task.saved ?? {});
+    const { app } = readManifest(form, manifest, task);
 
     const messages: ChatMessage[] = [
         ...startingMessages(task, form),
@@ -90,7 +90,7 @@ async function runCheck(
     ];
     const reply = await chatCompletion({ ...llm, messages, timeoutMs: 240_000 });
     const checked = extractCodeBlock(reply.content, ["json"]);
-    const result = readManifest(form, checked, task.saved ?? {});
+    const result = readManifest(form, checked, task);
 
     return {
         check,
@@ -155,7 +155,7 @@ async function main() {
     const relevant = trials.filter((trial) => {
         const task = MANIFEST_TASKS.find((t) => t.id === trial.task)!;
         const { manifest } = trial.attempts[trial.attempts.length - 1];
-        const { app } = readManifest(MANIFEST_FORMS[trial.form], manifest, task.saved ?? {});
+        const { app } = readManifest(MANIFEST_FORMS[trial.form], manifest, task);
         return app && listChanges(app).length > 0;
     });
 

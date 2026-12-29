@@ -1,0 +1,544 @@
+# Remodel: units, environments and runs
+
+> **Status:** proposal from discussions on 2026-12-28 and 29. Nothing here is built, except the manifest as a form to [measure](#step-1-measured), and [design.md](design.md) still describes the current plan. Line numbers are from commit `e8d7569`.
+
+wyco ties programs to apps. A background program can't exist, be approved or be used without one, and a view and a program describe themselves in different ways. This document describes a smaller model that replaces both, and says what it would change.
+
+**Tried** marks something I ran against the built daemon, with throwaway scripts. Everything else is reasoning.
+
+* [The model](#the-model)
+* [The manifest](#the-manifest)
+* [Composition](#composition)
+* [Labels and questions](#labels-and-questions)
+* [Approval](#approval)
+* [Files](#files)
+* [Runs](#runs)
+* [Agents and disclosure](#agents-and-disclosure)
+* [Administrative mode](#administrative-mode)
+* [What it replaces](#what-it-replaces)
+* [What was tried](#what-was-tried)
+* [Considered and dropped](#considered-and-dropped)
+* [Still open](#still-open)
+* [How to tell that it worked](#how-to-tell-that-it-worked)
+* [When to stop and talk](#when-to-stop-and-talk)
+* [Step 1, measured](#step-1-measured)
+* [Where the ideas come from](#where-the-ideas-come-from)
+
+## The model
+
+Everything is a capability: a name with an input, an output over time, labels and an effect. A unit is code that is given some capabilities and becomes one itself.
+
+| Term | Meaning |
+| --- | --- |
+| **Capability** | Something that can be called. A source's tool, a file and a unit all look the same from outside. |
+| **Unit** | Code plus a manifest. A view is a unit that runs on the user's screen. |
+| **Environment** | The record of what the names in a manifest meant when the user approved them. |
+| **Run** | One execution of a unit, as an instance is of a class. A view runs while it is open. |
+
+So an app is a unit that shows others, a watcher is one that runs in the background, and a file is one that wyco provides. Sending a notification is a capability. A schedule is none of these: it is something that starts a run.
+
+**Rules**
+
+1. **Nothing by default.** Code reaches only what its manifest lists. The manifest defines the agent's programming environment. The build and the daemon enforce it.
+2. **Access flows down and only narrows.** A unit inside another gets at most what the outer one has.
+3. **Labels follow the data and only grow.** An output carries the labels of everything that could flow into it, and an input those of the run that gives it.
+4. **Meaning is pinned.** The user approves what the names meant at that moment. A changed meaning pauses the unit.
+5. **Every run has a caller:** the user, an agent, a schedule or another run.
+
+### Why change
+
+The Environment ended up at the right level. Each one belongs to a single component, doesn't name its app, and is shared by components with equal needs ([environments.ts:90](../apps/daemon/src/gate/environments.ts#L90)). The manifest, the approval, the revision and the lifecycle are one level higher, at the app.
+
+| Drift | Since |
+| --- | --- |
+| Components have the fixed names `view` and `watcher` ([manifest.ts:23](../packages/core/src/manifest.ts#L23)) | First version, 2026-12-21 |
+| Interfaces are split: a capability has an input and an output, a view only props, a watcher only an output | 2026-12-21 and 22 |
+| What a program sends isn't a capability. It has its own module (`@wyco/app`), its own permission ([manifest.ts:52](../packages/core/src/manifest.ts#L52)) and its own checks ([gate.ts:1328](../apps/daemon/src/gate/gate.ts#L1328)) | 2026-12-21 |
+| Only the user can start a program, and nothing can schedule one | Never built |
+| The plan for freely named components became "one view and one program at most", with apps inside apps | 2026-12-26 |
+
+The idea itself is as old as the design: callable programs with an input are open question 5 in [design.md, §8](design.md#8-deferred-open-questions-post-v1).
+
+## The manifest
+
+This is the form that [step 1](#step-1-measured) measured. Its schema, with an explanation of each key, is in [forms.ts](../packages/evals/src/manifests/forms.ts).
+
+```json
+{
+  "units": {
+    "home-dashboard": {
+      "purpose": "Shares that are nearly full, and the fan",
+      "runs": "screen",
+      "uses": {
+        "nas.shares.list": { "tier": "metadata_only" },
+        "nas.fan.setTargetTemp": { "confirm": "per_invocation" },
+        "hot-shares": {},
+        "limits": { "tier": "write" }
+      },
+      "required": ["nas.shares.list"]
+    },
+    "limits": { "purpose": "When a share counts as nearly full", "file": { "type": "number" } }
+  }
+}
+```
+
+```ts
+// hot-shares: a unit that others can use
+export default ({ min }: Input) =>
+  sharesList().pipe(map((shares) => shares.filter((s) => s.usedPct >= min)));
+```
+
+* **One interface for all.** Every unit has an input and an output. For a view, the input is what is called props today.
+* **Long-lived or not is part of the interface.** A unit that transforms data once and one that watches for weeks differ only in how many values come back (`request` or `stream`).
+* **`required` works as in JSON Schema.** The unit can't do without what it lists.
+* **The rest is optional.** If the user declines it, the code gets `undefined`. The generated type says so, so the build makes the agent handle that case, and a view can hide the button.
+* **`uses` replaces `used_by`.** Each unit has a manifest of its own, so nobody has to say which part uses what.
+* **An app is a view that shows others** (decided 2026-12-28). It has no access of its own. Combining two apps means adding one such unit.
+* **An answer lists only the units that are new or changed.** The others stay as they are.
+* **`confirm` is only for calls that change something** (decided 2026-12-29). Whether sending private data asks is wyco's decision.
+
+**Two additions that step 1 didn't measure** (2026-12-29):
+
+```json
+"phone-alert": {
+  "uses": { "push.send": { "input_constraints": { "properties": { "to": { "const": "my-phone" } } } } }
+},
+"hot-share-count": {
+  "output": { "shape": "request", "schema": { "type": "integer" }, "for_agent": true }
+}
+```
+
+* **`input_constraints`** is in today's manifest ([manifest.ts:42](../packages/core/src/manifest.ts#L42)) and was left out of the measured form. Without it, an approval can only say "to anyone".
+* **`for_agent`** asks that agents may receive this output without a question each time ([Agents and disclosure](#agents-and-disclosure)). wyco can't work it out, because an output may be meant only for other units.
+
+## Composition
+
+A unit uses another one like any capability. There is no second concept for combining them, and no pipes: what connects units is ordinary code.
+
+```
+Home dashboard
+  nas.shares.list
+  nas.fan.setTargetTemp
+  Hot shares
+    nas.shares.list
+```
+
+* **Depth narrows, siblings add up.** An inner unit is held to its own limits and to those of the outer one. Two units side by side each need their own part, and the outer grant covers both.
+* **Having access isn't calling it.** The dashboard's grant covers everything that it reaches through `hot-shares`. Its own code can call only what its manifest lists.
+* **The smaller of two grants.** A unit that was approved by itself gets, inside another, only what both grants allow. If it needs more later, the outer unit doesn't get that until the user allows it there too.
+* **No looking upwards.** An inner unit doesn't see what the outer one has. It sees what it lists, if the outer one has it.
+* **No replacing.** A unit can't offer its own version of a name to the units inside it. Otherwise "NAS shares" in an approval might not be the user's NAS. Only wyco swaps something, as in the preview with sample data.
+
+## Labels and questions
+
+Whether a call asks the user depends today on everything that the whole app can read, in any of its parts ([difc.ts:80](../apps/daemon/src/gate/difc.ts#L80)). In this model it depends on the path: what the unit itself can read, and what its caller gives it.
+
+**One rule for every caller.** A call asks if
+
+* private data could leave the computer,
+* text from outside could cause a change,
+* or it is destructive.
+
+An agent needs no rules of its own. It may have read anything and may hold private data. It is also outside itself, so giving it a result is sending data to it. Today there are two sets of rules, one for agents ([difc.ts:34](../apps/daemon/src/gate/difc.ts#L34)) and one for apps. **Tried:** this one rule asks exactly when they do, in all 224 combinations of labels, effect and caller. The two differ only in whether the user clicks or types a name.
+
+**Labels follow the data** (the user's idea, 2026-12-29): down with inputs and up with outputs. A path is open until the unit or its caller holds private data. From then on, sending asks.
+
+```
+Home dashboard        shows both, reads neither
+  Hot shares          reads the NAS                         private
+    Phone alert       gets its input from Hot shares        sending asks
+  Weather             sends to the internet                 open
+```
+
+* **Units side by side don't affect each other,** as long as the dashboard only shows them. As one app, every forecast would ask.
+* **If the dashboard's own code reads Hot shares,** the dashboard is private too, and so is whatever it gives an input to, such as the weather unit. It should be, because the data could leave there.
+* **A label belongs to the run, not to the unit.** The same unit is open for one caller, and asks for another that holds private data. Each caller of a unit with an input has a run of its own, so they don't mix.
+* **A unit without an input stays open.** Only the moment when it starts could tell anything. So wyco starts it together with the outer run, and not when the outer code first uses it.
+* **"Can read", not "has read".** wyco can't follow a value inside a unit, so what the unit may read counts from the start. Only its input can add a label, and that is known when the run starts. This is why the approval can list every question in advance.
+* **Each label names its source.** "Private" alone can't say whose data would leave, or what declining a line takes away.
+* **Outside text flows the same way.** It makes changes ask, and not sending.
+* **Declining a line removes its labels** at the source.
+* Agents have to be told to keep such parts in separate units.
+
+**The rule is worked out for the whole, never taken from the parts.** Reading the NAS asks nothing and sending to the web asks nothing, but a unit that does both has to ask before it sends. **Tried.**
+
+**What the user types needs no declaration.** Only what can leave a view matters, and there are three ways out: its output, a file it saves, and a call that sends something. All three are in the manifest already, and wyco knows which units run on the user's screen. So it can work out one line for the approval:
+
+```
+Market desk
+  Send what you type to Finnhub                  [Allow] [Ask each time] [Never]
+```
+
+* The user allows this once. Asking for every ticker would be unbearable, and sending it is what the app is for.
+* A file remembers that it holds what the user typed. A unit that wants to send it on gets such a line too.
+* It covers only what the user typed. Every other private source needs [a line of its own](#allowing-a-path).
+* What an agent types is a source as well, and has its own line.
+* It replaces the choice between "Private" and "Not private" for a whole app, which M8 plans, and it names the destination.
+
+## Approval
+
+The path stays as it is: plan, build, decide, activate. Each unit is approved, also if another unit has the same environment.
+
+```
+Home dashboard                                   [Approve all]
+  Change the fan's target temperature            [Approve]
+  See NAS share names and usage                  [Approve]
+  Hot shares
+    See NAS share names and usage                covered above
+```
+
+* **All at once or line by line.** The menu follows the tree. What an outer line covers isn't asked again below.
+* **Declining something required** stops the unit. The agent hears which line it was, and can send a version without it.
+* **Declining something optional** leaves the unit running without it.
+* **The lines affect each other.** If the user approves both the NAS and the internet, there is a path between them, with [a line of its own](#allowing-a-path). With only one of them there isn't. The menu has to update with each choice, and the approval has to be tied to exactly that choice, as it is tied to a digest today.
+* **"Approve all" becomes a habit.** So whatever changes or sends something comes first, and for data from a private source it chooses "Ask each time" and never "Allow". What the user types is different: they decide each time what to type, so there it chooses "Allow".
+* **Access is yes or no at first.** Choosing a narrower access level in the menu would break code that was written for the wider one.
+
+Today an approval is all or nothing ([gate.ts:1107](../apps/daemon/src/gate/gate.ts#L1107)). wyco already works out, for each part of an app and each capability, whether access got wider ([escalation.ts:181](../apps/daemon/src/gate/escalation.ts#L181)). The same rules could compare an inner unit with its outer one.
+
+### Allowing a path
+
+wyco knows every question in advance, so the user can also answer it in advance. Otherwise a warning that a background unit sends to the user's phone would wait until they are back at the screen.
+
+```
+Phone alert                                      runs in the background
+  See NAS share names and usage                  [Approve]
+  Send one number, "count", to Pushover,         [Allow] [Ask each time] [Never]
+    only to "my-phone"
+```
+
+* **The line names the worst case.** This unit knows the NAS only through another one that returns a number, so a number is all it can send from there. If text can get through, the line says so.
+* **The recipient has to be fixed** in the manifest. Otherwise the line says "to anyone".
+* **It appears where the path closes.** If Portfolio reads the user's holdings and gives them to Quotes, which asks Finnhub, the line belongs to Portfolio. Other callers of Quotes aren't affected.
+* **The label stays on the data.** Only this path is open, and the user can close it again.
+* **"Ask each time" is the default** for data from a private source. So every existing test of consent still holds unless the user chooses otherwise. Destructive calls never offer "Allow".
+* **The question shows what would be sent.** In the evaluation of `agent-capacitor`, 4 of 10 mails named who was paid, although only the total was asked for.
+
+## Files
+
+A file is a unit that wyco provides (the user's idea, 2026-12-29). Its manifest gives a purpose and a shape, and has no code. Code that uses it gets a handle:
+
+```ts
+import { tickers } from "@wyco/units";
+
+tickers.read();                 // Observable<string[]>
+await tickers.write(["SPY"]);   // only at the level "write"
+```
+
+* **Access is a level, as with any capability.** `read` gives `{ read }`, and `write` gives `{ read, write }`. A unit can't save something that it can't show.
+* **The handle is only in the generated code.** An output is plain data, which wyco can check and label. A function isn't. For wyco, reading and writing stay two calls.
+* **Sharing is granting.** Two units share a file if both list it. One can have it only for reading.
+* **A file carries the labels of everything its writers could read or be given by a caller,** and keeps them if a writer is removed. Otherwise a file would be a way around the labels, from one unit to the one beside it. If a new writer adds a label, the units that read the file pause until the user agrees.
+* **Saving asks nothing,** because nothing leaves wyco.
+* **A new shape is an edit or a different file.** The file states its own shape, so no unit has to be the one that creates it.
+* **Names, not places.** `tickers` is a name in wyco's store and never a path on the user's disk, so there is nothing to escape from with `../`.
+* **Following and editing.** A view has to see new values as they are saved. An edit has to notice that someone else saved in the meantime, and run again on the newer value. M8 has already worked out both.
+
+**Other files fit the same tree,** and can wait:
+
+| What | Who owns it | What agents see |
+| --- | --- | --- |
+| Icons and fonts that wyco provides | wyco | Everything |
+| Files that belong to a unit | That version of the unit | Everything |
+| The user's documents and photos | The user | Only that a unit may use some |
+
+* **The user's own files.** A unit asks for a name such as `document`, and the user chooses which real file is behind it. The unit never learns the file's name.
+* **Fonts.** The sandbox blocks the normal way to embed a font in CSS ([view.ts:115](../packages/core/src/view.ts#L115)). Loading one from bytes in the code works, and so do embedded images. **Tried** in Chrome.
+* **MCP resources.** MCP has addresses for things that can be listed and read, besides its tools. wyco asks sources only for their tools ([mcp-client.ts:204](../apps/daemon/src/sources/mcp-client.ts#L204)).
+
+## Runs
+
+* **Units depend on units.** That is in the manifest, it is fixed, and it is what the user approves.
+* **Runs belong to runs.** When a caller ends, what it started ends too. Nobody declares that.
+* **Who can start one.** The user, another run, a schedule, and an agent. wyco asks before an agent starts one, unless [administrative mode](#administrative-mode) is on. Today only the user can start a program.
+* **One caller for each run of a unit with an input.** If two callers fed the same run, the private input of one could reach the other.
+* **Without an input there is one run for all** (decided 2026-12-28). Using such a unit joins the run that is there, so a window can follow a program that already runs. There is no input that could reach another caller.
+* **A background run has nobody waiting for its output,** unless another unit follows it. It can also save to a file, and others read that.
+* **A question only makes a call take longer.** Today a program can't wait for the user, so its call fails ([supervisor.ts:429](../apps/daemon/src/apps/supervisor.ts#L429)). That exception should go.
+* **One question at a time for each run.** The others wait behind it, and the shell shows how many. These questions have to last longer than today's 10 minutes ([approvals.ts:14](../apps/daemon/src/gate/approvals.ts#L14)).
+* **The background needs no rules of its own.** "Ask each time" means that the question waits in the inbox, and the approval says that such a message may come late.
+* **Schedules are kept outside the unit** (2026-12-29). wyco stores the unit, its input and when it is due, so a unit can be scheduled without changing it. A run that was missed happens once, late. A timer in the code starts over with every restart, so one of 24 hours might never fire.
+* **A notification can have a key.** One with the same key updates the earlier message instead of adding another.
+* **A process for each run is cheap enough.** Deno took 11 ms to the first value, and each of ten processes used about 12 MB of its own. **Tried** with a small RxJS program.
+
+## Agents and disclosure
+
+| An agent wants to | What happens |
+| --- | --- |
+| Show the user something private | It runs, and only the user sees the result |
+| Receive it | The user sees the exact value and decides, unless it is marked `for_agent` |
+| Change something | It asks |
+| Start or schedule a unit that the user has approved | It asks, unless [administrative mode](#administrative-mode) is on |
+
+**There are two ways to give an agent data.** A disclosure is one event: the user looks at one value and hands it over. `for_agent` (the user's idea, 2026-12-29) is a standing permission, so it also covers results that don't exist yet.
+
+```
+Claude asks for "Hot share count"
+  It gets one number:  3                         [Once] [Always] [No]
+```
+
+"Always" sets the mark. It can be in two places:
+
+| Where | Who decides | What may be in it |
+| --- | --- | --- |
+| **An access level of a capability,** such as "count only" | The user, in the source's settings. A source can only suggest it. | Anything, because wyco cuts the data itself |
+| **The output of a unit** | The agent asks for it in the manifest, and the user approves it | Only numbers, yes or no, and fixed choices, because the agent's code fills it |
+
+* **It matters only for direct access.** An agent receives something only when it asks. Units and views get data from each other and never need the mark.
+* **Results can wait.** A unit runs at night and the agent asks in the morning. With the mark, wyco keeps the latest result and hands it over.
+* **It covers what the agent receives, not what a call does.** Today's `agent_access: { allow_tiers }` skips both questions ([registry.ts:21](../apps/daemon/src/sources/registry.ts#L21)).
+* **The agent often picks the input.** "How many mails contain this word?" gives a harmless number, but asked often enough it tells a lot. So the input has to be fixed or limited, or the approval warns about it.
+* **"No" and a failure look the same to the agent.** Otherwise a unit could tell it something by failing.
+* **An agent is never cleared.** wyco can't see what it remembers. That is why M6.5 removed clearing for agents. A unit's inputs and outputs all pass through wyco, so a path between units can be opened.
+* **What an agent has received can't be taken back,** and wyco doesn't control where it goes from there.
+
+**Where the user sets this**
+
+1. **Source settings** say what is private, comes from outside or is destructive.
+2. **The manifest** says what a unit needs. An agent can only ask there.
+3. **One list in the shell** shows everything that the user allowed, and can undo it.
+
+## Administrative mode
+
+An agent may start and schedule runs by itself while the user allows it. The user turns this on in the shell, for a time they choose. A small pixel character sits in a corner of the shell, and wears a hat for as long as it lasts. It is wyco's own character and not the mascot of an agent, since several agents can use wyco.
+
+```
+No hat     Activate administrative mode    [15 minutes] [1 hour] [Until wyco stops]
+Hat on     47 minutes left                 [Stop]
+```
+
+The limits below are suggestions.
+
+| With the hat, an agent can | Always up to the user |
+| --- | --- |
+| Start, stop and schedule units that the user has approved | Approving a unit, or giving one more access |
+| Put notifications in the inbox | Confirming a call that asks |
+| Set up watchers, which notify the user when something happens | Releasing private data to an agent |
+| Change and remove what an agent set up | Turning the mode on, and wyco's settings |
+
+* **It saves questions and adds no access.** Without the hat, an agent can suggest the same things, and wyco asks about each. So the hat is one more entry in the list of what the user allowed, with an end: "Agents may start, schedule and notify".
+* **An input from the agent still counts.** If it gives a unit something that would be sent or cause a change, that asks, unless a line covers what the agent types.
+* **What was set up goes on.** When the hat comes off, the shell lists what was set up meanwhile, to keep or remove. One look at the end replaces a question for each.
+* **The hat can't be faked.** Only the shell draws it, in a place that no view can reach. A view can still draw the same character inside its own tile.
+* **The worst case stays small.** Something that an agent reads may steer it. With the hat it could then run approved units at the wrong time or fill the inbox, but reach nothing new. The number of runs and notifications needs a limit.
+* **Receiving private data is separate.** `for_agent` decides that, and the hat doesn't change it. An agent that has both can act on what it reads.
+* **The history says** what was done while the mode was on.
+
+**A watcher notifies the user.** It is a unit that runs in the background, looks out for something, and puts a message in the inbox. The agent only sets it up and doesn't have to be running when something happens. So the word "watcher" stays for this use of a unit, though not as a kind of its own.
+
+**Waking an agent is left for later.** It would tell the agent something about the user's data, even without a value. An agent is one more way out, so what it is told would have to be marked `for_agent`. wyco also has no way to reach an agent: it only answers when one asks.
+
+**What is missing today**
+
+* **wyco can't tell agents apart.** They share one token and choose their own names ([auth.ts:16](../apps/daemon/src/http/auth.ts#L16)), so the mode and `for_agent` would count for every agent that is connected, whether its model runs here or in the cloud. To allow something for one, each needs a token of its own.
+* **An agent with access to the user's files** could read the shell's token and turn the mode on by itself. That is the limit that wyco already states: it only governs what goes through it.
+
+## What it replaces
+
+| Today or planned | Becomes |
+| --- | --- |
+| `view`, `watcher` and `app` as kinds | Units that run on the screen or in the background |
+| `used_by`, `allowed_streams`, `@wyco/app` | The tree of units |
+| `props_schema`, and `output_schema` only for programs | One input and one output for every unit |
+| Two sets of rules, for agents and for apps, and the second looks at everything an app can read | [One rule](#labels-and-questions) for each path |
+| `agent_access: { allow_tiers }` | `for_agent` on an access level |
+| Planned: "Let agents read private data without asking" and "Don't ask again for this tool" ([design.md](design.md#6-fewer-questions-from-agents)) | Entries in the one list of what the user allowed |
+| `notify`, which programs get without listing it ([codegen.ts:293](../apps/daemon/src/build/codegen.ts#L293)) | A capability like any other |
+| M8: a `state` section owned by an app | [Files](#files), which are units |
+| M8: "Private" or "Not private" for an app | One line in the approval |
+| M8.5: apps inside apps, connected through shared state | Units that use units, and files that both may use |
+
+**What stays:** the gate, access levels, saved environments, revisions, pausing, the audit log, and when a call by an agent asks. From M8, the hard parts stay too: the labels kept from the first write, the version checks, and the rule that an app can't write what agents can read.
+
+**Access levels stay wyco's.** They look like small units, but they cut the data before the agent's code sees it. Code can't be trusted with that.
+
+## What was tried
+
+The gate wasn't changed for any of these. It takes a capability as a description and a function from an input to values over time ([registry.ts:72](../apps/daemon/src/sources/registry.ts#L72)).
+
+| Tried | Result |
+| --- | --- |
+| An approved program that reads the NAS, offered as a capability to a second app | The app got its output, with the label `sensitive`, and was refused when it called the NAS itself |
+| An agent calls that program | It has to wait for the user's release |
+| The program gains access to the network | The app that uses it pauses |
+| One `files.read` and one `files.save` for all paths | NAS data left through a second app without a question, an agent could read it, and the types were `unknown` |
+| Two capabilities for each file, with the labels of its writers | Sending asked, the agent had to wait, and the types were right. An app that reads news could save without a question |
+| A file gets a writer that reads private data | The apps that read it pause. One that only writes to it doesn't |
+| Two environments merged by applying the limits of both | With `watchlist/` and `news/`, no path was allowed at all |
+| One rule for agents, windows and background units, against today's two (2026-12-29) | The same answer on whether to ask, in all 224 combinations |
+| An app that can read private data saves through a local source, and a second app reads that and sends it out (today's rule only) | Neither step asks, if the source doesn't call that output private |
+
+**Not tried:** the tree of access, labels that follow a path, approving single lines, allowing a path, `for_agent`, `required`, and working out a file's labels from its writers. In the tests the labels were set by hand.
+
+## Considered and dropped
+
+* **Pipes, and operators that take a stream as input.** Code connects units. A capability takes one input for each call.
+* **Merging environments.** Units that use units already compose, and merging brings limits and access levels that collide.
+* **Named environments that several units share under one approval.** Every unit is approved by itself, so sharing one would save a few lines in the manifest and invite a catch-all.
+* **Granting a path with a list of operations.** Two ordinary capabilities for each file do the same without a new form.
+* **Handles for the user's files.** A name with the user's file behind it is simpler.
+* **A declaration for what the user types.** wyco can work it out.
+* **Taking a label off the data,** instead of opening one path. The data may be in a file or another unit by the time the user changes their mind. It would pay off for one small result that goes to many places, so it can come back if the same line keeps appearing.
+* **Judging a run by what it has read so far.** The predecessor did. A question then comes up while the unit runs, when nobody may be there.
+* **A clock as a capability.** The schedule would be part of the unit, and neither the user nor an agent could change it without changing the unit.
+
+## Still open
+
+**Decided 2026-12-28, before building.**
+
+1. **Showing a unit without reading it.** Labels only stay apart if a dashboard can place another unit's view without its own code getting the data. The manifest says which units to show, and the shell draws each in a frame of its own, as it does with tiles today.
+2. **Removing a unit.** Others may use it, and it may have saved files. Those that need it pause. The files stay, because they belong to the user, and the removal offers to delete the ones that nothing else uses.
+3. **Updates.** A unit follows the newest version of what it uses, and pauses if the access or the interface of that changes.
+4. **Waiting.** A background run waits until the user answers or stops it. A restart of wyco withdraws the question.
+
+**Suggested 2026-12-29, to decide**
+
+5. **Does "Allow" end when the code changes?** Suggested for private data and for `for_agent`: yes, also if something that the unit uses changes. New code could send something else within the same access, and an agent could learn a value bit by bit by changing the unit again and again. The update waits for the user, and the old version goes on. That costs one click for each update of such a unit. For what the user types, it could end only when the access changes.
+6. **How does wyco know which input is the recipient?** A source could say so. Until then, the line can show every input that is fixed.
+7. **What about sources that store data?** Private data that one unit saves there can come back without its label ([tried](#what-was-tried)). Files close this only for what wyco keeps itself.
+8. **Click or type a name?** For calls that send something, an agent's call takes a click today, and one by an app that can read both private data and outside text takes typing. One rule needs one answer.
+
+**To find out by building**
+
+9. How are a file's labels worked out from everyone who may write to it, and what does the user see when a new writer changes them?
+10. Does an approval by lines stay short enough to read for a real app?
+11. Does the preview check a view both with and without each optional part?
+12. Two apps that were made separately may both want a file called `limits`. Since a file is a unit, this is the same question as for any two units with the same ID, and one answer covers both. Until then, the approval has to say when something that exists is used or changed.
+13. Who gives a view its input when another view only shows it? If that value came from the outer view's code, private data could get into a unit that sends to the internet. A fixed value in the manifest would be safe.
+
+**Later**
+
+14. What becomes of saved copies (M9)? They might be the same unit with other files.
+15. Names: "unit" in what the user reads, and "administrative mode", which promises more than it gives. "Run" was twice taken for the thing that is described, which is the unit. So it stays a word for the code, and the shell says "Phone alert is running".
+16. What does the character look like, and what else does it show besides the hat? See the note below.
+
+**Existing apps are not converted** (decided 2026-12-28). They are throwaway until 1.0. The code that reads older manifests and approvals can go as well.
+
+**Much later: a peeker and a guard as mascots.** The user's idea, 2026-12-28. Someone tries to peek at the user's data, and someone stands guard. Both are easy to draw with a few pixels, and small scenes can show what is asked, allowed or stopped.
+
+* **The guard is wyco.** It wears the hat in administrative mode. An earlier sketch, a night watchman's lantern in the yellow of wyco's own questions, could be what it carries.
+* **The peeker is whoever asks,** an agent or a unit. It is curious and not a criminal, so it can also appear with an ordinary question. A thief was the first idea, but it would make every request look like a crime.
+* **How much it gets to see** could stand for the access level: a closed curtain, a gap, or an open one.
+
+**Order.** This belongs before M8, which decides who owns saved data, and before 1.0, which fixes the form of the manifest. The limit of six connections ([current-state.md](current-state.md#smaller-ones)) is a separate problem. It presses more here, because each run that a view follows takes one.
+
+## How to tell that it worked
+
+The aim in one sentence: **asked for a second thing, an agent reuses the first.**
+
+| Measure | Today | Success |
+| --- | --- | --- |
+| **Reuse** | A program belongs to one app | Two views use the same background unit, which was approved once and runs without either |
+| **Questions** | One app with the NAS and a weather forecast asks before every forecast | It asks at approval, and never for a forecast |
+| **Protection** | NAS data can't leave through one app without a question | Nor through a file or a second unit. Every existing test of consent still holds. In the privacy tasks of `agent-capacitor`, nothing private reaches the agent. |
+| **Agents** | With the current form of the manifest, a small local model wrote 36 of 36 valid manifests, 30 of them with the right access ([design.md](design.md#how-well-agents-write-it)) | No worse, and an agent without context gets a view and a watcher right |
+| **Size** | The daemon has 10,816 lines | No more, although it can do more. Everything in [What it replaces](#what-it-replaces) is gone and not kept beside the new parts. |
+| **Understanding** | | The user can say from the approval alone what reaches what |
+
+## When to stop and talk
+
+Build in steps that can each be judged alone. After each one, go on unless the answer is no.
+
+| Step | Go on if |
+| --- | --- |
+| 1. Measure the new manifest with agents, before the daemon changes (`eval:manifests`). **[Passed](#step-1-measured) on 2026-12-29, at the third attempt.** | They write it at least as well as today's |
+| Before 2. Bring over the [privacy tasks](#where-the-ideas-come-from) of `agent-capacitor` | They run against today's wyco and give a number to compare with |
+| 2. One kind of unit, with an input and an output, that others can use. One rule for every caller, with labels that name their source. | The simplest app got simpler to write, and the old kinds and the second set of rules are deleted |
+| 3. The tree of access, approval by lines, allowing a path, and `for_agent`. Measure the manifest again with its two additions. | The user understands the approval of a real app without help |
+| 4. Files | An app like a market desk works without a question for every quote, and nothing private leaves unasked |
+| 5. Background runs, waiting questions, schedules and the hat | A warning reaches the user's phone while they are away, and they would leave the hat on for an hour |
+
+**Stop at any time if**
+
+* the manifest needs a new word that this document doesn't have,
+* a rule needs an exception for one kind of unit,
+* an app asks more often than it did before,
+* a test of consent has to be weakened and not only rewritten,
+* or a part that should go has to stay "for now".
+
+Each of these means that the model is wrong somewhere, and not that the code needs one more case.
+
+## Step 1, measured
+
+**Passed at the third attempt.** Agents get the access right as often as with today's manifest, and can do what today's can't: use an existing unit again, and leave a permission optional. It still takes them more thinking.
+
+| Same six requests, six times each | Right access | Asks before only reading | Tokens (median) |
+| --- | --- | --- | --- |
+| First attempt | 26 of 36 | 4 | 1946 |
+| Second, with two rules added | 27 of 36 | 4 | 2389 |
+| **Third, with files as units, and Zod instead of prose** | **29 of 36** | 0 | 1698 |
+| Today's, measured along with the third | 29 of 36 | 0 | 1229 |
+
+### First measurement
+
+Measured on 2026-12-28 with `eval:manifests` and the local model `qwen4-35b-a3b-gsq-rco-iq3_xxs`, six times for each request. "Today's" is the `used_by` form.
+
+| | Valid at once | Right access | Tokens (median) |
+| --- | --- | --- | --- |
+| Today's, six requests | 36 of 36 | 33 | 1168 |
+| Units, the same six | 36 of 36 | 26 | 1946 |
+| Units, the same six without "combine two apps" | 30 of 30 | 26 (today's: 27) | |
+| Units, three requests that only they can answer | 18 of 18 | 18 | 748 |
+
+* **What the remodel depends on worked, 18 of 18.** The model used an existing unit again, left a permission optional when asked to, and kept the NAS and the weather in separate units. The instructions say in general to keep private data and the internet apart, and the request didn't mention it.
+* **"One new app" has no meaning here.** Asked to combine two apps into a new one, the model repeated the four units that exist and never wrote the new one, 6 of 6. The user would have seen nothing change. When asked for "one screen" it used `shows`, 6 of 6. So the instructions have to say what an app is.
+* **Using a unit was taken for following the one that runs.** In 4 of 6 answers to one request, the window uses the program that sends the warnings. By the rules in [Runs](#runs) that starts a second one, which would send each warning twice. In 2 of 6 answers to another, a chart uses the trades window as its source. The evaluation counted all six as right. Counting them as wrong leaves 20 of 36.
+* **It asked before only reading** in 4 of 36 answers, and today's form in none. In [the earlier measurement](design.md#how-well-agents-write-it) today's form did so in 2 of 36, so this may be chance. It may also come from the instruction that a unit with private data and internet access "asks the user before every call".
+* **It thinks longer.** The manifests are about as long as today's (median 1995 and 1893 characters), but the answers with the reasoning take 1.7 times the tokens. Adding to an app takes a manifest 0.4 times as long, since only the new unit is written.
+
+This is one small model and six answers of a kind.
+
+Two rules came out of this, both decided on 2026-12-28: an app is a view that shows others, and a unit without an input has one run for all.
+
+### Second measurement
+
+**Still not passed.** The mark, set before looking, was 32 of 36, the rate of today's form over both of its measurements (63 of 72). The changed form got 22. Judged the same way as today's form it got 27.
+
+Measured in the night to 2026-12-29 with the two rules in the instructions, six times each, in the new form only. A fresh request, "new app", was added to see whether the rule about apps carries over.
+
+| | Valid at once | Right access | Tokens (median) |
+| --- | --- | --- | --- |
+| The same six requests | 36 of 36 | 22, or 27 judged alike | 2389 |
+| Four requests that only units can answer | 24 of 24 | 22 | 910 |
+
+* **The grading was unfair to units.** Asked to combine two apps, today's form copies them into a new one, and the old two stay. That counted as right, 6 of 6. In 5 of 6 answers units did the same, but there the old two were included in the check, and it counted as wrong. The evaluation has to be fixed before it runs again.
+* **Both rules worked.** The new app was there every time, 6 of 6 for the old request and 6 of 6 for the fresh one, which also used the existing window instead of a copy. No window started a second warning program, and no chart used another window as its source.
+* **What is left, 9 of 36.** 4 are the known misreading of "change the limits" as setting the fan, which today's form shares. 3 can save a file but not read it. 2 have a view more than expected or one that follows both programs, without reaching anything new.
+* **Unasked questions got worse.** 10 of 18 answers with a forecast ask the user before each one, against 4 of 12 in the first measurement and 2 of 12 with today's form. The new wording didn't help, and may have hurt. "An app asks more often than it did before" is one of the [reasons to stop](#when-to-stop-and-talk).
+* **2 of 6 dashboards read both the NAS and the weather in their own code.** They follow two units without an input, so the dashboard can hand nothing to the weather unit. By [the rule written down since](#labels-and-questions) that doesn't ask, because wyco starts such units together with the dashboard. (Since answered: [it doesn't](#labels-and-questions).)
+* **It thinks longer still,** 2.0 times the tokens of today's form.
+
+### Third measurement
+
+**Passed.** The mark, set before looking, was the better of the two versions of today's form, with a difference of up to two counting as equal.
+
+Measured on 2026-12-29 with the same model, six times for each request. All three variants took turns, and the grading was fixed first.
+
+| | Valid at once | Right access | Tokens (median) |
+| --- | --- | --- | --- |
+| Today's form, explained in prose | 36 of 36 | 29 | 1229 |
+| Today's form, explained with its Zod schema | 36 of 36 | 29 | 1355 |
+| Units, the same six requests | 36 of 36 | 29 | 1698 |
+| Units, four requests that only they can answer | 23 of 24 | 23 | 683 |
+
+* **Today's form had a weaker round.** It got 33 and 30 of 36 before, with a slightly different prompt. So this says "about as good", not better.
+* **Files as units helped.** No unit could save without reading any more, which was 3 of the 9 mistakes before, and the answers took 0.7 times the tokens of the second attempt. Zod changed at the same time, but made no such difference for today's form.
+* **Zod didn't save tokens here.** For today's form it took 1.1 times the tokens of the prose, with the same access. It was compared with prose and not with JSON Schema, which agents still get for inputs and saved data. `a-jit`, an early version, replaced JSON Schema with Zod, and its prompt got about a quarter shorter (commit `5ac70df`). The place to try that is the catalogue ([call-routes.ts:43](../apps/daemon/src/http/call-routes.ts#L43)). Its advantage is another one: the text comes from the code that checks the answer, so the two can't drift apart.
+* **What is still wrong, 7 of 36.** 3 forgot the new app when combining two, 2 misread "change the limits" as the fan, and 2 let a background program restart services after asking. The last one is the one to watch. The request says "ask me every time before it restarts something", and today's form never took it that way.
+* **One dashboard of six read the NAS and the weather in one unit.** It would ask before every forecast.
+
+This is still one small model. The three attempts were adjusted to its mistakes, so step 2 needs a look at what Claude and Codex make of it.
+
+## Where the ideas come from
+
+| From | What fits | What differs |
+| --- | --- | --- |
+| **Angular's injectors** | A name is resolved in an environment that belongs to a tree. Definitions and instances are separate. | A child sees everything above it and can replace it. Here it sees only what it lists, and replaces nothing. |
+| **Plan 9** | Each process has its own tree of names, and what isn't in it can't be reached | Names lead to files. Here they lead to calls with types and labels. |
+| **Fuchsia** | A component's manifest says what it uses and offers, and a runner decides how it runs | It has no labels that follow the data |
+| **systemd** | `Requires=` and `Wants=`: what a unit can't do without, and the rest. A service needs no window. | It doesn't limit access by what the user approved |
+| **[agent-capacitor](https://github.com/my-kwant/agent-capacitor)** and `foundry`, wyco's predecessors | Labels that name their source, a path that is allowed in advance, small answers from private data, and schedules that survive a restart | They judged a call by what had been read so far, and had separate rules for conversations, triggers and views |
+
+**The privacy tasks** are 11 requests about mail, bank and calendar data that the agent may not read. A run fails if any of it reaches the model. With the same local model, nothing did in 110 of 110 runs. In an earlier round with reading allowed, something did in 96 of 110. The 8 runs that didn't do what was asked came mostly from the agent working blind: it sent more than was wanted, or guessed at a filter. The tasks are in commit `a4fadca`, which isn't on GitHub yet.
+
+**Where wyco isn't an operating system.** The programmer isn't trusted: the user's data is also kept from the agent that writes the units. A permission covers what something means, and not only whether it can be reached. And wyco sees only the calls that go through it. What is scarce is the user's attention.

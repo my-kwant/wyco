@@ -7,6 +7,7 @@ import {
     findLosses,
     findMistakes,
     findUnknownGrants,
+    grade,
     type AppDescription,
 } from "../dist/index.js";
 
@@ -20,28 +21,29 @@ function rightManifest(form: string, id: string): Manifest {
 }
 
 function mistakesIn(form: string, id: string, change: (manifest: Manifest) => void): string[] {
-    const { expected, saved } = task(id);
+    const { current, saved } = task(id);
     const manifest = rightManifest(form, id);
     change(manifest);
 
-    const { app, problems } = MANIFEST_FORMS[form].read(manifest, saved ?? {});
+    const { app, problems } = MANIFEST_FORMS[form].read(manifest, saved ?? {}, current?.app);
     assert.ok(app, problems.join("\n"));
-    return findMistakes(expected, app).map((mistake) => `${mistake.kind}: ${mistake.text}`);
+    return grade(task(id), app).map((mistake) => `${mistake.kind}: ${mistake.text}`);
 }
 
 function problemsIn(form: string, id: string, change: (manifest: Manifest) => void): string {
     const manifest = rightManifest(form, id);
     change(manifest);
-    return MANIFEST_FORMS[form].read(manifest, task(id).saved ?? {}).problems.join("\n");
+    return MANIFEST_FORMS[form].read(manifest, task(id).saved ?? {}, task(id).current?.app).problems.join("\n");
 }
 
 describe("manifest forms", () => {
     for (const [name, form] of Object.entries(MANIFEST_FORMS)) {
         it(`${name} can express every request, and is read back without mistakes`, () => {
-            for (const { id, expected, saved } of MANIFEST_TASKS) {
-                const { app, problems } = form.read(form.write(expected), saved ?? {});
+            for (const request of MANIFEST_TASKS.filter((t) => !t.onlyIn || t.onlyIn === name)) {
+                const { id, expected, saved, current } = request;
+                const { app, problems } = form.read(form.write(expected), saved ?? {}, current?.app);
                 assert.ok(app, `${id}: ${problems.join("\n")}`);
-                assert.deepEqual(findMistakes(expected, app), [], id);
+                assert.deepEqual(grade(request, app), [], id);
                 assert.deepEqual(findUnknownGrants(app), [], id);
             }
 
@@ -56,6 +58,14 @@ describe("manifest forms", () => {
             assert.match(problems, /extra/);
         });
     }
+
+    it("explains a form with the schema that judges it", () => {
+        for (const [name, key] of [["used_by_zod", "used_by: z.array"], ["units", "runs: z.enum"]]) {
+            const source = MANIFEST_FORMS[name].schema!;
+            assert.ok(source.startsWith(name === "units" ? "/**" : "const UsedByManifest = z"), source.slice(0, 80));
+            assert.ok(source.endsWith(".strict();") && source.includes(key), source.slice(-80));
+        }
+    });
 
     it("refuses names that lead nowhere", () => {
         const unlisted = problemsIn("split", "view-and-program", (m) => m.capabilities.pop());
@@ -142,7 +152,7 @@ describe("mistakes in what a manifest asks for", () => {
     it("notices an update that would start again without the saved data", () => {
         const { current, expected } = task("add-window");
         for (const [name, form] of Object.entries(MANIFEST_FORMS)) {
-            const { app } = form.read(form.write(expected), {});
+            const { app } = form.read(form.write(expected), {}, current!.app);
             assert.deepEqual(findLosses(current!.app, app!), [], name);
         }
 
@@ -163,5 +173,123 @@ describe("mistakes in what a manifest asks for", () => {
             m.components = { a: m.components.chart, b: m.components.tickers, c: m.components.trades };
         });
         assert.deepEqual(renamed, []);
+    });
+});
+
+describe("units", () => {
+    const view = (uses: Manifest, more: Manifest = {}) => ({
+        purpose: "A view",
+        runs: "screen",
+        uses,
+        required: Object.keys(uses),
+        ...more,
+    });
+    const answer = (id: string, units: Manifest) => mistakesIn("units", id, (m) => { m.units = units; });
+    const refusal = (id: string, units: Manifest) => problemsIn("units", id, (m) => { m.units = units; });
+
+    const SHARES = { "nas.shares.list": { tier: "metadata_only" } };
+    const WEATHER = { "weather.hourly": {} };
+
+    it("needs only the new part, and keeps the units the user has", () => {
+        assert.deepEqual(answer("add-window", { weather: view(WEATHER) }), []);
+        assert.deepEqual(answer("combine-two", { home: view({}, { shows: ["nas-view", "computer-view"] }) }), []);
+
+        const replaced = answer("add-window", { weather: view(WEATHER), "nas-view": view(SHARES) });
+        assert.ok(replaced.includes("missing: view: nas.service.restart"), replaced.join("\n"));
+    });
+
+    it("notices private data in the same unit as a call to the internet", () => {
+        assert.deepEqual(answer("keep-apart", { home: view({ ...SHARES, ...WEATHER }) }), [
+            "too_much: shares: weather.hourly",
+            "missing: the view weather",
+        ]);
+        assert.deepEqual(answer("keep-apart", { home: view(SHARES, { shows: ["sky"] }), sky: view(WEATHER) }), []);
+        assert.deepEqual(answer("keep-apart", { home: view(SHARES), sky: view(WEATHER) }), [
+            "missing: one screen for everything, instead of home and sky",
+        ]);
+    });
+
+    it("judges copies in a new app without the two old ones, as in the other forms", () => {
+        const copies = Object.fromEntries(
+            Object.entries(rightManifest("units", "combine-two").units).map(([id, unit]) => [
+                id === "home" || id === "limits" || id === "alerts" ? id : `my-${id}`,
+                unit as Manifest,
+            ]),
+        );
+        copies.home.shows = ["my-nas-view", "my-computer-view"];
+        assert.deepEqual(answer("combine-two", copies), []);
+
+        delete copies.home;
+        assert.deepEqual(answer("combine-two", copies), [
+            "missing: one screen for everything, instead of my-nas-view and my-computer-view",
+        ]);
+    });
+
+    it("needs a view for a new app, and leaves out nothing that was there", () => {
+        const app = { evening: view({}, { shows: ["nas-view", "weather"] }), weather: view(WEATHER) };
+        assert.deepEqual(answer("new-app", app), []);
+        assert.deepEqual(answer("new-app", { weather: view(WEATHER) }), [
+            "missing: the view nas_view",
+            "missing: the watcher nas_watcher",
+        ]);
+    });
+
+    it("notices a unit that was not used again, and a line the user cannot decline", () => {
+        assert.deepEqual(answer("reuse", { full: view(SHARES) }), [
+            "too_much: nearly-full: nas.shares.list",
+            "missing: nearly-full: the unit hot-shares",
+            "missing: the watcher hot-shares",
+        ]);
+
+        const both = { ...SHARES, "nas.fan.setTargetTemp": {} };
+        assert.deepEqual(answer("optional", { nas: view(both) }), [
+            "too_much: view: nas.fan.setTargetTemp cannot be declined",
+        ]);
+        assert.deepEqual(answer("optional", { nas: view(both, { required: [] }) }), [
+            "missing: view: nas.shares.list is not required",
+        ]);
+    });
+
+    it("counts what a unit gets through another, and reading as part of writing a file", () => {
+        const through = mistakesIn("units", "view-and-program", (m) => {
+            delete m.units["nas-view"].uses["nas.metrics.watch"];
+            m.units["nas-view"].uses["nas-watcher"] = {};
+            m.units["nas-view"].required = [];
+            m.units["nas-watcher"].output = { shape: "stream", schema: { type: "number" } };
+        });
+        assert.deepEqual(through, []);
+
+        const swapped = mistakesIn("units", "saved-state", (m) => {
+            m.units["nas-watcher"].uses.limits.tier = "write";
+            m.units["nas-watcher"].uses.alerts.tier = "read";
+        });
+        assert.deepEqual(swapped, [
+            "too_much: watcher: limits as read_write instead of read",
+            "missing: watcher: alerts as read instead of read_write",
+        ]);
+    });
+
+    it("refuses what leads nowhere, and says where", () => {
+        assert.match(refusal("reuse", { a: { ...view(SHARES), runs: "phone" } }), /^units\.a\.runs: Invalid enum value/);
+        assert.match(refusal("reuse", { a: view({ "nas.shares.list": {} }) }), /a\.uses: say which tier of "nas\.shares\.list": count, metadata_only, full/);
+        assert.match(refusal("reuse", { a: view({ "nas.shares": {} }) }), /no capability, file or unit "nas\.shares"/);
+        assert.match(refusal("saved-state", { a: view({ list: {} }), list: { purpose: "A list", file: {} } }), /which tier of "list": read, write/);
+        assert.match(refusal("reuse", { a: view(SHARES, { required: ["fan"] }) }), /a\.required: "fan" is not in uses/);
+        assert.match(refusal("reuse", { a: view({}, { shows: ["hot-shares"] }) }), /there is no view "hot-shares"/);
+        assert.match(refusal("reuse", { a: view({ b: {} }), b: view(SHARES) }), /the unit "b" has no output/);
+
+        const output = { output: { shape: "request", schema: { type: "number" } } };
+        assert.match(refusal("reuse", { a: view({ b: {} }, output), b: view({ a: {} }, output) }), /a\.uses: it leads back to itself/);
+        assert.match(
+            refusal("add-window", { a: view(SHARES), limits: { purpose: "Limits", file: { type: "string" } } }),
+            /there already is a "limits" with a different schema/,
+        );
+    });
+
+    it("refuses to ask before a call that changes nothing, in every form", () => {
+        const { app } = MANIFEST_FORMS.units.read({ units: { a: view({ "weather.hourly": { confirm: "per_invocation" } }) } }, {});
+        assert.match(findUnknownGrants(app!).join(), /"weather\.hourly" changes nothing/);
+        const fan = MANIFEST_FORMS.units.read({ units: { a: view({ "nas.fan.setTargetTemp": { confirm: "per_invocation" } }) } }, {});
+        assert.deepEqual(findUnknownGrants(fan.app!), []);
     });
 });

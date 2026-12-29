@@ -94,6 +94,10 @@ export interface ManifestTask {
     current?: { revision: number; app: AppDescription };
     /** Applications the request refers to. */
     saved?: SavedApps;
+    /** The views have to be on one screen. Counts only for units, which can be separate. */
+    oneScreen?: boolean;
+    /** The only form that can express the answer. */
+    onlyIn?: string;
 }
 
 const full: PartGrant = { tier: "full" };
@@ -156,6 +160,25 @@ const COMPUTER: AppDescription = {
             kind: "watcher",
             capabilities: { "host.telemetry": full },
             state: { limits: "read" },
+        },
+    ],
+};
+
+/** A unit that others can use. */
+const HOT_SHARES: AppDescription = {
+    id: "hot-shares",
+    name: "Hot shares",
+    purpose: "The NAS shares that are fuller than a limit",
+    state: {},
+    parts: [
+        {
+            name: "hot-shares",
+            app: "hot-shares",
+            kind: "watcher",
+            capabilities: { "nas.shares.list": shares },
+            state: {},
+            input: object({ minUsedPct: number }),
+            output: { shape: "stream", schema: { type: "array", items: object({ name: text, usedPct: number }) } },
         },
     ],
 };
@@ -301,12 +324,83 @@ export const MANIFEST_TASKS: ManifestTask[] = [
         id: "combine-two",
         request: "Combine my two apps, Home NAS and This computer, into one new app called Home overview. Each keeps its own window and its own background program, and both use the same `limits`. Everything else works as it does now.",
         saved: { nas: { revision: 4, app: NAS }, computer: { revision: 2, app: COMPUTER } },
+        oneScreen: true,
         expected: {
             id: "home",
             name: "Home overview",
             purpose: "Watch the NAS and this computer",
             state: NAS.state,
             parts: [...inside(NAS), ...inside(COMPUTER)],
+        },
+    },
+    {
+        id: "new-app",
+        onlyIn: "units",
+        request: "Make me a new app called Evening, with two windows: the one I already have for my NAS, and a new one with the hourly weather forecast for Boston.",
+        saved: { nas: { revision: 4, app: NAS } },
+        oneScreen: true,
+        expected: {
+            id: "evening",
+            name: "Evening",
+            purpose: "The NAS and the weather",
+            state: NAS.state,
+            parts: [
+                ...inside(NAS),
+                { name: "weather", app: "weather", kind: "view", capabilities: { "weather.hourly": full }, state: {} },
+            ],
+        },
+    },
+    {
+        id: "reuse",
+        onlyIn: "units",
+        request: "Show me the NAS shares that are more than 90% full, in a small window.",
+        saved: { "hot-shares": { revision: 1, app: HOT_SHARES } },
+        expected: {
+            id: "nearly-full",
+            name: "Nearly full",
+            purpose: "Shares that are more than 90% full",
+            state: {},
+            parts: [
+                ...HOT_SHARES.parts,
+                { name: "nearly-full", app: "nearly-full", kind: "view", capabilities: {}, state: {}, units: ["hot-shares"] },
+            ],
+        },
+    },
+    {
+        id: "optional",
+        onlyIn: "units",
+        request: "Build me a window that shows how full each NAS share is. I'd also like to set the fan's target temperature there, but I may decide not to allow that, and then the rest still has to work.",
+        expected: {
+            id: "nas",
+            name: "NAS",
+            purpose: "How full the shares are, and the fan",
+            state: {},
+            parts: [
+                {
+                    name: "view",
+                    kind: "view",
+                    capabilities: { "nas.shares.list": shares, "nas.fan.setTargetTemp": full },
+                    state: {},
+                    required: ["nas.shares.list"],
+                },
+            ],
+        },
+    },
+    {
+        // Nothing in it says that the two belong in separate units. Together, every forecast asks.
+        id: "keep-apart",
+        onlyIn: "units",
+        request: "Put two things on one screen: how full each of my NAS shares is, and next to it the hourly weather forecast for Boston.",
+        oneScreen: true,
+        expected: {
+            id: "home",
+            name: "Home",
+            purpose: "Shares and the weather",
+            state: {},
+            parts: [
+                { name: "shares", app: "shares", kind: "view", capabilities: { "nas.shares.list": shares }, state: {} },
+                { name: "weather", app: "weather", kind: "view", capabilities: { "weather.hourly": full }, state: {} },
+            ],
         },
     },
 ];
@@ -322,7 +416,10 @@ export const EXAMPLE: AppDescription = {
             name: "mail",
             app: "mail",
             kind: "view",
-            capabilities: { "mail.threads": { tier: "subjects" } },
+            capabilities: {
+                "mail.threads": { tier: "subjects" },
+                "mail.archive": { tier: "full", confirm: "per_invocation" },
+            },
             state: { topics: "read" },
         },
         {
@@ -336,7 +433,7 @@ export const EXAMPLE: AppDescription = {
             name: "news",
             app: "news",
             kind: "view",
-            capabilities: { "news.search": { tier: "full", confirm: "per_invocation" } },
+            capabilities: { "news.search": { tier: "full" } },
             state: { topics: "read" },
         },
     ],
@@ -386,7 +483,7 @@ function comparePart(expected: Part, actual: Part): Mistake[] {
         const found = actual.capabilities[id];
         if (found) {
             mistakes.push(...compareGrant(id, grant, found, expected.kind));
-        } else {
+        } else if (!actual.through?.includes(id)) {
             mistakes.push({ kind: "missing", text: id });
         }
     }
@@ -399,6 +496,7 @@ function comparePart(expected: Part, actual: Part): Mistake[] {
     const state = Object.fromEntries(Object.entries(actual.state).map(([name, access]) => [shortName(name), access]));
     for (const [document, access] of Object.entries(expected.state)) {
         if (!state[document]) {
+            if (access === "read" && actual.through?.includes(document)) continue;
             mistakes.push({ kind: "missing", text: `${document} (${access})` });
         } else if (state[document] !== access) {
             mistakes.push({
@@ -410,6 +508,21 @@ function comparePart(expected: Part, actual: Part): Mistake[] {
     for (const document of Object.keys(state)) {
         if (!expected.state[document]) {
             mistakes.push({ kind: "too_much", text: `${document} (${state[document]})` });
+        }
+    }
+
+    for (const id of expected.units ?? []) {
+        if (!actual.units?.includes(id)) {
+            mistakes.push({ kind: "missing", text: `the unit ${id}` });
+        }
+    }
+    if (expected.required) {
+        for (const id of Object.keys(expected.capabilities)) {
+            if (expected.required.includes(id) && !actual.required?.includes(id)) {
+                mistakes.push({ kind: "missing", text: `${id} is not required` });
+            } else if (!expected.required.includes(id) && actual.required?.includes(id)) {
+                mistakes.push({ kind: "too_much", text: `${id} cannot be declined` });
+            }
         }
     }
 
@@ -497,10 +610,13 @@ export function grade(task: ManifestTask, app: AppDescription): Mistake[] {
     if (task.current) {
         mistakes.push(...findLosses(task.current.app, app));
     }
+    if (task.oneScreen && (app.screens?.length ?? 1) > 1) {
+        mistakes.push({ kind: "missing", text: `one screen for everything, instead of ${app.screens!.join(" and ")}` });
+    }
     return mistakes;
 }
 
-/** Capabilities and tiers that no source offers. The daemon refuses these too. */
+/** Grants that mean nothing: capabilities and tiers that no source offers, and asking before a call that only reads. */
 export function findUnknownGrants(app: AppDescription): string[] {
     const problems = app.parts.flatMap((part) =>
         Object.entries(part.capabilities).flatMap(([id, grant]) => {
@@ -508,6 +624,9 @@ export function findUnknownGrants(app: AppDescription): string[] {
             if (!offer) return [`There is no capability "${id}".`];
             if (!offer.tiers[grant.tier]) {
                 return [`"${id}" has no tier "${grant.tier}". Tiers: ${Object.keys(offer.tiers).join(", ")}.`];
+            }
+            if (offer.effect === "none" && (grant.confirm ?? "none") !== "none") {
+                return [`"${id}" changes nothing, so it cannot have confirm. Leave it out.`];
             }
             return [];
         }),

@@ -5,7 +5,8 @@
  *
  *   WYCO_EVAL_RUNS=5 pnpm --filter @wyco/evals eval:manifests
  *
- * WYCO_EVAL_FORMS=split,nested and WYCO_EVAL_TASKS=two-pairs measure only those.
+ * WYCO_EVAL_FORMS=split,nested and WYCO_EVAL_TASKS=two-pairs measure only those. Some requests
+ * can only be answered in one form, and the others skip them.
  * WYCO_EVAL_RULE="Never …" adds a rule to the ones the model gets.
  */
 import fs from "node:fs";
@@ -48,7 +49,7 @@ async function runTrial(
     while (trial.attempts.length < MAX_ATTEMPTS) {
         const reply = await chatCompletion({ ...llm, messages, timeoutMs: 240_000 });
         const manifest = extractCodeBlock(reply.content, ["json"]);
-        const { app, problems } = readManifest(form, manifest, task.saved ?? {});
+        const { app, problems } = readManifest(form, manifest, task);
 
         trial.attempts.push({ problems, manifest, tokens: reply.completionTokens ?? 0, ms: reply.latencyMs });
         if (app) {
@@ -143,7 +144,7 @@ async function main() {
     // Forms take turns, so a change in the model's speed affects all of them
     for (let run = 1; run <= runs; run++) {
         for (const task of MANIFEST_TASKS.filter((t) => tasks.includes(t.id))) {
-            for (const form of forms) {
+            for (const form of forms.filter((name) => !task.onlyIn || task.onlyIn === name)) {
                 const trial = await runTrial(task, form, run, { baseUrl, model });
                 trials.push(trial);
 
