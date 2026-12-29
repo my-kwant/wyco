@@ -2,13 +2,16 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import crypto from "node:crypto";
 import readline from "node:readline";
 import { isDeepStrictEqual } from "node:util";
-import type {
-    CapabilityDescriptor,
-    CapabilityEffect,
-    CapabilityLabel,
-    CapabilityShape,
-    DisclosureTierSpec,
-    JsonSchema,
+import {
+    CapabilityDescriptorSchema,
+    lineReader,
+    parseMessage,
+    type CapabilityDescriptor,
+    type CapabilityEffect,
+    type CapabilityLabel,
+    type CapabilityShape,
+    type DisclosureTierSpec,
+    type JsonSchema,
 } from "@wyco/core";
 import { defer, from, Observable, switchMap, type Subscriber } from "rxjs";
 import {
@@ -123,14 +126,7 @@ class StdioMcpConnection {
             stdio: ["pipe", "pipe", "pipe"],
         });
 
-        const rl = readline.createInterface({ input: this.proc.stdout, crlfDelay: Infinity });
-        rl.on("line", (line) => {
-            const trimmed = line.trim();
-            if (!trimmed) {
-                return;
-            }
-            this.handleMessage(trimmed);
-        });
+        this.proc.stdout.on("data", lineReader((line) => this.handleMessage(line)));
 
         // Unread stderr would eventually block the server, and it explains failed starts
         readline.createInterface({ input: this.proc.stderr }).on("line", (raw) => {
@@ -345,10 +341,8 @@ class StdioMcpConnection {
     }
 
     private handleMessage(raw: string): void {
-        let msg: Record<string, unknown>;
-        try {
-            msg = JSON.parse(raw) as Record<string, unknown>;
-        } catch {
+        const msg = parseMessage(raw);
+        if (!msg) {
             return;
         }
 
@@ -365,8 +359,8 @@ class StdioMcpConnection {
             }
             this.pending.delete(msg.id);
             if (msg.error && typeof msg.error === "object") {
-                const errObj = msg.error as { message?: string };
-                pending.reject(new Error(this.redact(errObj.message ?? "MCP RPC error")));
+                const { message } = msg.error as { message?: unknown };
+                pending.reject(new Error(typeof message === "string" ? this.redact(message) : "MCP RPC error"));
             } else {
                 pending.resolve(msg.result);
             }
@@ -388,7 +382,8 @@ class StdioMcpConnection {
                 stream.complete();
             } else if (msg.method === "wyco/stream.error") {
                 this.streams.delete(streamId);
-                stream.error(new Error(this.redact(String(params.message ?? "MCP stream error"))));
+                const { message } = params;
+                stream.error(new Error(typeof message === "string" ? this.redact(message) : "MCP stream error"));
             }
         }
     }
@@ -687,6 +682,10 @@ class McpSource {
                     );
                 }),
             ]);
+            // A mistake in one of them would keep wyco from starting later, without saying whose it is
+            for (const tool of tools) {
+                CapabilityDescriptorSchema.parse(mcpToolToDescriptor(this.id, tool));
+            }
             const isSame =
                 tools.length === this.tools.size &&
                 tools.every((tool) => isSameTool(tool, this.tools.get(tool.name)));

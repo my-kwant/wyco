@@ -2,6 +2,7 @@ import { ApprovalDecisionSchema, ApprovalStageSchema, CallerChannelSchema } from
 import { streamSSE } from "hono/streaming";
 import { concatMap, lastValueFrom, Subject, takeUntil } from "rxjs";
 import { z } from "zod";
+import { HeldAnswerError } from "../gate/gate.js";
 import { callStatus } from "./answers.js";
 import { newRoutes, type DaemonRoutes, type RouteContext } from "./context.js";
 
@@ -187,7 +188,7 @@ export function callRoutes({ gate, supervisor }: RouteContext): DaemonRoutes {
                 await sse.writeSSE({
                     event: "error",
                     data: JSON.stringify({
-                        code: "STREAM_ERROR",
+                        code: err instanceof HeldAnswerError ? err.code : "STREAM_ERROR",
                         message: err instanceof Error ? err.message : String(err),
                     }),
                 });

@@ -2,9 +2,8 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import readline from "node:readline";
 import { fileURLToPath } from "node:url";
-import type { ApplicationManifest, CapabilityDescriptor } from "@wyco/core";
+import { lineReader, parseMessage, type ApplicationManifest, type CapabilityDescriptor } from "@wyco/core";
 import {
     guideFor,
     PLAN_APP_DESCRIPTION,
@@ -116,7 +115,11 @@ const CORE_MCP_TOOLS = [
             type: "object",
             properties: {
                 capability_id: { type: "string" },
-                tier: { type: "string" },
+                tier: {
+                    type: "string",
+                    description:
+                        "The narrowest one with the fields you need. May be left out if the capability has only one.",
+                },
                 channel: { type: "string", enum: ["agent", "view_only"], default: "agent" },
                 input: { type: "object", default: {} },
                 purpose: { type: "string" },
@@ -140,7 +143,9 @@ export function isDirectlyExposableCapability(cap: CapabilityDescriptor): boolea
     return (
         cap.effect === "none" &&
         !cap.labels.includes("sensitive") &&
-        !cap.labels.includes("external")
+        !cap.labels.includes("external") &&
+        // The tool takes the capability's own input, which has no place to name a tier
+        cap.tier_order.length === 1
     );
 }
 
@@ -349,30 +354,18 @@ export class WycoMcpFrontend {
         input: NodeJS.ReadableStream = process.stdin,
         output: NodeJS.WritableStream = process.stdout,
     ): Promise<void> {
-        const rl = readline.createInterface({ input, crlfDelay: Infinity });
+        const answer = async (line: string) => {
+            const message = parseMessage(line) as JsonRpcRequest | null;
+            const reply = message
+                ? await this.handleRequest(message)
+                : { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } };
+            if (reply) {
+                output.write(`${JSON.stringify(reply)}\n`);
+            }
+        };
         await new Promise<void>((resolve) => {
-            rl.on("line", (line) => {
-                const trimmed = line.trim();
-                if (!trimmed) {
-                    return;
-                }
-                void (async () => {
-                    let parsed: JsonRpcRequest;
-                    try {
-                        parsed = JSON.parse(trimmed) as JsonRpcRequest;
-                    } catch {
-                        output.write(
-                            `${JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } })}\n`,
-                        );
-                        return;
-                    }
-                    const reply = await this.handleRequest(parsed);
-                    if (reply) {
-                        output.write(`${JSON.stringify(reply)}\n`);
-                    }
-                })();
-            });
-            rl.on("close", resolve);
+            input.on("data", lineReader((line) => void answer(line)));
+            input.on("end", resolve);
         });
     }
 

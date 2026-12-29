@@ -1,9 +1,15 @@
 import { COMPONENT_NAMES, type ComponentName, type Requester } from "@wyco/core";
-import { resolveEnvironments, type DescribedEnvironment } from "../gate/environments.js";
+import {
+    environmentIds,
+    environmentsToSave,
+    resolveEnvironments,
+    type DescribedEnvironment,
+} from "../gate/environments.js";
 import type { AppRecord, WycoGate } from "../gate/gate.js";
 import type { RenderChecker, RenderReport } from "../preview/render-check.js";
 import { buildComponent } from "./components.js";
-import type { RevisionProposal } from "./revisions.js";
+import { RevisionError, type RevisionProposal } from "./revisions.js";
+import type { SlotProvider } from "./slots.js";
 import { TurnQueue } from "./turns.js";
 
 type Sources = Partial<Record<ComponentName, string>>;
@@ -57,16 +63,27 @@ export class SubmissionQueue {
     ) {}
 
     submit(appId: string, by: Requester, submission: Submission): Promise<SubmissionAnswer> {
-        return this.turns.run(appId, () => this.submitNow(appId, by, submission));
+        const slot = this.gate.getApp(appId)?.slot;
+        return this.turns.run(appId, () => this.submitNow(appId, slot, by, submission));
+    }
+
+    /** Throws if the app was removed, also if another one has its ID by now. */
+    private mustStillHave(appId: string, slot: SlotProvider | undefined): AppRecord {
+        const record = this.gate.getApp(appId);
+        if (!record || record.slot !== slot) {
+            throw new RevisionError("NOT_FOUND", `The user removed "${appId}". Ask them before you plan it again`);
+        }
+        return record;
     }
 
     private async submitNow(
         appId: string,
+        slot: SlotProvider | undefined,
         by: Requester,
         submission: Submission,
     ): Promise<SubmissionAnswer> {
         // Read once: the plan or the active revision may change while this builds
-        const record = this.gate.getApp(appId)!;
+        const record = this.mustStillHave(appId, slot);
         const manifest = record.plannedManifest;
         const previous = record.active;
 
@@ -115,6 +132,9 @@ export class SubmissionQueue {
             }
         }
 
+        // Nothing below waits, so it can't be removed after this
+        this.mustStillHave(appId, slot);
+
         // Other problems are only reported: made-up data can look wrong where real data would not
         if (report.render?.status === "broken") {
             const view = [
@@ -124,8 +144,7 @@ export class SubmissionQueue {
             return refuse({ view }, report);
         }
         if (files.view && report.render) {
-            const { status } = report.render;
-            this.checkedViews.set(appId, { bundle: files.view.bundle, status });
+            this.checkedViews.set(appId, { bundle: files.view.bundle, status: report.render.status });
         }
 
         this.gate.saveDraft(appId, submitted);
@@ -143,6 +162,7 @@ export class SubmissionQueue {
                 parentId: previous?.id ?? null,
                 manifest,
                 files,
+                environments: environmentIds(environmentsToSave(environments)),
                 viewCheck: files.view && this.viewCheckOf(record, files.view.bundle),
                 submittedBy: by,
             });
@@ -159,6 +179,7 @@ export class SubmissionQueue {
      * code no longer fits, only an agent can help.
      */
     renew(appId: string): Promise<void> {
+        const slot = this.gate.getApp(appId)?.slot;
         return this.turns.run(appId, async () => {
             try {
                 const version = this.gate.versionToRenew(appId);
@@ -174,8 +195,21 @@ export class SubmissionQueue {
                 if (problems.length > 0) {
                     throw new Error(problems.join("; "));
                 }
-                this.gate.submitUpdate(appId, { parentId, manifest, files, viewCheck, submittedBy });
+                this.mustStillHave(appId, slot);
+                // Refused if a source changed meanwhile. That change has already queued the next try
+                this.gate.submitUpdate(appId, {
+                    parentId,
+                    manifest,
+                    files,
+                    environments: environmentIds(environmentsToSave(environments)),
+                    viewCheck,
+                    submittedBy,
+                });
             } catch (err) {
+                if (this.gate.getApp(appId)?.slot !== slot) {
+                    // Removed, so there is nothing left to prepare
+                    return;
+                }
                 const reason = err instanceof Error ? err.message : String(err);
                 console.error(`wyco daemon could not prepare "${appId}" to be allowed again: ${reason}`);
             }

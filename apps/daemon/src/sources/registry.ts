@@ -147,8 +147,9 @@ export function strictestEffect(a: CapabilityEffect, b: CapabilityEffect): Capab
 }
 
 function isSameButWording(a: RegisteredCapability | undefined, b: RegisteredCapability | undefined): boolean {
-    const meaning = ({ descriptor, declared }: RegisteredCapability) => ({
+    const meaning = ({ descriptor, assumed, declared }: RegisteredCapability) => ({
         descriptor: { ...descriptor, description: undefined },
+        assumed,
         declared,
     });
     return a && b ? isDeepStrictEqual(meaning(a), meaning(b)) : a === b;

@@ -7,6 +7,7 @@ const PATHS = {
     wide: "M3 5h14v10H3zM12 5v10",
     left: "M12 5l-5 5 5 5",
     right: "M8 5l5 5-5 5",
+    remove: "M4 6h12M8 6V4h4v2M6 6l.7 10h6.6L14 6M8.5 9v4M11.5 9v4",
 } as const;
 
 export function Icon({ name }: { name: keyof typeof PATHS }) {

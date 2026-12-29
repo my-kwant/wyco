@@ -83,6 +83,8 @@ export function appRoutes({
             const shown = a.waiting?.revision ?? a.active;
             return {
                 id: a.id,
+                /** The history names it too, so that an earlier app with this ID isn't taken for it. */
+                installation_id: gate.installationId(a.id),
                 lifecycle: a.lifecycle,
                 manifest,
                 /** What is in force now, so the shell can show what an update changes. */
@@ -157,6 +159,31 @@ export function appRoutes({
 
         const { app: record, decision } = gate.declineUpdate(appId, parsed.data.digest);
         return c.json({ id: record.id, lifecycle: record.lifecycle, decision });
+    });
+
+    /** Not for agents, and without a digest: an agent could keep changing that, and so prevent it. */
+    routes.delete("/apps/:id", async (c) => {
+        const appId = c.req.param("id");
+        if (!gate.getApp(appId)) {
+            return c.json({ error: `Application "${appId}" not found` }, 404);
+        }
+        // What the user was asked about. Another app may have the ID by now
+        const shown = c.req.query("installation_id");
+        if (shown !== undefined && shown !== (gate.installationId(appId) ?? "")) {
+            return c.json({ error: "The app changed since you were asked. Close this and look at it again." }, 409);
+        }
+
+        let filesDeleted: boolean;
+        try {
+            filesDeleted = gate.removeApp(appId);
+        } catch (err) {
+            const reason = err instanceof Error ? err.message : String(err);
+            return c.json({ error: `Could not remove "${appId}": ${reason}` }, 500);
+        }
+
+        await programs.stop(appId);
+        supervisor.forgetMessages(appId);
+        return c.json({ ok: true, files_deleted: filesDeleted });
     });
 
     routes.get("/apps/:id/revisions", (c) => {

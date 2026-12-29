@@ -88,7 +88,7 @@ const app = createDaemonApp(gate, supervisor, {
     renderChecker,
 });
 const hasUi = resolveWebUiDistDir() !== null;
-serve({ fetch: app.fetch, port, hostname: "127.0.0.1" }, (info) => {
+const server = serve({ fetch: app.fetch, port, hostname: "127.0.0.1" }, (info) => {
     console.log(`wyco daemon listening on http://127.0.0.1:${info.port}`);
     if (hasUi) {
         console.log(
@@ -98,6 +98,12 @@ serve({ fetch: app.fetch, port, hostname: "127.0.0.1" }, (info) => {
 });
 
 const shutdown = async () => {
+    // First, or open views would take the end of the sources for the end of their streams
+    server.close();
+    if ("closeAllConnections" in server) {
+        server.closeAllConnections();
+    }
+
     await supervisor.shutdown();
     await renderChecker.close();
     await mcpManager.shutdown();

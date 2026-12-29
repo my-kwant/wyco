@@ -60,8 +60,8 @@ summary { cursor: pointer; }
 .shell[data-inbox="true"] { grid-template-columns: 232px minmax(0, 1fr) 364px; }
 .rail { display: flex; flex-direction: column; gap: 18px; padding: 18px 10px; overflow-y: auto; }
 .brand { font-size: 21px; font-weight: 700; letter-spacing: -0.04em; padding: 0 10px; }
-.rail li button:not(.link, .needs-you) { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 36px; padding: 6px 10px; border-radius: 8px; }
-.rail li button:not(.link, .needs-you):hover { background: var(--hover); }
+.rail li button:not(.link, .needs-you, .remove) { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 36px; padding: 6px 10px; border-radius: 8px; }
+.rail li button:not(.link, .needs-you, .remove):hover { background: var(--hover); }
 .rail [aria-current="true"], .rail [aria-current="page"] { background: var(--panel); font-weight: 600; }
 .app-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .running { width: 8px; height: 8px; border-radius: 50%; background: var(--running); flex: none; }
@@ -70,8 +70,10 @@ summary { cursor: pointer; }
 .stopped { background: var(--stopped); color: var(--stopped-ink); border-radius: 5px; padding: 1px 7px; font-size: 13px; font-weight: 600; }
 .examples { padding: 0 10px; font-size: 14px; display: grid; gap: 8px; }
 .apps li { position: relative; }
-.rail li .needs-you { position: absolute; inset-block-start: 50%; inset-inline-end: 9px; translate: 0 -50%; }
-.rail li:has(.needs-you) button:not(.needs-you) { padding-inline-end: 78px; }
+.rail li .needs-you { position: absolute; inset-block-start: 50%; inset-inline-end: 36px; translate: 0 -50%; }
+.rail .apps li button:not(.needs-you, .remove) { padding-inline-end: 36px; }
+.rail .apps li:has(.needs-you) button:not(.needs-you, .remove) { padding-inline-end: 104px; }
+.apps .remove { position: absolute; inset-block-start: 3px; inset-inline-end: 3px; }
 .places { margin-top: auto; }
 .places button { justify-content: space-between; }
 
@@ -232,7 +234,7 @@ summary { cursor: pointer; }
     .rail { flex-direction: row; align-items: center; gap: 6px; padding: 8px; overflow-x: auto; flex: none; }
     .rail > *, .rail li { flex: none; }
     .rail ul { display: flex; margin: 0; }
-    .rail li button:not(.link, .needs-you) { width: auto; }
+    .rail li button:not(.link, .needs-you, .remove) { width: auto; }
     .rail .examples { white-space: nowrap; padding: 0; }
     .main { flex: 1; padding: 8px 8px 32px; }
     .panel > h2, .panel-body, .panel-foot { padding-inline: 16px; }

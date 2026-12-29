@@ -63,7 +63,7 @@ Top-level keys, and no others: { id, name, version, purpose, capabilities, compo
 - capabilities: [{ id, tier, used_by, confirm?, max_calls_per_minute?, input_constraints? }], each capability once. There is no 'channel' key. Use [] if the view only shows props.
 
 In a capability:
-- tier: the narrowest one with the fields you need. Without it you ask for 'full'.
+- tier: the narrowest one with the fields you need.
 - used_by: the components that call it, such as ['view'] or ['view', 'watcher'], and no others. A view needs no access to what it only gets through the watcher.
 - input_constraints: a JSON Schema for the whole input, such as { properties: { targetTempC: { maximum: 60 } } }.
 - confirm: 'per_invocation' or 'typed_confirm', to ask the user where wyco would not.

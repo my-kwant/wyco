@@ -3,16 +3,17 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import readline from "node:readline";
 import {
     decodeClientFrame,
     encodeFrame,
+    lineReader,
     type DaemonFrame,
     type NotificationLevel,
     type Signal,
 } from "@wyco/core";
 import { Subject, type Subscription } from "rxjs";
-import type { AppCallRefusal, WycoGate } from "../gate/gate.js";
+import { HeldAnswerError, type AppCallRefusal, type WycoGate } from "../gate/gate.js";
+import type { SlotProvider } from "./slots.js";
 
 export interface WatcherNotification {
     id: string;
@@ -33,6 +34,8 @@ interface RunningWorker {
     appId: string;
     /** What the program acts as. Ends when it is stopped or replaced. */
     sessionId: string;
+    /** Another app may have the ID by the time that this program has stopped. */
+    slot: SlotProvider;
     proc: ChildProcessWithoutNullStreams;
     bundlePath: string;
     activeRequests: Map<string, Subscription>;
@@ -66,7 +69,7 @@ export class WorkerSupervisor {
     private readonly workers = new Map<string, RunningWorker>();
     private readonly streamListeners = new Map<string, Set<StreamListener>>();
     private readonly recentEmissions = new Map<string, Signal<unknown>[]>();
-    private readonly notifications: WatcherNotification[] = [];
+    private notifications: WatcherNotification[] = [];
     private readonly notificationListeners = new Set<NotificationListener>();
     private readonly errorLogs = new Map<string, GatedErrorEntry[]>();
     private readonly programChanges = new Subject<string>();
@@ -106,6 +109,12 @@ export class WorkerSupervisor {
      */
     forgetEmissions(appId: string): void {
         this.recentEmissions.delete(`${appId}:watcher`);
+    }
+
+    /** Drops what the program of a removed app told the user. Another app may get the ID later. */
+    forgetMessages(appId: string): void {
+        this.errorLogs.delete(appId);
+        this.notifications = this.notifications.filter((n) => n.app_id !== appId);
     }
 
     subscribeStream(appId: string, streamId: string, listener: StreamListener): () => void {
@@ -172,6 +181,7 @@ export class WorkerSupervisor {
         const worker: RunningWorker = {
             appId,
             sessionId: session.id,
+            slot: app.slot,
             proc,
             bundlePath,
             activeRequests: new Map(),
@@ -186,12 +196,7 @@ export class WorkerSupervisor {
             proc.stdin.write(encodeFrame(frame));
         };
 
-        const rl = readline.createInterface({ input: proc.stdout, crlfDelay: Infinity });
-        rl.on("line", (line) => {
-            const trimmed = line.trim();
-            if (!trimmed) return;
-            void this.handleWorkerLine(worker, trimmed, sendToWorker);
-        });
+        proc.stdout.on("data", lineReader((line) => void this.handleWorkerLine(worker, line, sendToWorker)));
 
         proc.stderr.on("data", (chunk: Buffer) => {
             const msg = chunk.toString("utf8").trim();
@@ -200,11 +205,16 @@ export class WorkerSupervisor {
             }
         });
 
-        proc.on("exit", (code) => {
+        // A write to a program that just ended must not take the daemon down
+        proc.stdin.on("error", () => {});
+        proc.on("error", (err) => this.recordError(appId, "stderr", `Deno could not start: ${err.message}`));
+
+        // Not "exit": the last lines it wrote may still be unread then
+        proc.on("close", (code) => {
             this.cleanupWorkerState(worker);
             const currentApp = this.gate.getApp(appId);
             // A program that was slow to stop may already have a successor
-            if (currentApp && !this.workers.has(appId)) {
+            if (currentApp?.slot === worker.slot && !this.workers.has(appId)) {
                 currentApp.lifecycle = worker.stopped || code === 0 ? "stopped" : "errored";
             }
             this.programChanges.next(appId);
@@ -230,9 +240,11 @@ export class WorkerSupervisor {
         await new Promise<void>((resolve) => {
             const timer = setTimeout(() => {
                 worker.proc.kill("SIGKILL");
-                resolve();
+                // Something that it started may hold these open for longer
+                worker.proc.stdout.destroy();
+                worker.proc.stderr.destroy();
             }, 1500);
-            worker.proc.once("exit", () => {
+            worker.proc.once("close", () => {
                 clearTimeout(timer);
                 resolve();
             });
@@ -240,7 +252,7 @@ export class WorkerSupervisor {
 
         this.cleanupWorkerState(worker);
         const app = this.gate.getApp(appId);
-        if (app) {
+        if (app?.slot === worker.slot) {
             app.lifecycle = "stopped";
         }
     }
@@ -378,6 +390,10 @@ export class WorkerSupervisor {
                         const isStream = this.gate.registry.get(frame.capability_id)?.descriptor.shape === "stream";
                         const detail = err instanceof Error ? err.message : String(err);
                         console.error(`wyco: ${worker.appId}: ${frame.capability_id} failed: ${detail}`);
+                        if (err instanceof HeldAnswerError) {
+                            sendToWorker({ type: "error", req_id, code: err.code, message: err.message });
+                            return;
+                        }
                         // As for views: an answer's error may quote private values
                         const message = isStream ? detail : "Capability invocation failed";
                         sendToWorker({ type: "error", req_id, code: "CALL_FAILED", message });

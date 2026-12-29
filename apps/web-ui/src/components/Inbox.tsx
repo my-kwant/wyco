@@ -190,12 +190,13 @@ export function Inbox({
 
             {errors.length > 0 && (
                 <details className="problems">
-                    <summary>Agent calls that failed ({errors.length})</summary>
-                    <p className="faint">Agents are told only that the call failed.</p>
+                    <summary>Calls that went wrong ({errors.length})</summary>
+                    <p className="faint">Whoever made the call isn't told why.</p>
                     <ul>
                         {errors.slice(-10).reverse().map((e, i) => (
                             <li key={`${e.at}-${i}`}>
-                                <code>{e.capability_id}</code> {reveal(e.message)}
+                                {e.app_id ? nameOf(e.app_id) : "An agent"}: <code>{e.capability_id}</code>{" "}
+                                {reveal(e.message)}
                             </li>
                         ))}
                     </ul>

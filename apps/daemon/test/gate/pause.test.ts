@@ -7,12 +7,15 @@ import {
     ApplicationManifestSchema,
     type ApplicationManifest,
     type CapabilityDescriptor,
+    type CapabilityLabel,
 } from "@wyco/core";
-import { lastValueFrom, Observable, toArray } from "rxjs";
+import { filter, firstValueFrom, lastValueFrom, Observable, toArray } from "rxjs";
 import {
+    CapabilityRegistry,
     DaemonAuth,
     DiskAppStore,
     ProgramRunner,
+    RevisionError,
     SessionError,
     SubmissionQueue,
     WycoGate,
@@ -20,6 +23,7 @@ import {
     parseWycoYaml,
     type WorkerSupervisor,
 } from "../../dist/exports.js";
+import { builtNow } from "../helpers.ts";
 
 type Changes = Record<string, Partial<CapabilityDescriptor> | null>;
 
@@ -354,6 +358,99 @@ describe("Going on after a source changed (M7.5)", () => {
         assert.throws(() => gate.approveApp("app", digest), /changed since it was displayed/);
         gate.approveApp("app");
         assert.deepEqual(slotOf().pausedBy, []);
+    });
+});
+
+describe("A source that changes while an app is being built (M7.5)", () => {
+    const FAN = manifestOf({ uses: ["nas.fan"] });
+    const REPEATS = `import { fan } from "@wyco/nas";
+export default function View() { return <button onClick={() => fan().subscribe()}>Fan</button>; }`;
+    const isStale = (err: unknown) => err instanceof RevisionError && err.code === "STALE_SOURCE";
+
+    /** Changes the source once the code is built, and before it is saved. */
+    function changeOnceBuilt(t: TestContext, { gate, restart }: ReturnType<typeof setup>, says: Changes) {
+        const submitUpdate = gate.submitUpdate.bind(gate);
+        const once = t.mock.method(gate, "submitUpdate", (...args: Parameters<typeof submitUpdate>) => {
+            once.mock.restore();
+            restart("nas", says);
+            return submitUpdate(...args);
+        });
+    }
+
+    it("refuses code for a tool that now acts, which the user would approve as an action", async (t) => {
+        const app = setup(t);
+        app.restart("nas", { "nas.fan": { effect: "none" } });
+        changeOnceBuilt(t, app, {});
+
+        await assert.rejects(app.submit(FAN, REPEATS), isStale);
+        assert.equal(app.slotOf().waiting, null);
+        assert.deepEqual(app.gate.listRevisions("app"), []);
+
+        // Built against what the source says now, it turns out not to fit
+        const { status, response } = await app.submit(FAN, REPEATS);
+        assert.equal(status, 400);
+        assert.match(JSON.stringify(response), /'subscribe' does not exist on type 'Promise/);
+    });
+
+    it("does not let an update go live that was built for another result", async (t) => {
+        const app = setup(t);
+        const { id } = (await app.install()).active!;
+        const numbers = { type: "array", items: { type: "object", properties: { name: { type: "number" } } } };
+        changeOnceBuilt(t, app, { "nas.shares": { output_schema: numbers } });
+        await assert.rejects(app.submit(manifestOf({ version: "2.0.0" })), isStale);
+        assert.equal(app.slotOf().active!.id, id);
+    });
+
+    it("refuses it as well if the tool is gone, and then says which", async (t) => {
+        const app = setup(t);
+        changeOnceBuilt(t, app, { "nas.shares": null });
+        await assert.rejects(app.submit(manifestOf()), isStale);
+        const { response } = await app.queue.submit("app", { actor: "agent", actor_id: "codex" }, { view: VIEW });
+        assert.match(JSON.stringify(response), /\"nas.shares\\" is not registered/);
+    });
+
+    it("accepts it if only words changed, or a tool that it does not use", async (t) => {
+        const app = setup(t);
+        const reworded = { type: "object", properties: {}, description: "Nothing to fill in" };
+        changeOnceBuilt(t, app, {
+            "nas.shares": { description: "New words", input_schema: reworded },
+            "nas.metrics": { labels: ["sensitive"] },
+        });
+        await app.submit(manifestOf());
+        assert.ok(app.slotOf().waiting);
+    });
+
+    it("offers a paused app with code for what its source said last", async (t) => {
+        const app = setup(t);
+        app.restart("nas", { "nas.fan": { effect: "none" } });
+        await app.submit(FAN, `import { fan } from "@wyco/nas";
+export default function View() { return <button onClick={() => void fan()}>Fan</button>; }`);
+        app.gate.approveApp("app");
+        createDaemonApp(app.gate);
+
+        app.restart("nas", { "nas.fan": { effect: "none", labels: ["sensitive"] } });
+        changeOnceBuilt(t, app, { "nas.fan": { effect: "mutating", labels: ["sensitive"] } });
+        const { revision } = await firstValueFrom(app.slotOf().waiting$.pipe(filter((waiting) => waiting !== null)));
+        assert.equal(revision.access.view!.capabilities[0].effect, "mutating");
+        assert.match(revision.files.view.bundle!, /__wycoInvokePromise\("nas.fan"/);
+        assert.equal(app.gate.listRevisions("app").length, 2);
+    });
+
+    it("tells of every change that would have an app refused, also behind a setting of the user", () => {
+        const registry = new CapabilityRegistry();
+        const yaml = `servers: { nas: { command: ["nas"], overrides: { shares: { labels: [] } } } }`;
+        registry.loadConfig(parseWycoYaml(yaml));
+        const guessing = (labels: CapabilityLabel[]) =>
+            offerOf("nas", { "nas.shares": { labels } }).map((offer) => ({ ...offer, declared: { labels: [] } }));
+        registry.connect("nas", guessing(["sensitive"]));
+        const manifest = manifestOf({ uses: ["nas.shares"] });
+        const before = builtNow(manifest, registry);
+        const changed: string[] = [];
+        registry.changes$.subscribe((ids) => changed.push(...ids));
+
+        registry.replace("nas", guessing([]));
+        assert.notDeepEqual(builtNow(manifest, registry), before);
+        assert.deepEqual(changed, ["nas.shares"]);
     });
 });
 

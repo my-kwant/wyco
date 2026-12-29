@@ -74,6 +74,8 @@ function readLatest(filePath: string): DecisionRecord[] {
 export class AuditLog {
     private readonly records: DecisionRecord[] = [];
     private readonly filePath?: string;
+    /** The last record may have been cut off, as on a full disk. */
+    private hasFailed = false;
 
     constructor(filePath?: string) {
         this.filePath = filePath;
@@ -97,12 +99,15 @@ export class AuditLog {
             ...(input.details ? { details: input.details } : {}),
         });
 
+        if (this.filePath) {
+            const start = this.hasFailed ? "\n" : "";
+            this.hasFailed = true;
+            fs.appendFileSync(this.filePath, `${start}${JSON.stringify(entry)}\n`, "utf8");
+            this.hasFailed = false;
+        }
         this.records.push(entry);
         if (this.records.length > MAX_KEPT) {
             this.records.shift();
-        }
-        if (this.filePath) {
-            fs.appendFileSync(this.filePath, `${JSON.stringify(entry)}\n`, "utf8");
         }
         return structuredClone(entry);
     }

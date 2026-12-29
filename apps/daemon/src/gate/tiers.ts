@@ -3,6 +3,29 @@ import { parseFieldPath } from "./projector.js";
 
 type Tiers = Pick<CapabilityDescriptor, "tiers" | "output_schema">;
 
+const REDUCED_TO = {
+    exists: "whether there is anything",
+    count: "how many there are",
+    full: "everything",
+};
+
+/** The tier of a capability that has only one, and so leaves an agent nothing to choose. */
+export function onlyTier({ tier_order }: CapabilityDescriptor): string | undefined {
+    return tier_order.length === 1 ? tier_order[0] : undefined;
+}
+
+/**
+ * What an agent is told if it named no tier and there is a choice. It says what each one shows,
+ * because `tier_order` may only be the order in which someone wrote them.
+ */
+export function askForTier({ id, tiers, tier_order }: CapabilityDescriptor): string {
+    const offered = tier_order.map((tier) => {
+        const spec = tiers[tier];
+        return `"${tier}" (${"fields" in spec ? spec.fields.join(", ") : REDUCED_TO[spec.reduce]})`;
+    });
+    return `Name a tier for "${id}", the narrowest with the fields you need: ${offered.join(", ")}.`;
+}
+
 /** True if a schema allows only these types. One that names no type allows any. */
 function isOnly(schema: JsonSchema, ...types: string[]): boolean {
     const allowed: unknown[] = [schema.type].flat();

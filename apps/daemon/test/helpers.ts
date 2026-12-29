@@ -1,6 +1,8 @@
 import type { ApplicationManifest, ComponentName, ConfirmationMode } from "@wyco/core";
 import {
     CapabilityRegistry,
+    environmentIds,
+    environmentsToSave,
     resolveEnvironments,
     type DescribedEnvironment,
     type SubmitUpdateResult,
@@ -18,7 +20,13 @@ export function submitStub(gate: WycoGate, appId: string): SubmitUpdateResult {
     const files = Object.fromEntries(
         Object.keys(manifest.components).map((name) => [name, { source: "// stub", bundle: "// stub" }]),
     );
-    return gate.submitUpdate(appId, { parentId: record.active?.id ?? null, manifest, files });
+    const environments = builtNow(manifest, gate.registry);
+    return gate.submitUpdate(appId, { parentId: record.active?.id ?? null, manifest, files, environments });
+}
+
+/** What the code of an update was built against, if it was built now. */
+export function builtNow(manifest: ApplicationManifest, registry: CapabilityRegistry) {
+    return environmentIds(environmentsToSave(resolveEnvironments(manifest, registry)));
 }
 
 /** What one component may use, as it would be worked out for a plan now. */

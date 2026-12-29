@@ -33,9 +33,9 @@ export interface ActiveComponent {
 }
 
 /**
- * The place an application occupies: its revisions come and go, the slot stays. Each stream gives
- * the current value on subscribe, then every change. While the app is paused it has no components, so
- * all that follows one stops as if an update had removed it.
+ * The place an application occupies: its revisions come and go, the slot stays until the user
+ * removes the app. Each stream gives the current value on subscribe, then every change. While the app
+ * is paused it has no components, so all that follows one stops as if an update had removed it.
  *
  * Following a slot is how the parts of wyco keep up with an update. It does not grant access: every
  * call is still checked against the active revision.

@@ -13,6 +13,7 @@ import {
     WycoGate,
     type SlotProvider,
 } from "../../dist/exports.js";
+import { builtNow } from "../helpers.ts";
 
 const APP_ID = "app_slot";
 const READ = "notes.list";
@@ -76,6 +77,7 @@ function setup(t: TestContext) {
         return gate.submitUpdate(APP_ID, {
             parentId: gate.getApp(APP_ID)!.active?.id ?? null,
             manifest,
+            environments: builtNow(manifest, gate.registry),
             files: {
                 view: { source: view, bundle: view },
                 watcher: { source: watcher, bundle: watcher },

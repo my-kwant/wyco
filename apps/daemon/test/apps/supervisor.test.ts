@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { Signal } from "@wyco/core";
 import {
@@ -10,6 +12,7 @@ import {
     compileAndBundleWatcher,
     parseWycoYaml,
     typecheckWatcher,
+    type CapabilityInvoker,
 } from "../../dist/exports.js";
 import { environmentOf, submitStub } from "../helpers.ts";
 
@@ -239,30 +242,33 @@ console.log(JSON.stringify({ type: "emit", value: { data: secret } }));
 describe("a program's failed call", () => {
     it("is answered without the source's error, and leaves the daemon running", { timeout: 20_000 }, async () => {
         const gate = new WycoGate();
-        gate.registry.register(
-            {
-                id: "t.read",
-                server_id: "t",
-                description: "",
-                shape: "request",
-                labels: ["sensitive"],
-                effect: "none",
-                input_schema: { type: "object", properties: {} },
-                output_schema: { type: "string" },
-                tiers: { full: { reduce: "full" } },
-                tier_order: ["full"],
-                attested: true,
-            },
-            async () => {
-                throw new Error("PRIVATE_DETAIL");
-            },
-        );
+        const register = (id: string, effect: "none" | "mutating", invoker: CapabilityInvoker) =>
+            gate.registry.register(
+                {
+                    id,
+                    server_id: "t",
+                    description: "",
+                    shape: "request",
+                    labels: ["sensitive"],
+                    effect,
+                    input_schema: { type: "object", properties: {} },
+                    output_schema: { type: "string" },
+                    tiers: { full: { reduce: "full" } },
+                    tier_order: ["full"],
+                    attested: true,
+                },
+                invoker,
+            );
+        register("t.read", "none", async () => {
+            throw new Error("PRIVATE_DETAIL");
+        });
+        register("t.act", "mutating", async () => ({ PRIVATE_DETAIL: 1 }));
         const { manifest } = gate.planApp({
             id: "app_failing",
             name: "Failing",
             version: "1.0.0",
             purpose: "Test a failed call",
-            capabilities: [{ id: "t.read", tier: "full", used_by: ["watcher"] }],
+            capabilities: ["t.read", "t.act"].map((id) => ({ id, tier: "full", used_by: ["watcher"] })),
             components: {
                 watcher: {
                     entry: "watcher.ts",
@@ -280,11 +286,11 @@ describe("a program's failed call", () => {
         gate.approveApp("app_failing");
 
         const source = `
-import { catchError, concat, map, NEVER, of } from "rxjs";
-import { read } from "@wyco/t";
+import { catchError, concat, defer, map, of } from "rxjs";
+import { act, read } from "@wyco/t";
 const said$ = read().pipe(catchError((err: Error) => of(err.message)));
-// Stays open, because a program that ends at once can lose its last value
-export default concat(said$, NEVER).pipe(map((said) => ({ said })));
+const did$ = defer(() => act()).pipe(catchError((err: Error) => of(err.message)));
+export default concat(said$, did$).pipe(map((said) => ({ said })));
 `;
         const { ok, code, diagnostics } = await compileAndBundleWatcher(
             environmentOf(manifest, "watcher", gate.registry),
@@ -295,10 +301,166 @@ export default concat(said$, NEVER).pipe(map((said) => ({ said })));
         const supervisor = new WorkerSupervisor(gate);
         try {
             supervisor.startWatcher("app_failing", code);
-            const said = await waitFor(() => supervisor.getRecentEmissions("app_failing")[0], 10_000);
-            assert.deepEqual(said.value, { said: "CALL_FAILED: Capability invocation failed" });
+            const [read, act] = await waitFor(() => {
+                const said = supervisor.getRecentEmissions("app_failing");
+                return said.length === 2 ? said : undefined;
+            }, 10_000);
+            assert.deepEqual(read.value, { said: "CALL_FAILED: Capability invocation failed" });
+            // It must not think that nothing happened, and do it again
+            assert.match(JSON.stringify(act.value), /ANSWER_HELD: .* did run, but wyco held back its answer/);
         } finally {
             await supervisor.shutdown();
         }
+    });
+});
+
+describe("a program that ends", () => {
+    const APP_ID = "app_ending";
+
+    function install() {
+        const gate = new WycoGate();
+        const { manifest } = gate.planApp({
+            id: APP_ID,
+            name: "Ending",
+            version: "1.0.0",
+            purpose: "Test how a program ends",
+            capabilities: [],
+            components: {
+                watcher: {
+                    entry: "watcher.ts",
+                    runtime: "deno_worker",
+                    output_schema: { type: "number" },
+                },
+            },
+        });
+        submitStub(gate, APP_ID);
+        gate.approveApp(APP_ID);
+        return { gate, environment: environmentOf(manifest, "watcher", gate.registry) };
+    }
+
+    /** Runs a program until it has ended by itself. */
+    async function run(t: TestContext, gate: WycoGate, code: string, denoBin?: string) {
+        const supervisor = new WorkerSupervisor(gate, denoBin);
+        t.after(() => supervisor.shutdown());
+        supervisor.startWatcher(APP_ID, code);
+        await waitFor(() => !supervisor.isRunning(APP_ID));
+        return {
+            values: supervisor.getRecentEmissions(APP_ID).map(({ value }) => value),
+            notes: supervisor.getNotifications(APP_ID).map(({ message }) => message),
+            errors: supervisor.getGatedErrors(APP_ID).map(({ message }) => message).join("\n"),
+            lifecycle: gate.getApp(APP_ID)?.lifecycle,
+        };
+    }
+
+    /** Stands in for Deno and runs the program as a shell script, to choose the order of events. */
+    function shell(t: TestContext): string {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wyco-shell-"));
+        t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+        const file = path.join(dir, "shell");
+        fs.writeFileSync(file, '#!/bin/sh\nfor last; do :; done\nexec sh "$last"\n', { mode: 0o755 });
+        return file;
+    }
+
+    for (const { how, end, lifecycle } of [
+        { how: "by itself", end: "EMPTY", lifecycle: "stopped" },
+        { how: "by an error", end: 'throwError(() => new Error("no more"))', lifecycle: "errored" },
+    ]) {
+        it(`delivers all it sent when it ends ${how}`, { timeout: 20_000 }, async (t) => {
+            const { gate, environment } = install();
+            const { ok, code, diagnostics } = await compileAndBundleWatcher(
+                environment,
+                `
+import { concat, EMPTY, finalize, of, throwError } from "rxjs";
+import { notify } from "@wyco/core";
+export default concat(of(1, 2, 3), ${end}).pipe(finalize(() => notify("info", "bye")));
+`,
+            );
+            assert.ok(ok && code, diagnostics.join("\n"));
+
+            const ended = await run(t, gate, code);
+            assert.deepEqual(ended.values, [1, 2, 3]);
+            assert.deepEqual(ended.notes, ["bye"]);
+            assert.equal(ended.lifecycle, lifecycle);
+            assert.equal(ended.errors.includes("no more"), lifecycle === "errored");
+        });
+    }
+
+    it("is read to the end when it is gone before its last value was read", async (t) => {
+        const { gate } = install();
+        // The part in the background writes to the same output after the program itself has ended
+        const late = `(sleep 0.2; echo '{"type":"emit","value":1}'; echo "last words" >&2) &`;
+        const ended = await run(t, gate, late, shell(t));
+        assert.deepEqual(ended.values, [1]);
+        assert.equal(ended.errors, "last words");
+    });
+
+    for (const { doing, program } of [
+        {
+            doing: "waits",
+            // The timer would keep it alive, and its last message can't be written any more
+            program: `
+interval(50).subscribe();
+export default concat(of(1), NEVER).pipe(finalize(() => notify("info", "bye")));`,
+        },
+        {
+            doing: "never pauses",
+            program: "export default new Observable<number>((all) => { while (true) all.next(1); });",
+        },
+    ]) {
+        it(`does not outlive the daemon if it ${doing}`, { timeout: 20_000 }, async (t) => {
+            const { gate, environment } = install();
+            const { ok, code, diagnostics } = await compileAndBundleWatcher(
+                environment,
+                `
+import { concat, finalize, interval, NEVER, Observable, of } from "rxjs";
+import { notify } from "@wyco/core";
+${program}
+`,
+            );
+            assert.ok(ok && code, diagnostics.join("\n"));
+
+            const supervisor = new WorkerSupervisor(gate);
+            t.after(() => supervisor.shutdown());
+            supervisor.startWatcher(APP_ID, code);
+            await waitFor(() => supervisor.getRecentEmissions(APP_ID).length > 0);
+            // What the program notices when the daemon is killed
+            const { proc } = supervisor["workers"].get(APP_ID)!;
+            for (const pipe of [proc.stdout, proc.stderr, proc.stdin]) {
+                pipe.destroy();
+            }
+            await waitFor(() => !supervisor.isRunning(APP_ID));
+        });
+    }
+
+    it("is gone once it is stopped, whatever it does about that", { timeout: 20_000 }, async (t) => {
+        const { gate } = install();
+        const supervisor = new WorkerSupervisor(gate, shell(t));
+        // The second leaves something behind that holds on to its output
+        for (const going of ["while :; do sleep 0.05; done", "sleep 8 & while :; do sleep 0.05; done"]) {
+            supervisor.startWatcher(APP_ID, `trap "" TERM; echo '{"type":"emit","value":1}'; ${going}`);
+            await waitFor(() => supervisor.getRecentEmissions(APP_ID).length === 1);
+            supervisor.forgetEmissions(APP_ID);
+            const { proc } = supervisor["workers"].get(APP_ID)!;
+            const startedAt = Date.now();
+            await supervisor.stopWatcher(APP_ID);
+            assert.equal(proc.signalCode, "SIGKILL");
+            assert.ok(Date.now() - startedAt < 4000);
+        }
+    });
+
+    it("leaves the daemon running if Deno is missing", async (t) => {
+        const { gate } = install();
+        const ended = await run(t, gate, "", "/nonexistent/deno");
+        assert.equal(ended.lifecycle, "errored");
+        assert.match(ended.errors, /could not start/);
+    });
+
+    it("leaves the daemon running when it does not wait for an answer", async (t) => {
+        const { gate } = install();
+        const deaf = `exec <&-
+echo '{"type":"invoke","req_id":"r1","capability_id":"t.none","input":{}}'
+sleep 0.2`;
+        // Without a listener, the failed write would be an uncaught error and fail this test
+        assert.equal((await run(t, gate, deaf, shell(t))).lifecycle, "stopped");
     });
 });

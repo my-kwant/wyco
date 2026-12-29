@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -27,6 +28,9 @@ export interface PersistedAppRecord {
     updated_at: number;
 }
 
+/** Starts the name of a folder that is being deleted. No app ID can start with a dot. */
+const REMOVED = ".removed-";
+
 const APP_ID = /^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,99}$/;
 
 /**
@@ -51,6 +55,28 @@ export function safeAppDirName(appId: string): string {
     const name = appId.replace(/[^a-zA-Z0-9._-]+/g, "_");
     // "." and ".." would name a folder outside this app's own
     return /^\.+$/.test(name) ? "_" : name;
+}
+
+/** Null if there is no such file. Throws if there may be one that can't be read. */
+function ifThere<T>(read: () => T): T | null {
+    try {
+        return read();
+    } catch (err) {
+        if (["ENOENT", "ENOTDIR"].includes((err as NodeJS.ErrnoException).code ?? "")) {
+            return null;
+        }
+        throw err;
+    }
+}
+
+/** The IDs of the environments that an app's updates name. Read as text, so that damage hides none. */
+function environmentsNamedIn(appDir: string): string[] {
+    const revisionsDir = path.join(appDir, "revisions");
+    const names = ifThere(() => fs.readdirSync(revisionsDir)) ?? [];
+    return names.flatMap((name) => {
+        const record = ifThere(() => fs.readFileSync(path.join(revisionsDir, name, "revision.json"), "utf8"));
+        return record?.match(/env_[0-9a-f]{64}/g) ?? [];
+    });
 }
 
 /**
@@ -92,13 +118,59 @@ export class DiskAppStore {
         }
     }
 
+    /**
+     * Takes away an app's folder in one step. Deleting it file by file could be interrupted, and what is
+     * left of an old approval must never count for a new app with the same ID.
+     *
+     * Returns where the folder is until `deleteRemoved`, or null if there was none.
+     */
+    removeApp(appId: string): string | null {
+        const removed = path.join(this.appsDir, `${REMOVED}${crypto.randomUUID()}`);
+        return ifThere(() => {
+            fs.renameSync(path.join(this.appsDir, safeAppDirName(appId)), removed);
+            return removed;
+        });
+    }
+
+    /**
+     * Deletes the folder of each removed app, and first the environments that no other app names. A
+     * folder stays as long as anything that it names does. Deletes all that it can before it throws.
+     */
+    deleteRemoved(): void {
+        const dirs = fs
+            .readdirSync(this.appsDir, { withFileTypes: true })
+            .filter((ent) => ent.isDirectory())
+            .map(({ name }) => path.join(this.appsDir, name));
+        const isRemoved = (dir: string) => path.basename(dir).startsWith(REMOVED);
+        const removed = dirs.filter(isRemoved);
+        if (removed.length === 0) {
+            return;
+        }
+
+        const inUse = new Set(dirs.filter((dir) => !isRemoved(dir)).flatMap(environmentsNamedIn));
+        const problems: unknown[] = [];
+        for (const dir of removed) {
+            try {
+                for (const id of environmentsNamedIn(dir).filter((id) => !inUse.has(id))) {
+                    fs.rmSync(path.join(this.rootDir, "environments", `${id}.json`), { force: true });
+                }
+                fs.rmSync(dir, { recursive: true, force: true });
+            } catch (err) {
+                problems.push(err);
+            }
+        }
+        if (problems.length > 0) {
+            throw problems[0];
+        }
+    }
+
     loadAllApps(): PersistedAppRecord[] {
         if (!fs.existsSync(this.appsDir)) return [];
         const entries = fs.readdirSync(this.appsDir, { withFileTypes: true });
         const loaded: PersistedAppRecord[] = [];
 
         for (const ent of entries) {
-            if (!ent.isDirectory()) continue;
+            if (!ent.isDirectory() || ent.name.startsWith(REMOVED)) continue;
             const dir = path.join(this.appsDir, ent.name);
             const metaPath = path.join(dir, "meta.json");
             if (!fs.existsSync(metaPath)) continue;

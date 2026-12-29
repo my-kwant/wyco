@@ -14,13 +14,20 @@ import type { AccessOrigin, AppAccess, AppSummary, RevisionSummary } from "./api
 const isObject = (v: unknown): v is Record<string, unknown> =>
     typeof v === "object" && v !== null && !Array.isArray(v);
 
-/** Dotted paths of every leaf in an output schema. Arrays add no segment, as in FieldMask paths. */
+/**
+ * Dotted paths of every leaf in an output schema. Arrays add no segment, as in FieldMask paths. A part
+ * with a choice, such as "an object or null", has the leaves of each.
+ */
 export function leafFields(schema: JsonSchema, prefix = ""): string[] {
     if (isObject(schema.items)) return leafFields(schema.items, prefix);
     if (isObject(schema.properties) && Object.keys(schema.properties).length > 0) {
         return Object.entries(schema.properties).flatMap(([key, child]) =>
             leafFields(isObject(child) ? child : {}, prefix ? `${prefix}.${key}` : key),
         );
+    }
+    const options = [schema.anyOf, schema.oneOf].flat().filter(isObject).filter(({ type }) => type !== "null");
+    if (options.length > 0) {
+        return [...new Set(options.flatMap((option) => leafFields(option, prefix)))];
     }
     return prefix ? [prefix] : [];
 }
@@ -305,9 +312,11 @@ function traceLine({ revision_id, revision_number, access_from: from }: Revision
 /** Who made a decision, and below it who had asked and which app it is about. */
 export function whoDecided(
     record: DecisionRecord,
-    nameOf: (appId: string) => string,
+    /** Another app may have the ID by now, so this also gets which one it was, if that is known. */
+    nameOfInstalled: (appId: string, installationId: string | undefined) => string,
 ): { who: string; lines: string[] } {
     const { actor, outcome, requested_by: requester, trace } = record;
+    const nameOf = (appId: string) => nameOfInstalled(appId, trace?.installation_id);
     const lines: string[] = [];
 
     if (actor === "policy" && outcome === "granted") {

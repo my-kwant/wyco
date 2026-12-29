@@ -18,40 +18,50 @@ function attachDescription(target: JsonSchema, schema: z.ZodTypeAny): JsonSchema
     return target;
 }
 
+/** JSON has no `undefined`, so an output that isn't there is sent as null. */
+export function outputSchemaOf(output: z.ZodTypeAny): JsonSchema {
+    const isOptional = getDef(output).typeName === "ZodOptional";
+    return zodToJsonSchema(isOptional ? output.nullable() : output, "output");
+}
+
 /**
  * Converts a Zod v3 schema to JSON Schema while faithfully preserving `.describe()`,
  * numeric bounds (`.min`, `.max`, `.gt`, `.lt`, `.int`, `.multipleOf`), string bounds
  * (`.min`, `.max`, `.regex`, `.email`, `.url`, `.uuid`, `.datetime`), array bounds,
  * enums/literals, unions, and `.default(...)`.
  */
-export function zodToJsonSchema(schema: z.ZodTypeAny): JsonSchema {
+export function zodToJsonSchema(schema: z.ZodTypeAny, side: "input" | "output"): JsonSchema {
     const def = getDef(schema);
     const typeName = def.typeName;
 
     switch (typeName) {
         case "ZodOptional": {
-            const inner = zodToJsonSchema(def.innerType as z.ZodTypeAny);
+            const inner = zodToJsonSchema(def.innerType as z.ZodTypeAny, side);
             return attachDescription(inner, schema);
         }
 
         case "ZodDefault": {
-            const inner = zodToJsonSchema(def.innerType as z.ZodTypeAny);
+            const inner = zodToJsonSchema(def.innerType as z.ZodTypeAny, side);
             const defaultFn = def.defaultValue as () => unknown;
             inner.default = defaultFn();
             return attachDescription(inner, schema);
         }
 
         case "ZodNullable": {
-            const inner = zodToJsonSchema(def.innerType as z.ZodTypeAny);
+            const inner = zodToJsonSchema(def.innerType as z.ZodTypeAny, side);
             const result: JsonSchema =
-                typeof inner.type === "string"
+                typeof inner.type === "string" && !inner.enum
                     ? { ...inner, type: [inner.type, "null"] }
                     : { anyOf: [inner, { type: "null" }] };
             return attachDescription(result, schema);
         }
 
         case "ZodEffects": {
-            const inner = zodToJsonSchema(def.schema as z.ZodTypeAny);
+            // Its result can be of any type, and only the source's code knows which
+            if (side === "output" && (def.effect as { type: string }).type === "transform") {
+                return attachDescription({}, schema);
+            }
+            const inner = zodToJsonSchema(def.schema as z.ZodTypeAny, side);
             return attachDescription(inner, schema);
         }
 
@@ -145,7 +155,7 @@ export function zodToJsonSchema(schema: z.ZodTypeAny): JsonSchema {
         case "ZodArray": {
             const out: JsonSchema = {
                 type: "array",
-                items: zodToJsonSchema(def.type as z.ZodTypeAny),
+                items: zodToJsonSchema(def.type as z.ZodTypeAny, side),
             };
             const minLength = def.minLength as { value: number } | null | undefined;
             const maxLength = def.maxLength as { value: number } | null | undefined;
@@ -166,7 +176,7 @@ export function zodToJsonSchema(schema: z.ZodTypeAny): JsonSchema {
             const required: string[] = [];
 
             for (const [key, propSchema] of Object.entries(shape)) {
-                properties[key] = zodToJsonSchema(propSchema);
+                properties[key] = zodToJsonSchema(propSchema, side);
                 const propTypeName = getDef(propSchema).typeName;
                 if (propTypeName !== "ZodOptional" && propTypeName !== "ZodDefault") {
                     required.push(key);
@@ -189,7 +199,7 @@ export function zodToJsonSchema(schema: z.ZodTypeAny): JsonSchema {
         case "ZodRecord": {
             const out: JsonSchema = {
                 type: "object",
-                additionalProperties: zodToJsonSchema(def.valueType as z.ZodTypeAny),
+                additionalProperties: zodToJsonSchema(def.valueType as z.ZodTypeAny, side),
             };
             return attachDescription(out, schema);
         }
@@ -198,7 +208,7 @@ export function zodToJsonSchema(schema: z.ZodTypeAny): JsonSchema {
         case "ZodDiscriminatedUnion": {
             const options = [...(def.options as Iterable<z.ZodTypeAny>)];
             return attachDescription(
-                { anyOf: options.map((opt) => zodToJsonSchema(opt)) },
+                { anyOf: options.map((opt) => zodToJsonSchema(opt, side)) },
                 schema,
             );
         }

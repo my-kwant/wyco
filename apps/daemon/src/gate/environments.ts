@@ -20,6 +20,7 @@ import { canonicalJson, type EnvironmentIds } from "../apps/revisions.js";
 import type { CapabilityRegistry, RegisteredCapability } from "../sources/registry.js";
 import { confirmationForApp } from "./difc.js";
 import { projectJsonSchema } from "./projector.js";
+import { askForTier, onlyTier } from "./tiers.js";
 
 const CapabilityUseSchema = z
     .object({
@@ -167,7 +168,7 @@ export function withoutWording(schema: JsonSchema): JsonSchema {
     return out;
 }
 
-function normalTier(tier: DisclosureTierSpec): DisclosureTierSpec {
+export function normalTier(tier: DisclosureTierSpec): DisclosureTierSpec {
     return "fields" in tier ? { fields: sortedSet(tier.fields) } : tier;
 }
 
@@ -210,6 +211,41 @@ function termsOf(
     };
 }
 
+const notOffered = (id: string) => `Capability "${id}" is not registered in the daemon`;
+
+const PlannedGrantsSchema = z
+    .object({ capabilities: z.array(z.object({ id: z.string() }).passthrough()) })
+    .passthrough();
+
+/**
+ * Fills in the tier of each capability that has only one. Throws if an agent left out one where
+ * there is a choice, and names all of them at once.
+ */
+export function withOnlyTiers(plan: unknown, registry: CapabilityRegistry): unknown {
+    const parsed = PlannedGrantsSchema.safeParse(plan);
+    if (!parsed.success) {
+        // Not a manifest: its schema says what is wrong with it
+        return plan;
+    }
+
+    const problems: string[] = [];
+    const capabilities = parsed.data.capabilities.map((grant) => {
+        if (grant.tier !== undefined) {
+            return grant;
+        }
+        const descriptor = registry.get(grant.id)?.descriptor;
+        const tier = descriptor && onlyTier(descriptor);
+        if (!tier) {
+            problems.push(descriptor ? askForTier(descriptor) : notOffered(grant.id));
+        }
+        return { ...grant, tier };
+    });
+    if (problems.length > 0) {
+        throw new Error(problems.join("\n"));
+    }
+    return { ...parsed.data, capabilities };
+}
+
 /**
  * Works out the Environment of each component from what the sources and `wyco.yaml` say now. Throws
  * if any capability of the app is not available: what a call asks depends on all of them.
@@ -221,7 +257,7 @@ export function resolveEnvironments(
     const found = manifest.capabilities.map((grant) => {
         const registered = registry.get(grant.id);
         if (!registered) {
-            throw new Error(`Capability "${grant.id}" is not registered in the daemon`);
+            throw new Error(notOffered(grant.id));
         }
         const { description } = registered.descriptor;
         return { grant, terms: { ...termsOf(registered, grant), description } };
@@ -302,6 +338,17 @@ export function environmentToSave(environment: DescribedEnvironment): Environmen
         ...(props ? { props_schema: withoutWording(props) } : {}),
         ...(output ? { output_schema: withoutWording(output) } : {}),
     };
+}
+
+/** The same for every component. */
+export function environmentsToSave(
+    environments: Partial<Record<ComponentName, DescribedEnvironment>>,
+): Environments {
+    const saved: Environments = {};
+    for (const environment of Object.values(environments)) {
+        saved[environment.component] = environmentToSave(environment);
+    }
+    return saved;
 }
 
 /** The same for the same content, in any app, on any computer. */

@@ -27,7 +27,8 @@ export type ComponentName = (typeof COMPONENT_NAMES)[number];
 export const ManifestCapabilityGrantSchema = z
     .object({
         id: z.string().min(1),
-        tier: z.string().min(1).default("full"),
+        /** No default: whoever says nothing must not get everything without anyone noticing. */
+        tier: z.string().min(1),
         /** The components that may use it. No other one can, whatever its code says. */
         used_by: z
             .array(z.enum(COMPONENT_NAMES), {

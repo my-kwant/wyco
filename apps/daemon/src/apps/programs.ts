@@ -78,7 +78,8 @@ export class ProgramRunner {
 
         try {
             await this.supervisor.stopWatcher(appId);
-            if (wanted) {
+            // Not `wanted`: the app may have been removed or paused while the old program stopped
+            if (slot.component("watcher")) {
                 this.startNow(appId);
             }
         } catch (err) {

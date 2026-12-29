@@ -392,9 +392,74 @@ servers:
         const issues = registry.register(capability("s.issues"));
         assert.deepEqual(issues.tier_order, ["any", "titles", "full"]);
 
-        // An agent that names no tier gets the first one, so adding fields must not change that
+        // What the source lists keeps its order, whatever the user adds
         const counted = registry.register(capability("s.issues", { tiers, tier_order: ["count", "full"] }));
         assert.deepEqual(counted.tier_order, ["any", "count", "titles", "full"]);
+    });
+});
+
+describe("an agent that names no tier", () => {
+    const LIST = {
+        full: { reduce: "full" },
+        names: { fields: ["name", "owner.name"] },
+        count: { reduce: "count" },
+        exists: { reduce: "exists" },
+    } satisfies Record<string, DisclosureTierSpec>;
+    const LIST_QUESTION =
+        'Name a tier for "notes.list", the narrowest with the fields you need: "full" (everything), ' +
+        '"names" (name, owner.name), "count" (how many there are), "exists" (whether there is anything).';
+
+    function gateWithNotes() {
+        const registry = new CapabilityRegistry();
+        const several = { labels: ["sensitive" as const], tiers: LIST, tier_order: Object.keys(LIST) };
+        registry.register(capability("notes.list", several), async () => [{ name: "a" }]);
+        registry.register(capability("notes.tags", { tiers: { names: LIST.names }, tier_order: ["names"] }));
+        registry.register(capability("notes.find", { tiers: LIST, tier_order: Object.keys(LIST) }));
+        return new WycoGate({ registry });
+    }
+
+    const plan = (gate: WycoGate, ...grants: object[]) =>
+        gate.planApp({
+            ...manifest("notes", {}),
+            capabilities: grants.map((grant) => ({ used_by: ["view"], ...grant })),
+        });
+
+    it("gets the only one there is, whatever its name", () => {
+        const planned = plan(gateWithNotes(), { id: "notes.tags" }, { id: "notes.list", tier: "count" });
+        assert.deepEqual(planned.manifest.capabilities.map(({ tier }) => tier), ["names", "count"]);
+    });
+
+    it("has to choose where there are more, and hears of all of them at once", () => {
+        const gate = gateWithNotes();
+        const grants = [{ id: "notes.list" }, { id: "notes.tags" }, { id: "notes.fnd" }, { id: "notes.find" }];
+        assert.throws(() => plan(gate, ...grants), {
+            message: [
+                LIST_QUESTION,
+                'Capability "notes.fnd" is not registered in the daemon',
+                LIST_QUESTION.replace("notes.list", "notes.find"),
+            ].join("\n"),
+        });
+        assert.equal(gate.getApp("notes"), undefined);
+    });
+
+    it("still hears what else is wrong with a plan", () => {
+        const gate = gateWithNotes();
+        for (const wrong of [null, "notes", {}, { capabilities: {} }, { capabilities: [null] }]) {
+            assert.throws(() => gate.planApp(wrong), { name: "ZodError" }, JSON.stringify(wrong));
+        }
+        assert.throws(() => plan(gate, { id: "notes.tags", channel: "agent" }), /Unrecognized key.*channel/);
+    });
+
+    it("has to choose for its own calls too, before the user is asked anything", async () => {
+        const gate = gateWithNotes();
+        const call = (capabilityId: string, tier?: string) =>
+            gate.invokeAsAgent({ capabilityId, tier, channel: "agent", input: {}, purpose: "Try" });
+
+        const { code, message } = await call("notes.list");
+        assert.deepEqual([code, message], ["INVALID_TIER", LIST_QUESTION]);
+        assert.deepEqual(gate.approvals.list(), []);
+
+        assert.equal((await call("notes.list", "count")).status, "awaiting_approval");
     });
 });
 

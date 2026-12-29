@@ -2,6 +2,7 @@ import type { JsonSchema } from "@wyco/core";
 import Ajv, { type ValidateFunction } from "ajv";
 import Ajv2019 from "ajv/dist/2019.js";
 import Ajv2020 from "ajv/dist/2020.js";
+import { isPlainObject } from "./projector.js";
 
 export interface ValidationResult {
     ok: boolean;
@@ -14,7 +15,8 @@ interface Compiler {
 
 function compiler(ajv: unknown): Compiler {
     const AjvCtor = ajv as new (opts: Record<string, unknown>) => Compiler;
-    return new AjvCtor({ allErrors: true, strict: false });
+    // Without ownProperties, every object seems to have a field called "constructor"
+    return new AjvCtor({ allErrors: true, strict: false, ownProperties: true });
 }
 
 /**
@@ -83,4 +85,76 @@ export class SchemaValidator {
                 : outputSchema;
         return this.validate(strictSchema, data);
     }
+}
+
+const JSON_TYPES = new Set<unknown>(["array", "boolean", "integer", "null", "number", "object", "string"]);
+
+/** Whether `type` in a schema allows a value of this type. A name that JSON Schema doesn't have allows any. */
+function allows(type: unknown, valueType: string): boolean {
+    // An app's own types don't tell integers from other numbers either
+    const isNumber = type === "integer" && valueType === "number";
+    return type === valueType || isNumber || !JSON_TYPES.has(type);
+}
+
+/**
+ * Where a source's answer has another type than its schema says, such as ".items[].price is string,
+ * not number". It names fields as tiers do, and never quotes the answer. Null if it fits.
+ *
+ * Only the type of what is there counts. Sources leave out what is empty, and add fields and choices
+ * later, so refusing an answer for that would break apps that work. Whatever isn't read here allows
+ * everything, so a source with a faulty schema can still be used.
+ */
+export function misfit(value: unknown, schema: unknown): string | null {
+    if (!isPlainObject(schema) || value === null || value === undefined) {
+        return null;
+    }
+
+    const valueType = Array.isArray(value) ? "array" : typeof value;
+    const types: unknown[] = Array.isArray(schema.type) ? schema.type : [schema.type];
+    if (!types.some((type) => allows(type, valueType))) {
+        return ` is ${valueType}, not ${types.join(" or ")}`;
+    }
+
+    for (const options of [schema.anyOf, schema.oneOf]) {
+        const found = Array.isArray(options) ? misfitOfAll(value, options) : null;
+        if (found) {
+            return found;
+        }
+    }
+
+    if (Array.isArray(value)) {
+        // The first items of a tuple have forms of their own
+        const items = schema.prefixItems ? undefined : schema.items;
+        for (const item of value) {
+            const found = misfit(item, items);
+            if (found) {
+                return `[]${found}`;
+            }
+        }
+    } else if (isPlainObject(value)) {
+        const named = isPlainObject(schema.properties) ? schema.properties : {};
+        const others = schema.patternProperties ? undefined : schema.additionalProperties;
+        for (const [key, part] of Object.entries(value)) {
+            const isNamed = Object.hasOwn(named, key);
+            const found = misfit(part, isNamed ? named[key] : others);
+            if (found) {
+                // Any other key is part of the answer, such as a person's address
+                return `${isNamed ? `.${key}` : ".*"}${found}`;
+            }
+        }
+    }
+    return null;
+}
+
+/** Null if the value fits one of the options. Stops there: options within options add up quickly. */
+function misfitOfAll(value: unknown, options: unknown[]): string | null {
+    let first: string | null = null;
+    for (const option of options) {
+        const found = misfit(value, option);
+        if (!found) {
+            return null;
+        }
+        first ??= found;
+    }
+    return first;
 }

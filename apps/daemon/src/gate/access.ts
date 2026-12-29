@@ -1,7 +1,8 @@
+import { isDeepStrictEqual } from "node:util";
 import type { ApplicationManifest, CapabilityLabel, JsonSchema } from "@wyco/core";
 import type { CapabilityRegistry } from "../sources/registry.js";
 import { confirmationForApp } from "./difc.js";
-import type { CapabilityUse, Environments } from "./environments.js";
+import { normalTier, type CapabilityUse, type Environments } from "./environments.js";
 
 /** A version of an app, with the saved record of what each of its components may use. */
 export interface RecordedApp {
@@ -26,13 +27,16 @@ function approvedUse(use: CapabilityUse, registry: CapabilityRegistry): Approved
     );
     const { user: _, ...limits } = use.input_limits;
     const current = registry.get(use.id)?.descriptor;
+    // A tier that the user no longer defines goes on showing what was approved
+    const shows = normalTier(tiers[use.tier] ?? use.declared.shows ?? use.shows);
 
     return {
         ...use,
         labels: [...labels].sort(),
         effect,
-        // A tier that the user no longer defines goes on showing what was approved
-        shows: tiers[use.tier] ?? use.declared.shows ?? use.shows,
+        shows,
+        // Says nothing about a tier that the user has given another meaning since
+        output_schema: isDeepStrictEqual(shows, use.shows) ? use.output_schema : {},
         input_limits: { ...limits, ...(inputConstraints ? { user: inputConstraints } : {}) },
         ...(current?.server_id === use.source ? { returns: current.output_schema } : {}),
     };

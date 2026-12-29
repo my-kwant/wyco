@@ -160,7 +160,7 @@ servers:
 * **`private`** says whether the source returns private data. `true` adds `sensitive` to every tool. `false` takes back wyco's guess, but not a label that the source declares. A source that has no answer and labels nothing itself counts as private, and the shell says so.
 * **`defaults`** apply to every tool of a source. Labels are added to what the source declares and what wyco guesses. An effect replaces wyco's guess, but never lowers what the source declares.
 * **`overrides`** name one tool, and are the last word on it.
-* **`tier_order`** lists the narrowest tier first. Tiers added without one go before the first that shows more. `exists` and `count` come before chosen fields.
+* **`tier_order`** lists the narrowest tier first. Tiers added without one go before the first that shows more. `exists` and `count` come before chosen fields. It is only the order in which tiers are shown. Nothing is chosen by it, and no rule depends on it.
 
 ---
 
@@ -241,7 +241,7 @@ export default merge(tempAlerts$, shareAlerts$).pipe(
 2. **Build.** Verify and bundle the complete revision against those Environments. Use synthetic values for preview. The running revision stays in place.
 3. **Decide.** The Trusted Shell shows effective access on first install and changes thereafter. The daemon records the user's decision or the policy that permits an update automatically (§7, M7 and M7.5).
 4. **Run.** The installation selects the active revision. A view or program needs a current daemon session. A waiting update, a pause and whether a program is running are separate facts. An installed program can be stopped while its view remains open.
-
+5. **Remove.** Only the user can remove an application. Its view and program end, its folder goes in one step, and with it every revision, decision and environment that no other application uses. Its records stay in the audit log. Its ID is free again, and whoever uses it next inherits nothing.
 
 * **Error-Log Gating:** Runtime errors and `console` output from `view.tsx` / `watcher.ts` surface only in the Trusted Shell—never auto-forwarded raw to the LLM (preventing sensitive data leakage via stack traces).
 
@@ -593,8 +593,8 @@ servers:
 #### 2. Approvals that hold
 
 * [x] M7.5, steps 5 and 6. An application pauses when a source changes what the user approved, and nothing goes on under the old rules.
-* [ ] M7.5, the two checks left in step 4.
-* [ ] A manifest that names no tier is refused when there is more than one. Today it gets `full` (T12).
+* [x] M7.5, the two checks left in step 4.
+* [x] A manifest that names no tier is refused when there is more than one. The answer lists the tiers and what each shows. The same goes for an agent's own call.
 * [ ] Someone else tries to get past the approvals. F5 was found only by checking the plan, and the private mail in section 1 only by trying an ordinary server.
 
 #### 3. Applications that remember
@@ -613,7 +613,9 @@ servers:
 
 #### 5. Loose ends
 
-* [ ] The two smaller faults left in M7.5, step 1.
+* [x] The two smaller faults left in M7.5, step 1.
+* [x] The user can remove an application (§3, Application lifecycle).
+* [ ] The faults found on 2026-12-28, in §8 of [current-state.md](current-state.md#smaller-ones). The one that can lock the user out comes first: with six streams open, the browser holds back everything else, answers to wyco's questions included.
 * [ ] The render check does not blame a view for a busy computer. Under heavy load it called two working test views stuck, and wyco refuses updates whose view it finds broken.
 * [x] A view cannot take the keyboard from another one, or from the shell (F6, found and fixed 2026-12-28). Needed before M8, since people will then type private things into views. In Firefox, a view that keeps trying can still catch a key now and then that was meant for another view.
 * [ ] A view can tell that it is waiting for the user (status frames).
@@ -758,7 +760,7 @@ Keep the existing discover → plan → author → verify → approve workflow. 
 
 ### Environments (M7.5)
 
-**Status — done, with follow-ups.** All six steps are built. Left are the cleanup listed in step 1 and two checks in step 4: resolving again when a source changes during a build, and checking what a source returns against the record. Steps 5 and 6 say where the result differs from the draft. See [current-state.md](current-state.md) for the implementation and the original findings.
+**Status — done, with follow-ups.** All six steps are built. The follow-ups are the ones that steps 2 and 4 name. Steps 5 and 6 say where the result differs from the draft. See [current-state.md](current-state.md) for the implementation and the original findings.
 
 An agent asks for access in a manifest. The daemon resolves what that access means into an immutable **Environment** for each component. The compiler, approval screen and gate use that same record. A source can change while every line of application code stays the same. The daemon must then know which builds, decisions and running sessions still hold.
 
@@ -778,7 +780,7 @@ F1 to F5 are fixed:
 
 The history also says who decided and who had asked (T11), which grants (step 4) rely on.
 
-Still to do: two smaller faults listed there, a program's lost last value and a network failure shown as an update. The third, a lost capability reported as an internal error, is fixed.
+The three smaller faults listed there are fixed too: a lost capability reported as an internal error, a program's lost last value, and a network failure shown as an update. A view now hears that wyco isn't responding. Its live values go on by themselves, and an action that was cut off is never sent again: the view hears that nobody knows whether it was done.
 
 #### 2. Sort the daemon's files
 
@@ -810,7 +812,7 @@ Still to do: two smaller faults listed there, a program's lost last value and a 
 
 #### 4. Resolve once, save the result
 
-**Done (2026-12-28), except for the two items at the end.** Every update is saved with an Environment for each component. Types, builds, the preview, the approval screen, the comparison of updates and every call go by it.
+**Done (2026-12-28).** Every update is saved with an Environment for each component. Types, builds, the preview, the approval screen, the comparison of updates and every call go by it.
 
 * **The ID is the digest of the content,** in JSON with sorted keys and a `format` number, so a record can't change and equal contracts share one. The IDs are part of the revision's digest. Records are saved, and read back, before the revision that names them.
 * **Rewording changes nothing.** Titles, descriptions, examples and comments are left out of schemas, and the order of `required`, `enum` and `type` doesn't count. A field that the tier holds back is not in the record at all, so a change to it doesn't count either.
@@ -837,10 +839,13 @@ Still to do: two smaller faults listed there, a program's lost last value and a 
 * The history and the access panel both use it. For an application they name the last update that gave access to a component that still has it.
 * Decisions from before this have no list. It is worked out from the saved revisions, as before, and saved with the next decision. What can't be worked out is left out, and stays unknown until an update widens it.
 
-**Left in this step:**
+**An answer has to fit the record.** wyco compares the types in it with the approved schema, before the tier cuts it. If one doesn't fit, the application gets nothing of the answer. It hears that the call did run, so that it doesn't repeat an action, and the shell shows where the types differ, without the values.
 
-1. Check what a source returns against the record before it is passed on. Fields outside the tier are cut off, but a value of another type gets through.
-2. Resolve again if a source changes during a build. It can't today: a changed tool is refused until wyco restarts. That ends with step 5.
+* **Only types.** Formats, limits and new fields aren't compared, and neither is anything where the schema gives a choice that can't be told apart by type. A full check would have refused correct answers of ordinary servers: 22 of 40 made-up cases. The aim is to stop another kind of answer, such as an error text in place of a list.
+* **Not for `exists`, `count` or a `fire`.** Nothing of the answer itself is passed on.
+* **An application is held to its own record.** If a source changes its types on purpose, its answers are held back until an update takes over the new ones. That update asks nothing if no more is shown.
+
+**A source that changes during a build** makes the result worthless: the user would approve the new meaning, with code made for the old one. When the build is done, wyco works out the Environments again. If they differ from the ones it built against, nothing is saved but the draft, and the agent is told to submit it again.
 
 | Record | What it keeps |
 | --- | --- |
@@ -885,7 +890,7 @@ Use a versioned canonical encoding and hash its contents. Normalize sets and def
 | A label removed, or a milder effect | Nothing. The approved meaning still applies |
 | A label added, a stricter effect, another shape, or another source for the same capability | **The application pauses** |
 | A capability is gone, while its source is connected | **The application pauses.** It has to be revised |
-| A schema | Nothing. Input has to fit the approved schema and today's |
+| A schema | Nothing. Input has to fit the approved schema and today's. An answer that no longer fits the approved one is held back (step 4) |
 | The fields of a tier, or the tier is gone | Nothing. The record holds what it showed, and that is what is shown |
 
 * **`full` means everything,** including fields that the source adds later. For a tool whose shape was proposed or learned, it means everything in that shape. The approval screen says so. Someone who wants a fixed list chooses a tier with fields.
@@ -964,6 +969,10 @@ The risk is often in a combination: reading private files is fine, and so is sen
 | Projection | For objects with optional fields, selecting one field need not reveal existence. For strings, count cannot distinguish empty from nonempty. Both changes to `exists` require review. |
 | Recovery | A missing or damaged Environment blocks execution, unless working it out again gives the same ID. Otherwise the user has to allow the app again. |
 | Restyle after a change | A source drops a label, then an agent sends new colours. The update waits for the user, and until then the app asks as before. |
+| No tier named | A manifest names a capability with two tiers and no tier. It is refused, and the answer says what each tier shows. |
+| Another kind of answer | A source returns an error text where a list was approved. The app gets none of it, and the shell says where the types differ. After an action, the app hears that it did run. |
+| Change during a build | A source changes while an update is built. The update isn't offered, and submitting it again builds it against the new meaning. |
+| Removed app | The user removes an app while it is being built and while its program runs. Both end. An agent that plans an app with the same ID finds nothing of the old one, and an agent can't remove an app. |
 
 ### Private State (M8)
 

@@ -19,6 +19,13 @@ import { submitStub } from "../helpers.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 
+/** A server that describes its only tool with a number. */
+const ODD_TOOL = `
+    require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+        const { id } = JSON.parse(line);
+        console.log(JSON.stringify({ jsonrpc: "2.0", id, result: { tools: [{ name: "a", description: 5 }] } }));
+    });`;
+
 describe("capability sources", () => {
     it("keeps working sources when others fail, and reports why", async () => {
         const registry = new CapabilityRegistry();
@@ -26,6 +33,7 @@ describe("capability sources", () => {
             servers: {
                 broken: { command: ["node", "-e", "console.error('Error: no key'); process.exit(1)"] },
                 missing: { command: ["wyco-no-such-command"] },
+                odd: { command: ["node", "-e", ODD_TOOL] },
                 nas: { command: ["node", path.join(root, "examples/mock-nas/dist/index.js")] },
             },
         });
@@ -37,6 +45,7 @@ describe("capability sources", () => {
             assert.equal(byId.get("nas"), undefined);
             assert.match(byId.get("broken") ?? "", /no key/);
             assert.match(byId.get("missing") ?? "", /could not start/);
+            assert.match(byId.get("odd") ?? "", /description/);
         } finally {
             await manager.shutdown();
         }
@@ -242,7 +251,7 @@ describe("ordinary MCP servers", () => {
         });
         t.mock.method(console, "error", () => {});
 
-        const found = await manager.connectAll(registry);
+        const found = await manager.connectAll(registry, undefined, () => "value-of-a-key");
         const call = (tool: string) => firstValueFrom(from(registry.get(`s.${tool}`)!.invoker!({})));
         const log = () => fs.readFileSync(file, "utf8").trim().split("\n");
         return { manager, registry, call, log, names: found.map((cap) => cap.id) };
@@ -278,6 +287,26 @@ describe("ordinary MCP servers", () => {
         assert.deepEqual(await call("none"), []);
         assert.deepEqual(await call("mixed"), ["a picture", { type: "image", data: "", mimeType: "image/png" }]);
         await assert.rejects(call("fails"), { message: "It failed.\nNo such file" });
+    });
+
+    it("can hear from a server what is no message, and texts with any line break", async (t) => {
+        const { call } = await connect(
+            t,
+            `if (m.method === "tools/list") return answer(list("get"));
+             process.stdout.write("null\\n5\\nready\\n");
+             if (m.method === "tools/call") answer(text("one\\u2028two"));`,
+        );
+        assert.equal(await call("get"), "one\u2028two");
+    });
+
+    it("survives an error whose message is no text, where it would hide a key", async (t) => {
+        const { call } = await connect(
+            t,
+            `if (m.method === "tools/list") return answer(list("get"));
+             if (m.method === "tools/call") send({ id: m.id, error: { message: { detail: "no" } } });`,
+            { secrets: ["A_KEY"] },
+        );
+        await assert.rejects(call("get"), { message: "MCP RPC error" });
     });
 
     it("answers a server's own questions, also when their numbers match a call", async (t) => {

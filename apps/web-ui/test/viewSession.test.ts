@@ -5,11 +5,14 @@ import { ViewSession } from "../src/viewSession.ts";
 function setup() {
     const opened: string[] = [];
     const closed: string[] = [];
-    const server = { refuses: false };
+    const server = { refuses: false, isDown: false };
     const session = new ViewSession("app", "key", {
         open: async (appId, viewKey) => {
+            if (server.isDown) {
+                throw new TypeError("Failed to fetch");
+            }
             if (server.refuses) {
-                throw new Error("outdated");
+                return null;
             }
             opened.push(`${appId} ${viewKey}`);
             return `ses_${opened.length}`;
@@ -31,21 +34,25 @@ describe("View sessions (M7)", () => {
 
     it("replaces an ended session once, however many calls notice", async () => {
         const { opened, session } = setup();
-        const first = await session.id();
-        assert.deepEqual(await Promise.all([session.renew(first), session.renew(first)]), ["ses_2", "ses_2"]);
-        assert.equal(await session.renew(first), "ses_2");
+        const first = (await session.id())!;
+        const renew = () => {
+            session.forget(first);
+            return session.id();
+        };
+        assert.deepEqual(await Promise.all([renew(), renew()]), ["ses_2", "ses_2"]);
+        assert.equal(await renew(), "ses_2");
         assert.equal(opened.length, 2);
     });
 
-    it("gives up when the daemon refuses, and can be asked again", async () => {
+    it("tells a refusal from a daemon that is gone, and can be asked again after both", async () => {
         const { server, session } = setup();
-        const first = await session.id();
         server.refuses = true;
-        await assert.rejects(session.renew(first), /outdated/);
-        await assert.rejects(session.id(), /outdated/);
+        assert.equal(await session.id(), null);
+        server.isDown = true;
+        await assert.rejects(session.id(), /Failed to fetch/);
 
-        server.refuses = false;
-        assert.equal(await session.id(), "ses_2");
+        server.refuses = server.isDown = false;
+        assert.equal(await session.id(), "ses_1");
     });
 
     it("ends its session when the view closes, even while it is opening", async () => {

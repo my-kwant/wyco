@@ -11,6 +11,7 @@ import {
     WycoGate,
     safeAppDirName,
 } from "../../dist/exports.js";
+import { builtNow } from "../helpers.ts";
 
 const APP_ID = "app_trace";
 const SECRET = "PRIVATE-VALUE";
@@ -138,6 +139,7 @@ function open(stateDir: string) {
         const { status, revision } = gate.submitUpdate(APP_ID, {
             parentId: gate.getApp(APP_ID)!.active?.id ?? null,
             manifest,
+            environments: builtNow(manifest, gate.registry),
             files: {
                 view: { source: code, bundle: code },
                 watcher: { source: code, bundle: code },
@@ -212,11 +214,13 @@ describe("Which change granted access (M7)", () => {
         const first = install({ view: "count" });
         const second = install({ view: "count", watcher: "count" });
         const third = install({ view: "count", watcher: "count", code: "new code" });
-        gate.planApp(manifestOf({ view: "full" }));
+        const manifest = manifestOf({ view: "full" });
+        gate.planApp(manifest);
         const files = { source: "x", bundle: "x" };
         const { revision: declined } = gate.submitUpdate(APP_ID, {
             parentId: third.id,
-            manifest: manifestOf({ view: "full" }),
+            manifest,
+            environments: builtNow(manifest, gate.registry),
             files: { view: files, watcher: files },
         });
         gate.declineUpdate(APP_ID);
@@ -419,6 +423,7 @@ describe("Tracing records to a revision (M7)", () => {
         const { revision } = gate.submitUpdate(APP_ID, {
             parentId: first.id,
             manifest,
+            environments: builtNow(manifest, gate.registry),
             files: { view: files, watcher: files },
         });
         const altered = JSON.stringify({ source: "y", bundle: "y" });
@@ -457,5 +462,21 @@ describe("Keeping the log across restarts (M7)", () => {
         assert.deepEqual(actions(second), ["first", "second"]);
         assert.deepEqual(actions(new AuditLog(file)), ["first", "second"]);
         assert.deepEqual(second.list({ limit: 1 }).map((r) => r.action), ["second"]);
+    });
+
+    it("goes on after a record that only fitted in part", (t) => {
+        const { stateDir } = setup(t);
+        const file = path.join(stateDir, "log.jsonl");
+        const log = new AuditLog(file);
+        const append = t.mock.method(fs, "appendFileSync", (_file: string, text: string) => {
+            append.mock.restore();
+            fs.appendFileSync(file, text.slice(0, 20));
+            throw new Error("ENOSPC");
+        });
+        assert.throws(() => log.record({ ...entry, action: "lost" }), /ENOSPC/);
+        log.record({ ...entry, action: "next" });
+        for (const kept of [log, new AuditLog(file)]) {
+            assert.deepEqual(kept.list().map((r) => r.action), ["next"]);
+        }
     });
 });

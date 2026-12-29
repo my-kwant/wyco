@@ -98,11 +98,19 @@ export interface RevisionProposal {
     parentId: string | null;
     manifest: ApplicationManifest;
     files: Record<string, Required<RevisionComponent>>;
+    /** What its code was built against. The gate accepts only what an update would be saved with now. */
+    environments?: EnvironmentIds;
     viewCheck?: RevisionMeta["view_check"];
     submittedBy?: Requester;
 }
 
-export type RevisionErrorCode = "NOT_FOUND" | "STALE_PARENT" | "NOT_WAITING" | "INCOMPLETE" | "CORRUPT";
+export type RevisionErrorCode =
+    | "NOT_FOUND"
+    | "STALE_PARENT"
+    | "STALE_SOURCE"
+    | "NOT_WAITING"
+    | "INCOMPLETE"
+    | "CORRUPT";
 
 export class RevisionError extends Error {
     readonly code: RevisionErrorCode;
@@ -188,12 +196,7 @@ export class RevisionStore {
      * `lostId` is the active revision, if it can't run any more. An update can't be made from that,
      * so it has no parent, like a first install.
      */
-    propose(
-        appId: string,
-        proposal: RevisionProposal,
-        environments?: EnvironmentIds,
-        lostId?: string | null,
-    ): Revision {
+    propose(appId: string, proposal: RevisionProposal, lostId?: string | null): Revision {
         const manifest = SavedManifestSchema.parse(proposal.manifest);
         if (manifest.id !== appId) {
             throw new RevisionError("INCOMPLETE", `The manifest belongs to "${manifest.id}"`);
@@ -218,7 +221,7 @@ export class RevisionStore {
             parentId: proposal.parentId,
             manifest,
             files,
-            environments,
+            environments: proposal.environments,
             viewCheck: proposal.viewCheck,
             submittedBy: proposal.submittedBy,
         });

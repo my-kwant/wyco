@@ -15,6 +15,7 @@ import {
 import { Icon } from "./components/Icon.js";
 import { Inbox } from "./components/Inbox.js";
 import { HistoryPage, SourcesPage } from "./components/Pages.js";
+import { RemovePanel } from "./components/RemovePanel.js";
 import { ReviewPanel } from "./components/ReviewPanel.js";
 import {
     AppTile,
@@ -93,8 +94,12 @@ const message = (err: unknown) => (err instanceof Error ? err.message : String(e
 function Shell({ onUnpaired }: { onUnpaired: () => void }) {
     const [page, setPage] = useState<Page>("workspace");
     const [error, setError] = useState<string | null>(null);
-    /** The app whose review is open, as it was then. Only a click may set it. */
-    const [reviewing, setReviewing] = useState<AppSummary | null>(null);
+    /** What the open panel asks, and the app as it was then. Only a click may set it. */
+    const [panel, setPanel] = useState<{ asks: "review" | "remove"; app: AppSummary } | null>(null);
+    const closePanel = useCallback(
+        (appId: string) => setPanel((p) => (p?.app.id === appId ? null : p)),
+        [],
+    );
 
     // Workspace: `order` holds the ids of every tile, in display order
     const [order, setOrder] = usePersisted<string[]>("order", []);
@@ -244,6 +249,21 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
         [refresh, setOrder, settle, waiting],
     );
 
+    // What this browser keeps of a removed app goes with it: another app may get its ID later
+    const listed = useRef([...order, ...Object.keys(clearedAt), ...muted]);
+    useEffect(() => {
+        if (!apps) return;
+        const gone = listed.current.filter((id) => !appMap.has(id));
+        listed.current = [...appMap.keys()];
+        for (const id of gone) {
+            closeTile(id);
+            closePanel(id);
+            setLayouts((l) => without(l, id));
+            setClearedAt((c) => without(c, id));
+            setMuted((m) => m.filter((x) => x !== id));
+        }
+    }, [apps, appMap, closePanel, closeTile, setClearedAt, setLayouts, setMuted]);
+
     // --- Tiles -------------------------------------------------------------------------------
     const results = daemon.results
         .filter((r) => !closedResults.includes(r.id))
@@ -368,8 +388,10 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
     }, [toastId, toastLevel]);
 
     // --- Actions -------------------------------------------------------------------------------
-    const review = (appId: string) => setReviewing(reviews.find(({ id }) => id === appId) ?? null);
-    const closeReview = (appId: string) => setReviewing((r) => (r?.id === appId ? null : r));
+    const review = (appId: string) => {
+        const app = reviews.find(({ id }) => id === appId);
+        setPanel(app ? { asks: "review", app } : null);
+    };
     const openApp = (app: AppSummary) => {
         const isPaused = app.paused_by.length > 0;
         if (isPaused && app.has_view_bundle) {
@@ -390,8 +412,8 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
             await submitAppSource(demo.manifest.id, demo.source);
             await refresh();
             const added = (await fetchApps()).find(({ id }) => id === demo.manifest.id);
-            // The user may have opened another review in the meantime
-            if (added?.requires_reapproval) setReviewing((r) => r ?? added);
+            // The user may have opened another panel in the meantime
+            if (added?.requires_reapproval) setPanel((p) => p ?? { asks: "review", app: added });
         } catch (err) {
             setError(`Couldn't add the example: ${message(err)}`);
         }
@@ -432,6 +454,15 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
                                         Review
                                     </button>
                                 )}
+                                <button
+                                    type="button"
+                                    className="icon-button remove"
+                                    title="Remove"
+                                    aria-label={`Remove ${app.manifest.name}`}
+                                    onClick={() => setPanel({ asks: "remove", app })}
+                                >
+                                    <Icon name="remove" />
+                                </button>
                             </li>
                         );
                     })}
@@ -489,7 +520,7 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
                 {page === "sources" && (
                     <SourcesPage sources={daemon.sources} caps={caps} access={pending.agent_access} attestation={daemon.attestation} />
                 )}
-                {page === "history" && <HistoryPage apps={apps ?? []} caps={caps} nameOf={nameOf} />}
+                {page === "history" && <HistoryPage apps={apps ?? []} caps={caps} />}
 
                 {/* Hidden rather than removed, so views keep running while another page is shown */}
                 <div className="workspace" hidden={page !== "workspace"}>
@@ -571,15 +602,29 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
                 />
             )}
 
-            {reviewing && (
+            {panel?.asks === "remove" && (
+                <RemovePanel
+                    key={panel.app.id}
+                    app={panel.app}
+                    onClose={() => closePanel(panel.app.id)}
+                    onDone={async (name, filesDeleted) => {
+                        closePanel(panel.app.id);
+                        if (!filesDeleted) {
+                            setError(`${name} is removed, but some of its files couldn't be deleted. wyco tries again when it starts.`);
+                        }
+                        await refresh();
+                    }}
+                />
+            )}
+            {panel?.asks === "review" && (
                 <ReviewPanel
-                    key={reviewing.id}
-                    opened={reviewing}
-                    latest={reviews.find(({ id }) => id === reviewing.id)}
+                    key={panel.app.id}
+                    opened={panel.app}
+                    latest={reviews.find(({ id }) => id === panel.app.id)}
                     caps={caps}
-                    onClose={() => closeReview(reviewing.id)}
+                    onClose={() => closePanel(panel.app.id)}
                     onDone={async ({ id, props }, open) => {
-                        closeReview(id);
+                        closePanel(id);
                         await refresh();
                         if (open) await openView(id, props);
                     }}

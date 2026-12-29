@@ -93,6 +93,13 @@ describe("disclosure descriptions", () => {
         assert.deepEqual(disclose(cap(), "full").hidden, []);
     });
 
+    it("names the fields of a part that may be null", () => {
+        const owner = { type: "object", properties: { name: { type: "string" }, phone: {} } };
+        const output_schema = { type: "object", properties: { id: {}, owner: { anyOf: [owner, { type: "null" }] } } };
+        const { shown, hidden, undeclared } = disclose(cap({ output_schema, tiers: { few: { fields: ["id", "owner.name"] } } }), "few");
+        assert.deepEqual([shown, hidden, undeclared], [["id", "owner.name"], ["owner.phone"], []]);
+    });
+
     it("never hides a field the schema does not declare, or an unknown tier", () => {
         assert.deepEqual(disclose(cap(), "odd").undeclared, ["messages.secret"]);
         assert.equal(disclose(cap(), "nope").kind, "unknown");
@@ -282,7 +289,7 @@ describe("Saying who decided (M7)", () => {
                 },
                 ...over,
             },
-            (appId) => `name of ${appId}`,
+            (appId, installationId) => (installationId ? `name of ${appId}` : appId),
         );
     const agent = { actor: "agent" as const, actor_id: "claude" };
 
@@ -307,6 +314,10 @@ describe("Saying who decided (M7)", () => {
         assert.deepEqual(say({}), { who: "name of app", lines: ["Update 3"] });
         const asked = say({ actor: "user", actor_id: "user", requested_by: { actor: "app", actor_id: "app" } });
         assert.deepEqual(asked.lines, ["Requested by name of app", "Update 3"]);
+    });
+
+    it("gives only the ID if it can't tell which app had it", () => {
+        assert.equal(say({ trace: undefined }).who, "app");
     });
 
     it("mentions the granting update only when it is another one", () => {

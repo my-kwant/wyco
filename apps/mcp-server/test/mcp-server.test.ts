@@ -1,8 +1,23 @@
 import assert from "node:assert/strict";
+import { PassThrough } from "node:stream";
 import { describe, it } from "node:test";
 import { WycoMcpFrontend } from "../dist/index.js";
 
 describe("WycoMcpFrontend stdio MCP contract (M5 + M6)", () => {
+    it("goes on after a line that is no message", async () => {
+        const [input, answers] = [new PassThrough(), new PassThrough()];
+        const got: any[] = [];
+        answers.on("data", (line) => got.push(JSON.parse(String(line))));
+        const serving = new WycoMcpFrontend({ daemonUrl: "http://127.0.0.1:1" }).serve(input, answers);
+        input.end('null\n{"jsonrpc":"2.0","id":1,"method":"ping"}\n');
+        await serving;
+        await new Promise(setImmediate);
+
+        const [first, second] = got;
+        assert.equal(first.error.code, -32700);
+        assert.equal(second.id, 1);
+    });
+
     it("lists core recall/planning tools, auto-exposes ONLY non-sensitive read-only capabilities, and enforces zero-byte view_only", async () => {
         const invokeBodies: Array<Record<string, unknown>> = [];
         const authHeaders: Array<string | null> = [];
@@ -71,8 +86,21 @@ describe("WycoMcpFrontend stdio MCP contract (M5 + M6)", () => {
                                 tier_order: ["full"],
                                 attested: true,
                             },
+                            {
+                                id: "util.zones",
+                                server_id: "util",
+                                description: "List time zones",
+                                shape: "request",
+                                labels: [],
+                                effect: "none",
+                                input_schema: { type: "object", properties: {} },
+                                output_schema: {},
+                                tiers: { count: { reduce: "count" }, full: { reduce: "full" } },
+                                tier_order: ["count", "full"],
+                                attested: true,
+                            },
                         ],
-                        attestation: { governed_capabilities: 4, ambient_warning: "honest", attested_at: 1 },
+                        attestation: { governed_capabilities: 5, ambient_warning: "honest", attested_at: 1 },
                     }),
                     { status: 200, headers: { "Content-Type": "application/json" } },
                 );
@@ -137,6 +165,8 @@ describe("WycoMcpFrontend stdio MCP contract (M5 + M6)", () => {
 
         // Only local, non-sensitive, read-only tools are exposed directly
         assert.ok(toolNames.includes("cap.util.clock"));
+        // With several tiers, the agent has to name one, which only wyco.invoke has a place for
+        assert.ok(!toolNames.includes("cap.util.zones"));
 
         // Sensitive and destructive tools MUST NOT be auto-exposed directly!
         assert.ok(!toolNames.includes("cap.github.list_issues"));

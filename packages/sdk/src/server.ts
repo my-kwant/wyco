@@ -1,7 +1,6 @@
-import readline from "node:readline";
-import { CapabilityDescriptorSchema, type CapabilityDescriptor } from "@wyco/core";
+import { CapabilityDescriptorSchema, lineReader, parseMessage, type CapabilityDescriptor } from "@wyco/core";
 import type { CapabilityDefinition } from "./capability.js";
-import { zodToJsonSchema } from "./zod-json-schema.js";
+import { outputSchemaOf, zodToJsonSchema } from "./zod-json-schema.js";
 
 interface JsonRpcRequest {
     jsonrpc: "2.0";
@@ -55,8 +54,8 @@ export class WycoServer {
             shape: def.shape,
             labels: [...def.labels],
             effect: def.effect,
-            input_schema: zodToJsonSchema(def.input),
-            output_schema: zodToJsonSchema(def.output),
+            input_schema: zodToJsonSchema(def.input, "input"),
+            output_schema: outputSchemaOf(def.output),
             tiers: def.tiers,
             tier_order: [...def.tierOrder],
             attested: true,
@@ -107,15 +106,9 @@ export class WycoServer {
             output.write(`${JSON.stringify({ jsonrpc: "2.0", ...payload })}\n`);
         };
 
-        const rl = readline.createInterface({ input, crlfDelay: Infinity });
-
         await new Promise<void>((resolve) => {
-            rl.on("line", (line) => {
-                const trimmed = line.trim();
-                if (!trimmed) return;
-                void this.handleLine(trimmed, send);
-            });
-            rl.on("close", () => {
+            input.on("data", lineReader((line) => void this.handleLine(line, send)));
+            input.on("end", () => {
                 for (const ctrl of [...this.activeStreams.values(), ...this.activeCalls.values()]) {
                     ctrl.abort();
                 }
@@ -130,10 +123,8 @@ export class WycoServer {
         line: string,
         send: (payload: Record<string, unknown>) => void,
     ): Promise<void> {
-        let msg: JsonRpcRequest;
-        try {
-            msg = JSON.parse(line) as JsonRpcRequest;
-        } catch {
+        const msg = parseMessage(line) as JsonRpcRequest | null;
+        if (!msg) {
             send({ id: null, error: { code: -32700, message: "Parse error" } });
             return;
         }
@@ -196,7 +187,8 @@ export class WycoServer {
                 case "tools/call": {
                     const name = String(msg.params?.name ?? "");
                     const args = msg.params?.arguments ?? {};
-                    const value = await this.callOnce(id, name, args);
+                    // JSON has no `undefined`, which a handler with an optional output may return
+                    const value = (await this.callOnce(id, name, args)) ?? null;
 
                     send({
                         id,
@@ -238,7 +230,7 @@ export class WycoServer {
                                 }
                                 send({
                                     method: "wyco/stream.emit",
-                                    params: { stream_id: streamId, value },
+                                    params: { stream_id: streamId, value: value ?? null },
                                 });
                             }
                             if (!controller.signal.aborted) {

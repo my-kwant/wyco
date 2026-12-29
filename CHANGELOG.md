@@ -21,6 +21,38 @@ M8 was added to 1.0 on 2026-12-27, after using the first apps that agents built 
 
 M7 comes first because the rest depend on it. An application can only be trusted with private data (M8) if an agent cannot quietly replace the code that reads it, and a template can only be reused (M9) if there is one known version to share.
 
+## You can remove an app (2026-12-28)
+
+Until now the only way was to delete the app's folder by hand.
+
+- **The bin beside an app's name** asks first. Then the app stops, and wyco deletes it: its code, all its earlier versions, what you allowed it, and its messages. You can't undo that.
+- **History stays.** It still shows what the app did, under its ID, and now also that you removed it. If another app gets that ID later, wyco keeps the two apart.
+- **Only you can do this.** An agent that tries is refused. It can plan an app with the same ID later, which starts with nothing and asks you like any new app.
+- **Nothing stays half removed.** If wyco is stopped in the middle, it deletes the rest when it starts again.
+
+## M7.5, tenth part: the last gaps (2026-12-28)
+
+In five places wyco guessed, lost something or gave the wrong reason. M8 will store what you type into apps, so these came first.
+
+- **An agent has to say how much it wants.** A plan that left this out got everything a source returns. Now it is refused, with the choices and what each one shows. If there is only one, nobody has to name it.
+- **A source has to answer in the form you approved.** If a number was promised and a text comes, the app doesn't get the answer. It learns that the call did run, so it won't repeat an action, and the inbox says what didn't fit. Values are never shown there.
+- **A source that changes while an app is being built** is noticed. You would have been asked to allow the new meaning, with code that was made for the old one. Now the agent has to send the app again.
+- **What a program says last arrives.** One that ended right after sending could lose its last values, messages and errors.
+- **Five ways to take wyco down are gone.** All of it could stop if it was just answering a program that ended, if Deno was missing, or if a source sent an empty message (`null`) or an odd error. And it didn't start if a source described one of its tools in the wrong form. Now only that source is missing, and the page of sources says why. Texts with one of two rare line breaks (U+2028 and U+2029) never arrived at all.
+- **Apps hear when wyco is away.** They used to be told "This app was updated". Live values now go on by themselves once wyco is back. An action that was cut off is never repeated, and the app hears that nobody knows whether it was done.
+- **The approval screen names every field an app gets.** If a part of an answer could be empty, such as an optional owner, it was listed as held back although the app got some of its fields.
+
+**What you may notice:**
+
+- Programs you already have keep the old ending until an agent submits them again.
+- An agent's plan may be refused once before it names a level. Apps you already allowed keep theirs.
+- Agents see fewer tools of their own: only those with a single level. They reach the others through `wyco.invoke`, where they have to choose.
+- If you write sources with `@wyco/sdk`, build them again. Otherwise two kinds of output are held back: an optional one without a value, and one that `.transform()` turns into another kind of value.
+- Where a source answers with nothing (`null`), an app now gets `null`, and its types say so. It used to get an empty object. An app that counted on that may need its agent to submit it again.
+- If the inbox says that an answer doesn't fit although the source is right, ask the agent to submit the app again. Apps allowed under an earlier part of M7.5 can have an incomplete record of what a source returns. You won't be asked again.
+
+**Still open:** wyco compares kinds of values, such as text or number. It doesn't notice a new field, a number that is too large, or a text in the wrong format. The faults found along the way are listed in [current-state.md](docs/current-state.md#smaller-ones).
+
 ## Apps can't take the keyboard (2026-12-28)
 
 An app could take over the keyboard and catch what you typed into another app, or into wyco itself. M8 will let apps store what you type, so this had to come first.
@@ -207,7 +239,7 @@ The user's settings and approvals now mean what they say. M8 will store private 
 - **A tier that shows more always asks.** Before, it depended on the order in which the tiers were written. An update could go from `count` to `full` unasked if `full` was written first.
 - **Two apps can't share a folder.** Planning `home/nas` could make an approved `home_nas` disappear after a restart. New IDs may only use letters, digits, `.`, `_` and `-`, and existing apps keep theirs.
 
-**What you may notice:** if your `wyco.yaml` has `defaults`, tools can get more labels than before, and wyco may ask more often. An agent that names no tier now gets the first one in the source's own order, or a narrower one you added.
+**What you may notice:** if your `wyco.yaml` has `defaults`, tools can get more labels than before, and wyco may ask more often. An agent that names no tier now gets the first one in the source's own order, or a narrower one you added. (Since the tenth part it has to name one.)
 
 ## Handler shapes (2026-12-26)
 

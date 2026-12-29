@@ -133,21 +133,22 @@ import { Observable } from "rxjs";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
-const stdoutWriter = Deno.stdout.writable.getWriter();
 
-let writeQueue = Promise.resolve();
+// Written at once, not queued: what is still in a queue when the program ends is lost
 export function __wycoSendFrame(frame) {
     const bytes = encoder.encode(JSON.stringify(frame) + "\\n");
-    writeQueue = writeQueue.then(() => stdoutWriter.write(bytes)).catch(() => {});
-    return writeQueue;
+    try {
+        for (let at = 0; at < bytes.length; ) {
+            at += Deno.stdout.writeSync(bytes.subarray(at));
+        }
+    } catch (err) {
+        // The daemon is most likely gone. A program that never pauses would not notice by its input
+        console.error(err);
+        Deno.exit(1);
+    }
 }
 
 const pending = new Map();
-const onStdinCloseCallbacks = [];
-
-export function __wycoOnStdinClose(cb) {
-    onStdinCloseCallbacks.push(cb);
-}
 
 (async () => {
     const reader = Deno.stdin.readable.getReader();
@@ -182,9 +183,8 @@ export function __wycoOnStdinClose(cb) {
             }
         }
     } finally {
-        for (const cb of onStdinCloseCallbacks) {
-            try { cb(); } catch {}
-        }
+        // The daemon stopped this program, or is gone. At once: finalize() could write, and fail
+        Deno.exit(0);
     }
 })();
 
@@ -405,7 +405,7 @@ export async function compileAndBundleWatcher(
 
     const entrySource = `
 import { isObservable } from "rxjs";
-import { __wycoSendFrame, __wycoOnStdinClose } from "@wyco/__bridge";
+import { __wycoSendFrame } from "@wyco/__bridge";
 import watcher$ from "./watcher.ts";
 
 if (!isObservable(watcher$)) {
@@ -413,22 +413,18 @@ if (!isObservable(watcher$)) {
     Deno.exit(1);
 }
 
-const sub = watcher$.subscribe({
+// Not at once: what the program does in finalize() comes after its end
+const exitSoon = (code) => queueMicrotask(() => Deno.exit(code));
+
+watcher$.subscribe({
     next: (value) => {
         __wycoSendFrame({ type: "emit", value });
     },
     error: (err) => {
         console.error("wyco watcher stream error:", err instanceof Error ? err.stack ?? err.message : String(err));
-        Deno.exit(1);
+        exitSoon(1);
     },
-    complete: () => {
-        Promise.resolve().then(() => Deno.exit(0));
-    },
-});
-
-__wycoOnStdinClose(() => {
-    sub.unsubscribe();
-    Deno.exit(0);
+    complete: () => exitSoon(0),
 });
 `.trim();
 

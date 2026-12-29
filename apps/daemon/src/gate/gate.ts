@@ -1,4 +1,6 @@
 import crypto from "node:crypto";
+import fs from "node:fs";
+import { isDeepStrictEqual } from "node:util";
 import {
     ApplicationManifestSchema,
     COMPONENT_NAMES,
@@ -25,13 +27,17 @@ import {
 import {
     defer,
     firstValueFrom,
+    from,
     fromEvent,
     map,
     of,
     pairwise,
     ReplaySubject,
     share,
+    startWith,
+    Subject,
     takeUntil,
+    tap,
     throwIfEmpty,
     type Observable,
 } from "rxjs";
@@ -63,8 +69,9 @@ import { AuditLog, POLICY, USER } from "./audit.js";
 import { agentCallPolicy } from "./difc.js";
 import {
     environmentIds,
-    environmentToSave,
+    environmentsToSave,
     resolveEnvironments,
+    withOnlyTiers,
     type CapabilityUse,
     type Environments,
 } from "./environments.js";
@@ -76,7 +83,8 @@ import {
 } from "./escalation.js";
 import { projectValue } from "./projector.js";
 import { SlidingWindowRateLimiter } from "./ratelimit.js";
-import { SchemaValidator } from "./validator.js";
+import { askForTier, onlyTier } from "./tiers.js";
+import { misfit, SchemaValidator } from "./validator.js";
 
 /**
  * An application in three separate parts. The agent works on the draft. A draft that is complete
@@ -204,6 +212,8 @@ export interface PropsAppliedEvent {
 }
 
 export interface ShellErrorEntry {
+    /** Missing for a call by an agent. */
+    app_id?: string;
     capability_id: string;
     message: string;
     at: number;
@@ -242,6 +252,15 @@ interface AuthorizedAppCall {
     caller: Caller;
     use: CapabilityUse;
     invoker: CapabilityInvoker;
+}
+
+/** An app's call did run, and it says so: whoever thinks that an action failed may repeat it. */
+export class HeldAnswerError extends Error {
+    readonly code = "ANSWER_HELD";
+
+    constructor(capabilityId: string) {
+        super(`"${capabilityId}" did run, but wyco held back its answer. The Trusted Shell says why.`);
+    }
 }
 
 /** What a caller may receive of a capability. */
@@ -315,16 +334,18 @@ export class WycoGate {
     private readonly sessions = new SessionRegistry(({ id }) =>
         this.approvals.withdraw(({ sessionId }) => sessionId === id),
     );
-    private readonly newSlots = new ReplaySubject<SlotProvider>();
+    private readonly newSlots = new Subject<SlotProvider>();
 
     /** The slot of every app: those known now, then each new one. */
-    readonly slots$: Observable<SlotProvider> = this.newSlots.asObservable();
+    readonly slots$: Observable<SlotProvider> = defer(() =>
+        this.newSlots.pipe(startWith(...this.slots.values())),
+    );
 
     private readonly apps = new Map<string, AppRecord>();
     private readonly viewJsonEntries: ViewJsonEntry[] = [];
     private readonly viewJsonListeners = new Set<(entry: ViewJsonEntry) => void>();
     private readonly propsListeners = new Set<(ev: PropsAppliedEvent) => void>();
-    private readonly shellErrors: ShellErrorEntry[] = [];
+    private shellErrors: ShellErrorEntry[] = [];
     private readonly notifyRateLimitPerMinute: number;
 
     constructor(opts: WycoGateOptions = {}) {
@@ -355,6 +376,7 @@ export class WycoGate {
     /** Reloads previously persisted apps from DiskAppStore into memory. */
     hydrateFromStore(): AppRecord[] {
         if (!this.store) return [];
+        this.deleteRemoved();
         const persisted = this.store.loadAllApps();
         const restored: AppRecord[] = [];
 
@@ -553,9 +575,15 @@ export class WycoGate {
         };
     }
 
-    /** Upstream failures from agent calls. Trusted Shell only. */
+    /** Why calls by agents failed, and which answers were held back from apps. Trusted Shell only. */
     listShellErrors(): ShellErrorEntry[] {
         return this.shellErrors.map((e) => ({ ...e }));
+    }
+
+    private addShellError(entry: Omit<ShellErrorEntry, "at">): void {
+        // An app may call again and again, which would push out everything else
+        const others = this.shellErrors.filter(({ at: _, ...other }) => !isDeepStrictEqual(other, entry));
+        this.shellErrors = [...others, { ...entry, at: Date.now() }].slice(-50);
     }
 
     /** Keeps the agent's source in the draft. Nothing that runs reads it. */
@@ -603,11 +631,10 @@ export class WycoGate {
     }
 
     private saveRevision(record: AppRecord, proposal: RevisionProposal): RunnableRevision {
-        const access = this.resolveAccess(proposal.manifest);
+        const access = this.accessBuiltFor(record.id, proposal);
         if (this.revisions && this.environments) {
-            const ids = this.environments.saveAll(access);
-            const lostId = record.lost?.revisionId;
-            return { ...this.revisions.propose(record.id, proposal, ids, lostId), access };
+            this.environments.saveAll(access);
+            return { ...this.revisions.propose(record.id, proposal, record.lost?.revisionId), access };
         }
 
         const { slot } = record;
@@ -624,13 +651,29 @@ export class WycoGate {
         };
     }
 
-    /** What an app would be approved for today. */
-    private resolveAccess(manifest: ApplicationManifest): Environments {
-        const access: Environments = {};
-        for (const environment of Object.values(resolveEnvironments(manifest, this.registry))) {
-            access[environment.component] = environmentToSave(environment);
+    /**
+     * What the code of an update was built against. Building takes a while, and a source can change
+     * meanwhile. The user would then approve the new meaning, with code that was made for the old one.
+     */
+    private accessBuiltFor(appId: string, { manifest, environments }: RevisionProposal): Environments {
+        let access: Environments = {};
+        try {
+            access = this.resolveAccess(manifest);
+        } catch {
+            // Something it uses is gone, which is a change too
+        }
+        if (canonicalJson(environmentIds(access)) !== canonicalJson(environments)) {
+            throw new RevisionError(
+                "STALE_SOURCE",
+                `A source that "${appId}" uses changed while it was being built. It has to be submitted again`,
+            );
         }
         return access;
+    }
+
+    /** What an app would be approved for today. */
+    private resolveAccess(manifest: ApplicationManifest): Environments {
+        return environmentsToSave(resolveEnvironments(manifest, this.registry));
     }
 
     /** The only place that changes what runs. */
@@ -769,6 +812,18 @@ export class WycoGate {
                         : null,
             };
         });
+    }
+
+    /**
+     * Tells an app from any earlier one with its ID, as the history does. Null if none of its updates
+     * was ever finished, or if that can't be read.
+     */
+    installationId(appId: string): string | null {
+        try {
+            return this.revisions?.installation(appId)?.id ?? null;
+        } catch {
+            return null;
+        }
     }
 
     /** Who is calling, or null if the session has ended or never existed. */
@@ -1005,7 +1060,7 @@ export class WycoGate {
     }
 
     planApp(rawManifest: unknown): PlanResult {
-        const manifest = ApplicationManifestSchema.parse(rawManifest);
+        const manifest = ApplicationManifestSchema.parse(withOnlyTiers(rawManifest, this.registry));
 
         // An app from before this rule keeps its ID, so that it can still be updated
         const idProblem = this.apps.has(manifest.id) ? null : appIdProblem(manifest.id, this.apps.keys());
@@ -1116,6 +1171,61 @@ export class WycoGate {
             view: active.files.view?.source,
         };
         record.environments = this.environmentsOrNone(active.manifest);
+    }
+
+    /**
+     * Takes an app out of wyco, and deletes what is saved of it. What it did stays in the history. Its
+     * views and program end because they follow the slot. Another app may get the ID later, with a slot
+     * of its own.
+     *
+     * Throws, with nothing changed, if the folder of the app can't be taken away. False if some of its
+     * files are still there: wyco tries again when it starts.
+     */
+    removeApp(appId: string): boolean {
+        const app = this.mustGetApp(appId);
+        const slot = this.slotOf(appId);
+        const { purpose } = app.active?.manifest ?? this.shownManifest(app);
+        const trace = this.activeTrace(appId);
+
+        // First: if this fails, nothing has changed yet
+        const folder = this.store?.removeApp(appId) ?? null;
+        this.apps.delete(appId);
+        this.slots.delete(appId);
+        slot.publish({ active: null, waiting: null });
+        // Those of an app without a view in use follow nothing
+        this.approvals.withdraw(({ kind, target }) => kind === "props" && target === appId);
+        this.shellErrors = this.shellErrors.filter(({ app_id: id }) => id !== appId);
+
+        const record = () => {
+            try {
+                this.audit.record({
+                    ...USER,
+                    purpose,
+                    action: `remove_app:${appId}`,
+                    outcome: "granted",
+                    trace,
+                });
+                return true;
+            } catch {
+                return false;
+            }
+        };
+        const isRecorded = record();
+        this.deleteRemoved();
+        // On a full disk, there is only room for it now
+        if (!isRecorded && !record()) {
+            console.error(`wyco daemon could not write to the history that the user removed "${appId}"`);
+        }
+        return folder === null || !fs.existsSync(folder);
+    }
+
+    private deleteRemoved(): void {
+        try {
+            this.store?.deleteRemoved();
+        } catch (err) {
+            const reason = err instanceof Error ? err.message : String(err);
+            console.error(`wyco daemon could not delete all files of a removed app: ${reason}`);
+        }
     }
 
     private updateToDecide(record: AppRecord, expectedDigest: string | undefined): WaitingUpdate {
@@ -1284,8 +1394,9 @@ export class WycoGate {
         level: NotificationLevel,
         nowMs = Date.now(),
     ): { allowed: boolean; retryAfterMs: number } {
+        const trace = this.activeTrace(appId, "watcher");
         const rl = this.rateLimiter.checkAndConsume(
-            `notify:${appId}`,
+            `notify:${appId}:${trace?.installation_id}`,
             this.notifyRateLimitPerMinute,
             nowMs,
         );
@@ -1296,7 +1407,7 @@ export class WycoGate {
                 purpose: "local_notification",
                 action: "notify",
                 outcome: "denied",
-                trace: this.activeTrace(appId, "watcher"),
+                trace,
                 details: { level, reason: "rate_limited" },
             });
         } else {
@@ -1306,7 +1417,7 @@ export class WycoGate {
                 purpose: "local_notification",
                 action: "notify",
                 outcome: "granted",
-                trace: this.activeTrace(appId, "watcher"),
+                trace,
                 details: { level },
             });
         }
@@ -1395,7 +1506,7 @@ export class WycoGate {
 
         if (use.max_calls_per_minute !== undefined) {
             const rl = this.rateLimiter.checkAndConsume(
-                `app:${appId}:${capabilityId}`,
+                `app:${appId}:${active.installation_id}:${capabilityId}`,
                 use.max_calls_per_minute,
                 params.nowMs,
             );
@@ -1428,11 +1539,40 @@ export class WycoGate {
         }
 
         const { caller, use, invoker } = authorized.call;
-        const signal$ = this.run(invoker, use, params.input);
+        const slot = this.slotOf(caller.appId);
+        const answer = (input: unknown) =>
+            from(invoker(input)).pipe(tap((raw) => this.checkAnswer(slot, use, raw)));
+        const signal$ = this.run(answer, use, params.input);
         if (isAction(use)) {
             return { status: "ok", signal$: onceToTheEnd(signal$) };
         }
         return { status: "ok", signal$: signal$.pipe(takeUntil(aborted(caller.ended))) };
+    }
+
+    /**
+     * Throws if a source answers in another form than the app was approved with. It looks at the answer
+     * before the tier cuts it: an error text in place of a list would be cut to an empty object.
+     */
+    private checkAnswer(
+        slot: SlotProvider,
+        { id, shape, shows, output_schema: approved }: CapabilityUse,
+        raw: unknown,
+    ): void {
+        // Then nothing of the answer itself is passed on
+        if (shape === "fire" || ("reduce" in shows && shows.reduce !== "full")) {
+            return;
+        }
+
+        const found = misfit(raw, approved);
+        if (!found) {
+            return;
+        }
+        // The user may have removed the app since, and another one may have its ID by now
+        if (this.slots.get(slot.appId) === slot) {
+            const message = `did run, but its answer was held back. It isn't in the form you approved: answer${found}`;
+            this.addShellError({ app_id: slot.appId, capability_id: id, message });
+        }
+        throw new HeldAnswerError(id);
     }
 
     /** `callAsApp` for a caller that wants one value. `left` aborts when it stops waiting for it. */
@@ -1446,7 +1586,15 @@ export class WycoGate {
         }
 
         const signal$ = call.signal$.pipe(takeUntil(aborted(left)));
-        const signal = await firstValueFrom(signal$, { defaultValue: null });
+        let signal: Signal<unknown> | null;
+        try {
+            signal = await firstValueFrom(signal$, { defaultValue: null });
+        } catch (err) {
+            if (err instanceof HeldAnswerError) {
+                return { status: "error", code: err.code, message: err.message };
+            }
+            throw err;
+        }
         if (signal) {
             return { status: "ok", signal };
         }
@@ -1552,7 +1700,10 @@ export class WycoGate {
             };
         }
 
-        const tierId = params.tier ?? reg.descriptor.tier_order[0] ?? "full";
+        const tierId = params.tier ?? onlyTier(reg.descriptor);
+        if (tierId === undefined) {
+            return { status: "error", code: "INVALID_TIER", message: askForTier(reg.descriptor) };
+        }
         if (!Object.hasOwn(reg.descriptor.tiers, tierId)) {
             return {
                 status: "error",
@@ -1652,8 +1803,7 @@ export class WycoGate {
         held: boolean,
     ): Promise<{ ok: true; signal: Signal<unknown> } | { ok: false; error: string }> {
         const fail = (error: string) => {
-            this.shellErrors.push({ capability_id: call.capabilityId, message: error, at: Date.now() });
-            if (this.shellErrors.length > 50) this.shellErrors.shift();
+            this.addShellError({ capability_id: call.capabilityId, message: error });
             return { ok: false as const, error };
         };
 

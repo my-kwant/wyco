@@ -15,7 +15,9 @@ export { AuditLog, POLICY, USER } from "./gate/audit.js";
 export { agentCallPolicy } from "./gate/difc.js";
 export {
     environmentId,
+    environmentIds,
     environmentToSave,
+    environmentsToSave,
     resolveEnvironments,
     withoutWording,
     type DescribedEnvironment,

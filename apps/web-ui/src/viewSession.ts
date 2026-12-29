@@ -1,5 +1,6 @@
 export interface SessionRequests {
-    open: (appId: string, viewKey: string) => Promise<string>;
+    /** Null if the daemon refuses, because this is not the version in use. */
+    open: (appId: string, viewKey: string) => Promise<string | null>;
     close: (sessionId: string) => Promise<void>;
 }
 
@@ -9,9 +10,9 @@ export interface SessionRequests {
  * daemon restarted.
  */
 export class ViewSession {
-    private readonly open: () => Promise<string>;
+    private readonly open: () => Promise<string | null>;
     private readonly requests: SessionRequests;
-    private opening: Promise<string> | null = null;
+    private opening: Promise<string | null> | null = null;
     private openId: string | null = null;
     private closed = false;
 
@@ -20,8 +21,8 @@ export class ViewSession {
         this.requests = requests;
     }
 
-    /** Opened by the first call that needs it. */
-    id(): Promise<string> {
+    /** Opened by the first call that needs it. Null if the daemon refuses, until it is asked again. */
+    id(): Promise<string | null> {
         if (this.closed) {
             return Promise.reject(new Error("This view was closed"));
         }
@@ -29,29 +30,30 @@ export class ViewSession {
         return this.opening;
     }
 
-    /** Replaces a session that ended. Calls that ended together share the new one. */
-    renew(endedId: string): Promise<string> {
+    /** Lets the next call open another session. Calls that ended together share it. */
+    forget(endedId: string): void {
         if (this.openId === endedId) {
             this.openId = null;
             this.opening = null;
         }
-        return this.id();
     }
 
     close(): void {
         this.closed = true;
-        this.opening?.then((id) => this.requests.close(id)).catch(() => {});
+        this.opening
+            ?.then((id) => (id === null ? undefined : this.requests.close(id)))
+            .catch(() => {});
     }
 
-    private async start(): Promise<string> {
+    private async start(): Promise<string | null> {
         try {
-            const id = await this.open();
-            this.openId = id;
-            return id;
-        } catch (err) {
-            // Let the next call try again
-            this.opening = null;
-            throw err;
+            this.openId = await this.open();
+            return this.openId;
+        } finally {
+            if (this.openId === null) {
+                // Let the next call try again
+                this.opening = null;
+            }
         }
     }
 }

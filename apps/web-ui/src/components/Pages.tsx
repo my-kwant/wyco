@@ -107,7 +107,13 @@ export function SourcesPage({
     );
 }
 
-function Decision({ record, nameOf }: { record: DecisionRecord; nameOf: (appId: string) => string }) {
+function Decision({
+    record,
+    nameOf,
+}: {
+    record: DecisionRecord;
+    nameOf: (appId: string, installationId: string | undefined) => string;
+}) {
     const { who, lines } = whoDecided(record, nameOf);
 
     return (
@@ -134,11 +140,9 @@ function Decision({ record, nameOf }: { record: DecisionRecord; nameOf: (appId: 
 export function HistoryPage({
     apps,
     caps,
-    nameOf,
 }: {
     apps: AppSummary[];
     caps: ReadonlyMap<string, CapabilityDescriptor>;
-    nameOf: (appId: string) => string;
 }) {
     const [records, setRecords] = useState<DecisionRecord[] | null>(null);
     const [error, setError] = useState(false);
@@ -155,6 +159,11 @@ export function HistoryPage({
         const timer = setInterval(load, 5000);
         return () => clearInterval(timer);
     }, []);
+
+    const nameOf = (appId: string, installationId: string | undefined) => {
+        const app = apps.find((a) => a.id === appId && a.installation_id === installationId);
+        return app?.manifest.name ?? appId;
+    };
     return (
         <div className="page">
             <h1>History</h1>

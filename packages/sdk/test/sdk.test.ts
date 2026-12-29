@@ -22,7 +22,7 @@ describe("zodToJsonSchema metadata & constraint preservation", () => {
                 .describe("Share path"),
         });
 
-        const js = zodToJsonSchema(schema);
+        const js = zodToJsonSchema(schema, "input");
         const props = js.properties as Record<string, Record<string, unknown>>;
 
         assert.equal(props.targetTempC.type, "number");
@@ -141,6 +141,61 @@ describe("request, stream and fire", () => {
         await once(started, "data");
         send({ method: "notifications/cancelled", params: { requestId: 7 } });
         await once(stopped, "data");
+
+        input.end();
+        await serving;
+    });
+
+    it("goes on after a line that is no message", async () => {
+        const server = createServer("notes", { description: "Notes" });
+        const [input, answers] = [new PassThrough(), new PassThrough()];
+        const got: any[] = [];
+        answers.on("data", (line) => got.push(JSON.parse(String(line))));
+        const serving = server.serve({ input, output: answers });
+        input.end(`null\n${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" })}\n`);
+        await serving;
+        await new Promise(setImmediate);
+
+        const [first, second] = got;
+        assert.equal(first.error.code, -32700);
+        assert.deepEqual(second, { jsonrpc: "2.0", id: 1, result: { tools: [] } });
+    });
+
+    it("does not say what an output is that its schema makes something else of", () => {
+        const server = createServer("notes", { description: "Notes" });
+        const size = z.string().transform((text) => text.length);
+        const shape = z.object({ size, name: z.string().refine((name) => name !== "") });
+        server.register(request("find", { description: "", input: shape, output: shape, handler: async () => ({ size: 1, name: "a" }) }));
+
+        const [{ input_schema: input, output_schema: output }] = server.descriptors();
+        assert.deepEqual(input.properties, { size: { type: "string" }, name: { type: "string" } });
+        assert.deepEqual(output.properties, { size: {}, name: { type: "string" } });
+    });
+
+    it("says where null is allowed", () => {
+        const server = createServer("fan", { description: "Fan" });
+        const mode = z.enum(["on", "off"]).nullable();
+        server.register(request("mode", { description: "", output: mode, handler: async () => null }));
+        server.register(request("rows", { description: "", output: z.array(z.string()).optional(), handler: async () => undefined }));
+
+        const [ofMode, ofRows] = server.descriptors().map(({ output_schema }) => output_schema);
+        assert.deepEqual(ofMode, { anyOf: [{ type: "string", enum: ["on", "off"] }, { type: "null" }] });
+        assert.deepEqual(ofRows, { type: ["array", "null"], items: { type: "string" } });
+    });
+
+    it("answers null if an optional output is not there", async () => {
+        const server = createServer("notes", { description: "Notes" });
+        const output = z.array(z.string()).optional();
+        server.register(request("find", { description: "Find", output, handler: async () => undefined }));
+
+        const [input, answers] = [new PassThrough(), new PassThrough()];
+        const serving = server.serve({ input, output: answers });
+        input.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "find" } })}\n`);
+        const [line] = await once(answers, "data");
+        assert.deepEqual(JSON.parse(String(line)).result, {
+            content: [{ type: "text", text: "null" }],
+            structuredContent: null,
+        });
 
         input.end();
         await serving;

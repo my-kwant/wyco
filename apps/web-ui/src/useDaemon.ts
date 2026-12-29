@@ -38,7 +38,6 @@ export function useDaemon(onUnpaired: () => void, events: DaemonEvents) {
 
     const eventsRef = useRef(events);
     eventsRef.current = events;
-    const viewNoteTimes = useRef(new Map<string, number[]>());
 
     const guard = useCallback(
         async (work: () => Promise<void>) => {
@@ -62,6 +61,12 @@ export function useDaemon(onUnpaired: () => void, events: DaemonEvents) {
                     fetchSources(),
                 ]);
                 setApps(nextApps);
+                // What a removed app said goes with it: another app may get its ID later
+                const ids = new Set(nextApps.map(({ id }) => id));
+                const ofListed = (notes: WatcherNotification[]) =>
+                    notes.every((n) => ids.has(n.app_id)) ? notes : notes.filter((n) => ids.has(n.app_id));
+                setDaemonNotes(ofListed);
+                setViewNotes(ofListed);
                 setPending(nextPending);
                 setSources(nextSources);
             }),
@@ -116,18 +121,17 @@ export function useDaemon(onUnpaired: () => void, events: DaemonEvents) {
 
     /** Notifications from an open view never pass through the daemon, so they are limited here. */
     const addViewNote = useCallback((appId: string, level: string, message: string) => {
-        const now = Date.now();
-        const recent = (viewNoteTimes.current.get(appId) ?? []).filter((t) => now - t < 60_000);
-        if (recent.length >= MAX_VIEW_NOTES_PER_MINUTE) return;
-        viewNoteTimes.current.set(appId, [...recent, now]);
         const note: WatcherNotification = {
             id: crypto.randomUUID(),
             app_id: appId,
             level: level === "alert" || level === "warn" ? level : "info",
             message: String(message).slice(0, 1000),
-            at: now,
+            at: Date.now(),
         };
-        setViewNotes((prev) => [...prev, note].slice(-200));
+        setViewNotes((prev) => {
+            const recent = prev.filter((n) => n.app_id === appId && note.at - n.at < 60_000);
+            return recent.length < MAX_VIEW_NOTES_PER_MINUTE ? [...prev, note].slice(-200) : prev;
+        });
     }, []);
 
     const notifications = useMemo(

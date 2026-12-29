@@ -17,87 +17,44 @@ export function parseFieldPath(pathExpr: string): PathSegment[] {
         });
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
+export function isPlainObject(value: unknown): value is Record<string, unknown> {
     return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /**
- * Inserts a projected leaf value into `target` following `segments`.
- * Fails closed: if a path doesn't exist in `source`, nothing is copied.
+ * Adds to `chosen` what a path leads to in a value, or in each item of a list. Fails closed: where there
+ * is no such path, nothing is copied.
  */
-function pickPath(
-    source: unknown,
-    target: Record<string, unknown>,
-    segments: readonly PathSegment[],
-): void {
-    if (segments.length === 0 || !isPlainObject(source)) return;
-
-    const [head, ...rest] = segments;
-    if (!(head.key in source)) return;
-
-    const val = source[head.key];
-
-    if (head.isArray) {
-        if (!Array.isArray(val)) return;
-        if (rest.length === 0) {
-            target[head.key] = structuredClone(val);
-            return;
-        }
-        const existing = Array.isArray(target[head.key])
-            ? (target[head.key] as unknown[])
-            : val.map(() => ({}));
-        for (let i = 0; i < val.length; i++) {
-            const elemTarget = isPlainObject(existing[i])
-                ? (existing[i] as Record<string, unknown>)
-                : {};
-            pickPath(val[i], elemTarget, rest);
-            existing[i] = elemTarget;
-        }
-        target[head.key] = existing;
-        return;
+function pick(value: unknown, chosen: unknown, path: readonly PathSegment[]): unknown {
+    if (value === null || value === undefined) {
+        return null;
+    }
+    if (Array.isArray(value)) {
+        const before: unknown[] = Array.isArray(chosen) ? chosen : [];
+        return value.map((item, i) => pick(item, before[i], path));
     }
 
+    const target = isPlainObject(chosen) ? chosen : {};
+    const [head, ...rest] = path;
+    if (!head || !isPlainObject(value) || !Object.hasOwn(value, head.key)) {
+        return target;
+    }
+
+    const { key, isArray } = head;
+    const part = value[key];
+    if (isArray && part !== null && !Array.isArray(part)) {
+        return target;
+    }
     if (rest.length === 0) {
-        target[head.key] = structuredClone(val);
-        return;
-    }
-
-    if (Array.isArray(val)) {
-        // Implicit array projection when a nested path passes through an array without explicit []
-        const existing = Array.isArray(target[head.key])
-            ? (target[head.key] as unknown[])
-            : val.map(() => ({}));
-        for (let i = 0; i < val.length; i++) {
-            const elemTarget = isPlainObject(existing[i])
-                ? (existing[i] as Record<string, unknown>)
-                : {};
-            pickPath(val[i], elemTarget, rest);
-            existing[i] = elemTarget;
+        target[key] = structuredClone(part);
+    } else if (Array.isArray(part) || isPlainObject(part)) {
+        const picked = pick(part, Object.hasOwn(target, key) ? target[key] : undefined, rest) as object;
+        // An object with none of the chosen fields is left out: that it is there was not chosen
+        if (Array.isArray(part) || Object.keys(picked).length > 0) {
+            target[key] = picked;
         }
-        target[head.key] = existing;
-        return;
     }
-
-    if (!isPlainObject(val)) return;
-
-    const nestedTarget = isPlainObject(target[head.key])
-        ? (target[head.key] as Record<string, unknown>)
-        : {};
-    pickPath(val, nestedTarget, rest);
-    if (Object.keys(nestedTarget).length > 0) {
-        target[head.key] = nestedTarget;
-    }
-}
-
-function projectObjectWithFields(
-    source: Record<string, unknown>,
-    parsedPaths: readonly PathSegment[][],
-): Record<string, unknown> {
-    const out: Record<string, unknown> = {};
-    for (const segments of parsedPaths) {
-        pickPath(source, out, segments);
-    }
-    return out;
+    return target;
 }
 
 /**
@@ -105,8 +62,8 @@ function projectObjectWithFields(
  * - `{ reduce: "full" }` returns a deep clone of the payload.
  * - `{ reduce: "count" }` returns `{ count: number }` (array length, object key count, or 0/1).
  * - `{ reduce: "exists" }` returns `{ exists: boolean }`.
- * - `{ fields: [...] }` projects objects (and top-level arrays element-wise) strictly to listed paths.
- *   Unknown or missing paths are omitted; non-objects fail closed to `{}` / `[]`.
+ * - `{ fields: [...] }` projects objects, also within lists, strictly to listed paths.
+ *   Unknown or missing paths are omitted. Null stays null, and other non-objects fail closed to `{}`.
  */
 export function projectValue(value: unknown, tier: DisclosureTierSpec): unknown {
     if ("reduce" in tier) {
@@ -140,20 +97,11 @@ export function projectValue(value: unknown, tier: DisclosureTierSpec): unknown 
         }
     }
 
-    const parsedPaths = tier.fields.map(parseFieldPath);
-
-    if (Array.isArray(value)) {
-        return value.map((item) =>
-            isPlainObject(item) ? projectObjectWithFields(item, parsedPaths) : {},
-        );
+    let chosen: unknown;
+    for (const field of tier.fields) {
+        chosen = pick(value, chosen, parseFieldPath(field));
     }
-
-    if (isPlainObject(value)) {
-        return projectObjectWithFields(value, parsedPaths);
-    }
-
-    // Fail-closed: primitives cannot be field-projected without leaking raw value
-    return {};
+    return chosen;
 }
 
 interface FieldTrie {
@@ -178,15 +126,51 @@ function buildFieldTrie(fields: readonly string[]): FieldTrie {
     return root;
 }
 
+/**
+ * What a value can be, if its schema gives a choice, such as "a list or null". Null isn't one of them,
+ * because no field can be chosen from it: whoever asks says what becomes of it.
+ */
+function alternativesIn(schema: JsonSchema): JsonSchema[] | null {
+    const { anyOf, oneOf = anyOf, ...rest } = schema;
+    let options: unknown = oneOf;
+    if (Array.isArray(schema.type)) {
+        options = schema.type.map((type) => ({ type }));
+    } else if (isPlainObject(schema.properties)) {
+        // They only say more about these properties
+        return null;
+    }
+    return Array.isArray(options)
+        ? options.filter(isPlainObject).filter(({ type }) => type !== "null").map((option) => ({ ...rest, ...option }))
+        : null;
+}
+
+function mayBeNull({ type, anyOf, oneOf }: JsonSchema): boolean {
+    const options = [anyOf, oneOf].flat().filter(isPlainObject);
+    return [type].flat().includes("null") || options.some(mayBeNull);
+}
+
+/** Whether what the tier leaves of a part can have no fields. */
+function mayBeEmpty({ type, properties, anyOf, required }: JsonSchema): boolean {
+    if (type === "array") {
+        return false;
+    }
+    return Array.isArray(anyOf) && !properties ? anyOf.some(mayBeEmpty) : !required;
+}
+
 function projectObjectSchema(schema: JsonSchema, trie: FieldTrie): JsonSchema {
     if (trie.leaf) {
         return structuredClone(schema);
     }
 
+    const alternatives = alternativesIn(schema)?.map((option) => projectObjectSchema(option, trie));
+    if (alternatives) {
+        return alternatives.length > 1 ? { anyOf: alternatives } : (alternatives[0] ?? {});
+    }
+
     if (schema.type === "array" && isPlainObject(schema.items)) {
         return {
             ...schema,
-            items: projectObjectSchema(schema.items, trie),
+            items: projectOrNull(schema.items, trie),
         };
     }
 
@@ -206,11 +190,15 @@ function projectObjectSchema(schema: JsonSchema, trie: FieldTrie): JsonSchema {
         const srcRequired = Array.isArray(schema.required)
             ? (schema.required as string[])
             : [];
-        const nextRequired = srcRequired.filter((k) => k in nextProps);
+        // A part that is null or has none of the chosen fields is left out, unless the tier passes it on whole
+        const isAlwaysThere = (key: string) => {
+            const next = nextProps[key] as JsonSchema;
+            return trie.children.get(key)!.leaf || !(mayBeNull(srcProps[key] as JsonSchema) || mayBeEmpty(next));
+        };
+        const nextRequired = srcRequired.filter((key) => Object.hasOwn(nextProps, key) && isAlwaysThere(key));
 
         const out: JsonSchema = {
             ...schema,
-            type: "object",
             properties: nextProps,
             additionalProperties: false,
         };
@@ -222,7 +210,14 @@ function projectObjectSchema(schema: JsonSchema, trie: FieldTrie): JsonSchema {
         return out;
     }
 
-    return { type: "object", properties: {}, additionalProperties: false };
+    // Nothing says that it has fields, so nothing can be said about what is passed on
+    return {};
+}
+
+/** For a whole answer or an item of a list: where that is null, null is passed on. */
+function projectOrNull(schema: JsonSchema, trie: FieldTrie): JsonSchema {
+    const projected = projectObjectSchema(schema, trie);
+    return mayBeNull(schema) ? { anyOf: [projected, { type: "null" }] } : projected;
 }
 
 /**
@@ -265,6 +260,5 @@ export function projectJsonSchema(
         }
     }
 
-    const trie = buildFieldTrie(tier.fields);
-    return projectObjectSchema(outputSchema, trie);
+    return projectOrNull(outputSchema, buildFieldTrie(tier.fields));
 }

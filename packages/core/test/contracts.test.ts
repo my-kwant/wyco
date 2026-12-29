@@ -11,6 +11,8 @@ import {
     decodeClientFrame,
     encodeFrame,
     grantsOf,
+    lineReader,
+    parseMessage,
 } from "../dist/index.js";
 
 describe("CapabilityDescriptorSchema & capabilityExportName", () => {
@@ -136,13 +138,22 @@ describe("ApplicationManifestSchema (wyco.json)", () => {
         const parsed = ApplicationManifestSchema.parse({
             ...nasDemoManifest,
             capabilities: [
-                { id: "a", used_by: ["watcher", "view", "watcher"] },
-                { id: "b", used_by: ["view"] },
+                { id: "a", tier: "full", used_by: ["watcher", "view", "watcher"] },
+                { id: "b", tier: "full", used_by: ["view"] },
             ],
         });
         assert.deepEqual(parsed.capabilities[0].used_by, ["view", "watcher"]);
         assert.deepEqual(grantsOf(parsed, "view").map(({ id }) => id), ["a", "b"]);
         assert.deepEqual(grantsOf(parsed, "watcher").map(({ id }) => id), ["a"]);
+    });
+
+    it("rejects a capability without a tier, instead of taking it to mean everything", () => {
+        const { success, error } = ApplicationManifestSchema.safeParse({
+            ...nasDemoManifest,
+            capabilities: [{ id: "nas.shares.list", used_by: ["view"] }],
+        });
+        assert.equal(success, false);
+        assert.deepEqual(error?.issues.map(({ path }) => path), [["capabilities", 0, "tier"]]);
     });
 
     it("rejects view referencing watcher stream when watcher component is missing", () => {
@@ -275,6 +286,27 @@ describe("ApprovalRequest, DecisionRecord, and Wire Frames", () => {
         for (const frame of daemonFrames) {
             const parsed = DaemonFrameSchema.parse(frame);
             assert.deepEqual(JSON.parse(encodeFrame(parsed)), parsed);
+        }
+    });
+});
+
+describe("Messages between programs", () => {
+    it("come in lines, also if a text in them has other line breaks", () => {
+        const lines: string[] = [];
+        const read = lineReader((line) => lines.push(line));
+        const sent = '50%\r{"a":"é\u2028\u2029"}\r\n\n{"b":1}\n{"cut';
+        // Byte by byte, so that characters are split too
+        for (const byte of new TextEncoder().encode(sent)) {
+            read(Uint8Array.of(byte));
+        }
+        read(' off":2}\n');
+        assert.deepEqual(lines, ["50%", '{"a":"é\u2028\u2029"}', '{"b":1}', '{"cut off":2}']);
+    });
+
+    it("are objects, and nothing else that JSON allows", () => {
+        assert.deepEqual(parseMessage('{"id":1}'), { id: 1 });
+        for (const line of ["null", "1", '"text"', "[1]", "{"]) {
+            assert.equal(parseMessage(line), null, line);
         }
     });
 });

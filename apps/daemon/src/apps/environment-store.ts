@@ -7,7 +7,7 @@ import {
     type Environment,
     type Environments,
 } from "../gate/environments.js";
-import { RevisionError, readJson, writeJson, type EnvironmentIds, type Revision } from "./revisions.js";
+import { RevisionError, readJson, writeJson, type Revision } from "./revisions.js";
 
 const ENVIRONMENT_ID = /^env_[0-9a-f]{64}$/;
 
@@ -23,10 +23,10 @@ export class EnvironmentStore {
     }
 
     /** Returns only when each one can be read back. */
-    saveAll(environments: Environments): EnvironmentIds {
-        return Object.fromEntries(
-            Object.entries(environments).map(([name, environment]) => [name, this.save(environment)]),
-        );
+    saveAll(environments: Environments): void {
+        for (const environment of Object.values(environments)) {
+            this.save(environment);
+        }
     }
 
     /**
@@ -65,7 +65,7 @@ export class EnvironmentStore {
         return parsed.data;
     }
 
-    private save(environment: Environment): string {
+    private save(environment: Environment): void {
         const id = environmentId(environment);
         if (!this.isIntact(id)) {
             fs.mkdirSync(this.dir, { recursive: true });
@@ -75,7 +75,6 @@ export class EnvironmentStore {
             fs.renameSync(draft, this.fileOf(id));
             this.get(id);
         }
-        return id;
     }
 
     private isIntact(id: string): boolean {

@@ -12,6 +12,7 @@ import type {
     NotificationLevel,
     Signal,
 } from "@wyco/core";
+import type { CallResult, SendCall, CapabilityCall } from "./viewCalls.js";
 
 /**
  * The shell is always same-origin with the daemon (Vite proxies in development), so the
@@ -40,7 +41,8 @@ export async function pairShell(code: string): Promise<boolean> {
 
 export interface PendingRequests {
     requests: ApprovalRequest[];
-    errors: Array<{ capability_id: string; message: string; at: number }>;
+    /** Without an `app_id` for calls by agents. */
+    errors: Array<{ app_id?: string; capability_id: string; message: string; at: number }>;
     agent_access: Record<string, "deny" | { allow_tiers: string[] }>;
 }
 
@@ -99,6 +101,8 @@ export interface AppAccess
 
 export interface AppSummary {
     id: string;
+    /** Tells it from an earlier app with the same ID. Null if none of its updates was ever finished. */
+    installation_id: string | null;
     lifecycle: ApplicationLifecycle;
     /** The update waiting for a decision, or else what is in force. */
     manifest: ApplicationManifest;
@@ -217,13 +221,16 @@ export async function fetchViewBundle(appId: string): Promise<ViewBundle | null>
     return { code: await res.text(), key };
 }
 
-/** Refused if the view with this key is no longer the one in use, or the app is paused. */
-export async function openViewSession(appId: string, viewKey: string): Promise<string> {
+/** Null if the view with this key is no longer the one in use, or the app is paused. */
+export async function openViewSession(appId: string, viewKey: string): Promise<string | null> {
     const res = await fetch(`${DAEMON_URL}/apps/${encodeURIComponent(appId)}/sessions`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ view_key: viewKey }),
     });
+    if ([403, 404, 409].includes(res.status)) {
+        return null;
+    }
     if (!res.ok) {
         throw new Error(await res.text());
     }
@@ -236,12 +243,6 @@ export async function closeViewSession(sessionId: string): Promise<void> {
         keepalive: true,
     });
 }
-
-/** The caller was replaced, or the daemon restarted. The call did not run. */
-export const SESSION_ENDED = "SESSION_ENDED";
-
-export const streamUrl = (sessionId: string, streamId: string) =>
-    `${DAEMON_URL}/sessions/${encodeURIComponent(sessionId)}/streams/${encodeURIComponent(streamId)}/sse`;
 
 export async function planApp(manifest: ApplicationManifest): Promise<unknown> {
     const res = await fetch(`${DAEMON_URL}/apps/plan`, {
@@ -287,6 +288,17 @@ export async function declineUpdate(appId: string, digest: string): Promise<void
     }
 }
 
+/** False if some of its files are still there. wyco deletes them when it starts again. */
+export async function removeApp({ id, installation_id }: AppSummary): Promise<boolean> {
+    const route = `/apps/${encodeURIComponent(id)}?installation_id=${installation_id ?? ""}`;
+    const res = await fetch(`${DAEMON_URL}${route}`, { method: "DELETE" });
+    const answer = (await res.json()) as { files_deleted: boolean; error?: string };
+    if (!res.ok) {
+        throw new Error(answer.error);
+    }
+    return answer.files_deleted;
+}
+
 /** The latest updates of an app, newest first. */
 export const fetchRevisions = async (appId: string) => {
     const route = `/apps/${encodeURIComponent(appId)}/revisions`;
@@ -329,75 +341,28 @@ export async function fetchAudit(limit: number): Promise<DecisionRecord[]> {
     return data.records;
 }
 
-export async function invokeAppOnce(
-    params: {
-        session_id: string;
-        capability_id: string;
-        input: unknown;
-        confirmation_id?: string;
-    },
-    signal: AbortSignal,
-): Promise<{
-    httpStatus: number;
-    body: {
-        status: "ok" | "awaiting_approval" | "rate_limited" | "error";
-        signal?: Signal<unknown>;
-        required_confirmation?: ConfirmationMode;
-        request_id?: string;
-        code?: string;
-        message?: string;
-    };
-}> {
-    const res = await fetch(`${DAEMON_URL}/invoke/app`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(params),
-        signal,
-    });
-    const body = await res.json();
-    return { httpStatus: res.status, body };
-}
-
-/**
- * Reads an SSE response stream from `POST /invoke/app/stream` and invokes callbacks for
- * `data`, `complete`, and `error` events.
- */
-export async function invokeAppStream(
-    params: {
-        session_id: string;
-        capability_id: string;
-        input: unknown;
-        confirmation_id?: string;
-    },
-    handlers: {
-        onData: (signal: Signal<unknown>) => void;
-        onComplete: () => void;
-        onError: (code: string, message: string) => void;
-        onAwaitingApproval: (required: ConfirmationMode, requestId: string) => void;
-    },
-    signal: AbortSignal,
-): Promise<void> {
-    const res = await fetch(`${DAEMON_URL}/invoke/app/stream`, {
+const postCall = (route: string, params: object, signal: AbortSignal) =>
+    fetch(`${DAEMON_URL}${route}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(params),
         signal,
     });
 
+export const invokeAppOnce: SendCall<CapabilityCall> = async (params, onData, abort) => {
+    const res = await postCall("/invoke/app", params, abort);
+    const result = (await res.json()) as CallResult & { signal?: Signal<unknown> };
+    if (result.signal) {
+        onData(result.signal);
+    }
+    return result;
+};
+
+/** Reads the SSE stream that `POST /invoke/app/stream` answers with. */
+export const invokeAppStream: SendCall<CapabilityCall> = async (params, onData, abort) => {
+    const res = await postCall("/invoke/app/stream", params, abort);
     if (!res.ok || !res.body) {
-        const body = (await res.json().catch(() => ({}))) as {
-            status?: string;
-            required_confirmation?: ConfirmationMode;
-            request_id?: string;
-            code?: string;
-            message?: string;
-        };
-        if (body.status === "awaiting_approval" && body.required_confirmation && body.request_id) {
-            handlers.onAwaitingApproval(body.required_confirmation, body.request_id);
-            return;
-        }
-        handlers.onError(body.code ?? `HTTP_${res.status}`, body.message ?? res.statusText);
-        return;
+        return (await res.json()) as CallResult;
     }
 
     const reader = res.body.getReader();
@@ -405,39 +370,59 @@ export async function invokeAppStream(
     let buffer = "";
     let currentEvent = "message";
 
-    try {
-        while (true) {
-            const { value, done } = await reader.read();
-            if (done) break;
-            buffer += decoder.decode(value, { stream: true });
+    while (true) {
+        const { value, done } = await reader.read();
+        if (done) {
+            // The daemon always says how a stream ended
+            throw new Error("The stream was cut off");
+        }
+        buffer += decoder.decode(value, { stream: true });
 
-            let idx: number;
-            while ((idx = buffer.indexOf("\n")) !== -1) {
-                const line = buffer.slice(0, idx).replace(/\r$/, "");
-                buffer = buffer.slice(idx + 1);
+        let idx: number;
+        while ((idx = buffer.indexOf("\n")) !== -1) {
+            const line = buffer.slice(0, idx).replace(/\r$/, "");
+            buffer = buffer.slice(idx + 1);
 
-                if (line === "") {
-                    currentEvent = "message";
-                    continue;
-                }
-                if (line.startsWith("event:")) {
-                    currentEvent = line.slice(6).trim();
-                } else if (line.startsWith("data:")) {
-                    const raw = line.slice(5).trim();
-                    if (currentEvent === "data") {
-                        handlers.onData(JSON.parse(raw) as Signal<unknown>);
-                    } else if (currentEvent === "complete") {
-                        handlers.onComplete();
-                    } else if (currentEvent === "error") {
-                        const err = JSON.parse(raw) as { code?: string; message?: string };
-                        handlers.onError(err.code ?? "STREAM_ERROR", err.message ?? "Stream error");
-                    }
+            if (line === "") {
+                currentEvent = "message";
+                continue;
+            }
+            if (line.startsWith("event:")) {
+                currentEvent = line.slice(6).trim();
+            } else if (line.startsWith("data:")) {
+                const raw = line.slice(5).trim();
+                if (currentEvent === "data") {
+                    onData(JSON.parse(raw) as Signal<unknown>);
+                } else if (currentEvent === "complete") {
+                    return { status: "ok" };
+                } else if (currentEvent === "error") {
+                    const { code, message } = JSON.parse(raw) as { code: string; message: string };
+                    return { status: "error", code, message, wasOpen: true };
                 }
             }
         }
-    } catch (err) {
-        if (!signal.aborted) {
-            handlers.onError("NETWORK_ERROR", err instanceof Error ? err.message : String(err));
-        }
     }
-}
+};
+
+/**
+ * Follows what an app's program sends its view. The browser reconnects by itself, so this ends only
+ * when the daemon refuses. The browser doesn't say why, but it does so once the session has ended.
+ */
+export const followProgram: SendCall<{ stream_id: string }> = (params, onData, abort) =>
+    new Promise((resolve) => {
+        const session = encodeURIComponent(params.session_id);
+        const stream = encodeURIComponent(params.stream_id);
+        const es = new EventSource(`${DAEMON_URL}/sessions/${session}/streams/${stream}/sse`);
+        abort.addEventListener("abort", () => es.close());
+
+        let wasOpen = false;
+        es.addEventListener("open", () => {
+            wasOpen = true;
+        });
+        es.addEventListener("data", ({ data }: MessageEvent<string>) => onData(JSON.parse(data)));
+        es.addEventListener("error", () => {
+            if (es.readyState === EventSource.CLOSED) {
+                resolve({ status: "error", code: "SESSION_ENDED", wasOpen });
+            }
+        });
+    });

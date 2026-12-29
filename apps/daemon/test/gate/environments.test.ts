@@ -69,6 +69,7 @@ const CAPABILITIES: Record<string, Partial<CapabilityDescriptor>> = {
 
 const RESULTS: Record<string, unknown> = {
     "nas.shares": [{ name: "media", usedPct: 4, owner: { name: "Zoë", email: "z@example.org" } }],
+    "nas.fan": { ok: true },
 };
 
 type Capabilities = Record<string, Partial<CapabilityDescriptor>>;
@@ -121,7 +122,7 @@ function manifestOf(grants: Grants = GRANTS, over: object = {}): ApplicationMani
         name: "App",
         version: "1.0.0",
         purpose: "Try out environments",
-        capabilities: Object.entries(grants).map(([id, grant]) => ({ id, ...grant })),
+        capabilities: Object.entries(grants).map(([id, grant]) => ({ id, tier: "full", ...grant })),
         components: { view: { allowed_streams: ["watcher"] }, watcher: { output_schema: OUTPUT } },
         ...over,
     });
@@ -583,11 +584,18 @@ describe("Calls go by what was approved (M7.5)", () => {
             const now = after(t, CAPABILITIES, settings);
             assert.deepEqual(await now.call("nas.shares"), [{ name: "media" }]);
             assert.equal(await now.call("nas.fan", { targetC: 70 }), "INVALID_INPUT");
-            assert.equal(await now.call("nas.fan", { targetC: 50 }), "ok");
+            assert.deepEqual(await now.call("nas.fan", { targetC: 50 }), { ok: true });
 
             const later = after(t, CAPABILITIES, "", READS_AND_SENDS, settings);
             assert.deepEqual(await later.call("nas.shares"), SHOWN);
-            assert.equal(await later.call("nas.fan", { targetC: 70 }), "ok");
+            assert.deepEqual(await later.call("nas.fan", { targetC: 70 }), { ok: true });
+        });
+
+        it("does not hold them against the source, when they make something else of a tier", async (t) => {
+            const counts = nas("overrides: { shares: { tiers: { names: { reduce: count } } } }");
+            assert.deepEqual(await after(t, CAPABILITIES, counts).call("nas.shares"), { count: 1 });
+            const undone = after(t, CAPABILITIES, "", READS_AND_SENDS, counts);
+            assert.deepEqual(await undone.call("nas.shares"), SHOWN);
         });
 
         it("does not let a source that changes at the same time profit from them", async (t) => {
@@ -623,7 +631,7 @@ describe("Calls go by what was approved (M7.5)", () => {
 
         const wider = after(t, input({ targetC: { type: "integer" } }, ["targetC"]));
         assert.equal(await wider.call("nas.fan", { targetC: 200 }), "INVALID_INPUT");
-        assert.equal(await wider.call("nas.fan", { targetC: 50 }), "ok");
+        assert.deepEqual(await wider.call("nas.fan", { targetC: 50 }), { ok: true });
         assert.deepEqual(wider.reasons(), ['"nas.fan" takes other input now']);
         assert.equal(await wider.call("nas.fan", { targetC: 200 }), "INVALID_INPUT", "it only waits");
 
