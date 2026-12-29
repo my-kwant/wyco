@@ -473,7 +473,7 @@ describe("What is still open when a source changes (M7.5)", () => {
         const { gate, calls, restart, open, call } = start(stateDir, destructive);
         const session = open();
         const allowed = (await call(session, "nas.fan")).request_id!;
-        await gate.decideRequest(allowed, "confirmation", "approve");
+        await gate.decideRequest(allowed, "confirmation", "approve", "nas.fan");
         await call(session, "nas.fan");
         assert.equal(gate.approvals.list().length, 2);
 

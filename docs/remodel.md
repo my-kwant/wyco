@@ -1,6 +1,6 @@
 # Remodel: units, environments and runs
 
-> **Status:** proposal from discussions on 2026-12-28 and 29. Nothing here is built, except the manifest as a form to [measure](#step-1-measured), and [design.md](design.md) still describes the current plan. Line numbers are from commit `e8d7569`.
+> **Status:** proposal from discussions on 2026-12-28 and 29. Built so far are the [one rule](#labels-and-questions) for when a call asks, and the manifest as a form to [measure](#step-1-measured). [design.md](design.md) still describes the current plan. Line numbers are from commit `e8d7569`.
 
 wyco ties programs to apps. A background program can't exist, be approved or be used without one, and a view and a program describe themselves in different ways. This document describes a smaller model that replaces both, and says what it would change.
 
@@ -23,6 +23,7 @@ wyco ties programs to apps. A background program can't exist, be approved or be 
 * [When to stop and talk](#when-to-stop-and-talk)
 * [Step 1, measured](#step-1-measured)
 * [Before step 2, measured](#before-step-2-measured)
+* [Step 2, planned](#step-2-planned)
 * [Where the ideas come from](#where-the-ideas-come-from)
 
 ## The model
@@ -142,7 +143,7 @@ Whether a call asks the user depends today on everything that the whole app can 
 
 The user clicks to allow it, and types the name only if it is destructive (decided 2026-12-29).
 
-An agent needs no rules of its own. It may have read anything and may hold private data. It is also outside itself, so giving it a result is sending data to it. Today there are two sets of rules, one for agents ([difc.ts:34](../apps/daemon/src/gate/difc.ts#L34)) and one for apps. **Tried:** this one rule asks exactly when they do, in all 224 combinations of labels, effect and caller. The two differ only in how: today, an app that can read both private data and outside text makes the user type the name before it sends something. That becomes a click.
+An agent needs no rules of its own. It may have read anything and may hold private data. It is also outside itself, so giving it a result is sending data to it. Until 2026-12-29 there were two sets of rules, one for agents and one for apps. Now there is one ([difc.ts:29](../apps/daemon/src/gate/difc.ts#L29)). **Tried** before: it asks exactly when they did, in all 224 combinations of labels, effect and caller. Only how it asks changed. An app that can read both private data and outside text used to make the user type the name before it sent something, and now a click is enough. A destructive call by an app used to take a click, and now takes typing.
 
 **Labels follow the data** (the user's idea, 2026-12-29): down with inputs and up with outputs. A path is open until the unit or its caller holds private data. From then on, sending asks.
 
@@ -446,8 +447,8 @@ Build in steps that can each be judged alone. After each one, go on unless the a
 | --- | --- |
 | 1. Measure the new manifest with agents, before the daemon changes (`eval:manifests`). **[Passed](#step-1-measured) on 2026-12-29, at the third attempt.** | They write it at least as well as today's |
 | Before 2. Bring over the [privacy tasks](#where-the-ideas-come-from) of `agent-capacitor` (`eval:privacy`). **[Done](#before-step-2-measured) on 2026-12-29.** | They run against today's wyco and give a number to compare with |
-| 2. One kind of unit, with an input and an output, that others can use. One rule for every caller, with labels that name their source. | The simplest app got simpler to write, and the old kinds and the second set of rules are deleted |
-| 3. The tree of access, approval by lines, allowing a path, and `for_agent`. Measure the manifest again with its two additions. | The user understands the approval of a real app without help |
+| 2. One kind of unit, with an input and an output, that others can use. One rule for every caller, with labels that name their source. [Planned](#step-2-planned). | The simplest app got simpler to write, and the old kinds and the second set of rules are deleted |
+| 3. The tree of access, views that show other views, approval by lines, allowing a path, and `for_agent`. Measure the manifest again with its two additions. | The user understands the approval of a real app without help |
 | 4. Files | An app like a market desk works without a question for every quote, and nothing private leaves unasked |
 | 5. Background runs, waiting questions, schedules and the hat | A warning reaches the user's phone while they are away, and they would leave the hat on for an hour |
 
@@ -552,6 +553,36 @@ Measured on 2026-12-29 with `eval:privacy` and the same local model: [eleven req
 **Compared with `agent-capacitor`,** where 102 of 110 were done: there, reading was refused at once and without a question, and the agent could ask for a small answer such as yes or no.
 
 **What this can't say.** It is one small model, and the stand-in always says yes to apps. "Biggest expense" was run again after the rule for that one sentence was corrected. The search for private words goes by 19 of them, and leaves out those that the model wrote first.
+
+## Step 2, planned
+
+Worked out against the code on 2026-12-29. Only the [one rule](#labels-and-questions) is built.
+
+**A unit is what an app is today, with a single part.** The daemon already keeps all that a unit needs for each app: its versions, a saved record of what it may use, the user's decision, and a way to follow changes. So most of this step takes the fixed names `view` and `watcher` out of 23 files. An app with a view and a program becomes two units, and the view uses the program.
+
+**An approved unit is one more source.** It goes into the same registry as the tools of the NAS ([registry.ts:163](../apps/daemon/src/sources/registry.ts#L163)). What works for sources then works for units: types in the code, pausing when something changes or is removed, and calls by agents.
+
+| | How it works |
+| --- | --- |
+| **What a caller sees** | A read with the labels of everything the unit can read, and the sources they come from. |
+| **What the unit itself calls** | It asks by the one rule, and counts what its caller can read if it has an input. So using a unit asks nothing by itself, and nothing asks twice. |
+| **Code** | Every unit default-exports a function of its input. A view returns what to draw, and the others return an Observable. |
+| **Names** | An ID has no dot, so it can't be mistaken for a tool. The shell makes the title from it: `hot-shares` is "Hot shares". |
+| **Background units in the shell** | Each is in the list on the left, with a switch. One that a view uses starts and ends with the view, unless the user switched it on. |
+
+**In this order,** each with all tests passing:
+
+1. **The switch.** Manifest, storage, approval, build, shell and the tools for agents change together, because they share one form. A view can use a background unit without an input. All of the old form is deleted, and so is the code that reads older manifests.
+2. **Inputs.** Each caller gets a run of its own, with its labels.
+3. **`notify` becomes a capability,** and agents can call units. Then `eval:privacy` runs again.
+
+**What came up**
+
+* **One click for what belongs together.** A new view and its program are two units, and two approvals would be one more than today. So the approval shows a unit with every waiting unit that it uses, and one click covers them. It works in the other direction too. If a program gets more access, the approval lists the units that use it, so that they don't pause and ask again.
+* **`shows` had no step.** It is now in step 3, together with a view's output, which nobody can receive before that. Until then each view is a tile of its own.
+* **Runs need a limit.** Every call to a unit with an input starts a process, and a faulty view could start hundreds.
+* **The simplest app gets shorter, and the next one doesn't.** A view that reads one thing takes 7 keys instead of 10. A view with a program takes 17 instead of 14, because the program is described like everything else and lists `notify`.
+* **Existing apps disappear from the shell** with the switch, [as decided](#still-open). Their files stay in `~/.wyco/apps`.
 
 ## Where the ideas come from
 

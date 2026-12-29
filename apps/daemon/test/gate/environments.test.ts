@@ -181,8 +181,8 @@ describe("What an Environment holds (M7.5)", () => {
             because: ["sensitive"],
         });
         assert.deepEqual(asks({ ...search, ...shares, ...news }, "web.search"), {
-            mode: "typed_confirm",
-            because: ["sensitive", "untrusted"],
+            mode: "per_invocation",
+            because: ["sensitive"],
         });
         const { view } = resolveEnvironments(manifestOf({ ...fan, ...news }), registryOf());
         assert.doesNotMatch(JSON.stringify(view), /news/);
@@ -550,7 +550,7 @@ describe("Calls go by what was approved (M7.5)", () => {
             const gate = start(tool);
             const sessionId = gate.openSession("app", "view").id;
             const { required_confirmation: asks } = await gate.invokeAsApp({ sessionId, capabilityId: "mail.find", input: {} });
-            assert.equal(asks, "typed_confirm", JSON.stringify(tool));
+            assert.equal(asks, "per_invocation", JSON.stringify(tool));
             assert.ok(gate.planApp(app).requires_reapproval, JSON.stringify(tool));
         }
     });

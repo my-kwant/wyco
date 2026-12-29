@@ -70,6 +70,7 @@ import { agentCallPolicy } from "./difc.js";
 import {
     environmentIds,
     environmentsToSave,
+    refuseImpossibleLimits,
     resolveEnvironments,
     withOnlyTiers,
     type CapabilityUse,
@@ -1061,6 +1062,7 @@ export class WycoGate {
 
     planApp(rawManifest: unknown): PlanResult {
         const manifest = ApplicationManifestSchema.parse(withOnlyTiers(rawManifest, this.registry));
+        refuseImpossibleLimits(manifest, this.registry);
 
         // An app from before this rule keeps its ID, so that it can still be updated
         const idProblem = this.apps.has(manifest.id) ? null : appIdProblem(manifest.id, this.apps.keys());

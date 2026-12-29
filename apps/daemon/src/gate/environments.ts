@@ -18,9 +18,10 @@ import {
 import { z } from "zod";
 import { canonicalJson, type EnvironmentIds } from "../apps/revisions.js";
 import type { CapabilityRegistry, RegisteredCapability } from "../sources/registry.js";
-import { confirmationForApp } from "./difc.js";
+import { confirmationFor } from "./difc.js";
 import { projectJsonSchema } from "./projector.js";
 import { askForTier, onlyTier } from "./tiers.js";
+import { neededButForbidden } from "./validator.js";
 
 const CapabilityUseSchema = z
     .object({
@@ -246,6 +247,25 @@ export function withOnlyTiers(plan: unknown, registry: CapabilityRegistry): unkn
     return { ...parsed.data, capabilities };
 }
 
+/** Throws if an agent limited a capability's input so that no call could be made, and names them all. */
+export function refuseImpossibleLimits(
+    { capabilities }: ApplicationManifest,
+    registry: CapabilityRegistry,
+): void {
+    const problems = capabilities.flatMap(({ id, input_constraints: limits }) => {
+        const input = registry.get(id)?.descriptor.input_schema;
+        const forbidden = input && limits ? neededButForbidden(input, limits) : [];
+        const fields = forbidden.map((field) => `"${field}"`).join(", ");
+        return forbidden.length > 0
+            ? `input_constraints of "${id}" would refuse every call: they forbid ${fields}, which it needs. ` +
+                  "Leave out additionalProperties, or list every field."
+            : [];
+    });
+    if (problems.length > 0) {
+        throw new Error(problems.join("\n"));
+    }
+}
+
 /**
  * Works out the Environment of each component from what the sources and `wyco.yaml` say now. Throws
  * if any capability of the app is not available: what a call asks depends on all of them.
@@ -266,7 +286,7 @@ export function resolveEnvironments(
     const uses = new Map(
         found.map(({ grant, terms }) => [
             grant.id,
-            { ...terms, asks: confirmationForApp(terms, readable, grant.confirm) },
+            { ...terms, asks: confirmationFor(terms, readable, grant.confirm) },
         ]),
     );
 

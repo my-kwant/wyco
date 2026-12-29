@@ -124,7 +124,7 @@ servers:
                 input: { name: "smb" },
             });
             assert.equal(needConfirm.status, "awaiting_approval");
-            await gate.decideRequest(needConfirm.request_id!, "confirmation", "approve");
+            await gate.decideRequest(needConfirm.request_id!, "confirmation", "approve", "nas.service.restart");
 
             const restarted = await gate.invokeAsApp({
                 sessionId: view,

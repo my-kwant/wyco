@@ -17,6 +17,36 @@ export function maxConfirmation(a: ConfirmationMode, b: ConfirmationMode): Confi
     return CONFIRM_RANK[a] >= CONFIRM_RANK[b] ? a : b;
 }
 
+/**
+ * What the user is asked before a call, whoever makes it, and which labels are a reason for it. `holds`
+ * are those of everything that the caller can read, and not only of what it has read so far: wyco cannot
+ * follow a value once a component has it. It never asks less than the author `wanted`.
+ *
+ * - Private data could leave: a caller that holds `sensitive` data makes an `external` call.
+ * - Outside text could cause a change: a caller that holds `untrusted` data makes a call with an effect.
+ * - The call is destructive. Only then the user types its name, and otherwise a click is enough.
+ */
+export function confirmationFor(
+    cap: { labels: readonly CapabilityLabel[]; effect: CapabilityEffect },
+    holds: ReadonlySet<CapabilityLabel>,
+    wanted: ConfirmationMode = "none",
+): { mode: ConfirmationMode; because: TaintLabel[] } {
+    const because: TaintLabel[] = [];
+    if (holds.has("sensitive") && cap.labels.includes("external")) {
+        because.push("sensitive");
+    }
+    if (holds.has("untrusted") && cap.effect !== "none") {
+        because.push("untrusted");
+    }
+
+    const needed = because.length > 0 ? "per_invocation" : "none";
+    const mode = cap.effect === "destructive" ? "typed_confirm" : maxConfirmation(needed, wanted);
+    return { mode, because };
+}
+
+/** An agent may have read anything before, and wyco can't see what it remembers. */
+const AGENT_HOLDS: ReadonlySet<CapabilityLabel> = new Set(["sensitive", "untrusted"]);
+
 export type AgentCallPolicy =
     | { allowed: false; code: string; message: string }
     | {
@@ -53,60 +83,13 @@ export function agentCallPolicy(
     }
 
     const preapproved = access?.allow_tiers.includes(tierId) ?? false;
-    let confirm: ConfirmationMode = "none";
-    if (cap.effect === "destructive") {
-        confirm = "typed_confirm"; // never relaxed by configuration
-    } else if (!preapproved && (cap.effect === "mutating" || cap.labels.includes("external"))) {
-        confirm = "per_invocation";
-    }
+    const { mode } = confirmationFor(cap, AGENT_HOLDS);
+    // Settings never relax a destructive call
+    const confirm = preapproved && cap.effect !== "destructive" ? "none" : mode;
 
     return {
         allowed: true,
         confirm,
         release: channel === "agent" && cap.labels.includes("sensitive") && !preapproved,
     };
-}
-
-/**
- * What the user is asked before an application makes this call, and which of the application's
- * labels are a reason for it. It depends on `readable`, the labels of everything that the
- * application is allowed to read, in any of its parts, and not on what it has read so far:
- * wyco cannot follow a value once a component has it. It never asks less than the author `wanted`.
- *
- * - `untrusted`: others may have steered what it does, so every change asks.
- * - `sensitive`: private data may be in what it sends, so every `external` call asks.
- * - Both: the user types the name for calls that are `external` or `destructive`.
- */
-export function confirmationForApp(
-    cap: { labels: readonly CapabilityLabel[]; effect: CapabilityEffect },
-    readable: ReadonlySet<CapabilityLabel>,
-    wanted: ConfirmationMode = "none",
-): { mode: ConfirmationMode; because: TaintLabel[] } {
-    const canReadUntrusted = readable.has("untrusted");
-    const canReadPrivate = readable.has("sensitive");
-
-    const isChange = cap.effect !== "none";
-    const isDestructive = cap.effect === "destructive";
-    const isExternal = cap.labels.includes("external");
-
-    const isSteeredChange = canReadUntrusted && isChange;
-    const canSendPrivate = canReadPrivate && isExternal;
-    const isBoth = canReadUntrusted && canReadPrivate && (isExternal || isDestructive);
-
-    let mode = wanted;
-    if (isDestructive || isSteeredChange || canSendPrivate) {
-        mode = maxConfirmation(mode, "per_invocation");
-    }
-    if (isBoth) {
-        mode = maxConfirmation(mode, "typed_confirm");
-    }
-
-    const because: TaintLabel[] = [];
-    if (canSendPrivate || isBoth) {
-        because.push("sensitive");
-    }
-    if (isSteeredChange || isBoth) {
-        because.push("untrusted");
-    }
-    return { mode, because };
 }

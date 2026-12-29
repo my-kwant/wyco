@@ -110,7 +110,7 @@ const CORE_MCP_TOOLS = [
     {
         name: "wyco.invoke",
         description:
-            "Invoke a governed capability directly with explicit disclosure tier and purpose. Sensitive results, external calls and calls with side effects return status 'awaiting_approval' and a request_id: the user decides in the Trusted Shell, then you fetch the outcome with wyco.collect. Use channel='view_only' to send a read-only result straight to the user's /view/json inspector (0 bytes returned to agent). To work with private data repeatedly, build an application instead.",
+            "Invoke a governed capability directly with explicit disclosure tier and purpose. Sensitive results, external calls and calls with side effects return status 'awaiting_approval' and a request_id: the user decides in the Trusted Shell, then you fetch the outcome with wyco.collect. Use channel='view_only' to send a read-only result straight to the user's /view/json inspector (0 bytes returned to agent). For an answer from `sensitive` data, build an application that shows it instead: the user gets it without having to let you see the data.",
         inputSchema: {
             type: "object",
             properties: {

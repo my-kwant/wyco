@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { ApplicationManifest, CapabilityLabel, JsonSchema } from "@wyco/core";
 import type { CapabilityRegistry } from "../sources/registry.js";
-import { confirmationForApp } from "./difc.js";
+import { confirmationFor } from "./difc.js";
 import { normalTier, type CapabilityUse, type Environments } from "./environments.js";
 
 /** A version of an app, with the saved record of what each of its components may use. */
@@ -60,7 +60,7 @@ export function accessInForce(app: RecordedApp, registry: CapabilityRegistry): M
     return new Map(
         uses.map((use) => [
             use.id,
-            { ...use, asks: confirmationForApp(use, readable, wanted.get(use.id)) },
+            { ...use, asks: confirmationFor(use, readable, wanted.get(use.id)) },
         ]),
     );
 }

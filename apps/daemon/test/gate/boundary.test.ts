@@ -250,7 +250,10 @@ describe("M6.5 self-asserted confirmation", () => {
         const id = first.json.request_id as string;
 
         assert.equal((await invoke({ disk: 1 }, id)).json.status, "awaiting_approval", "undecided");
-        await shell("POST", `/requests/${id}/decide`, { stage: "confirmation", decision: "approve" });
+        const approve = { stage: "confirmation", decision: "approve" };
+        await shell("POST", `/requests/${id}/decide`, approve);
+        assert.equal((await invoke({ disk: 1 }, id)).json.status, "awaiting_approval", "nothing typed");
+        await shell("POST", `/requests/${id}/decide`, { ...approve, typed: "t.wipe" });
         assert.equal((await invoke({ disk: 2 }, id)).json.status, "awaiting_approval", "other input");
         assert.equal((await invoke({ disk: 1 }, id)).json.status, "ok");
         assert.equal((await invoke({ disk: 1 }, id)).json.status, "awaiting_approval", "reused");

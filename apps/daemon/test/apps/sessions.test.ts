@@ -177,20 +177,15 @@ describe("Component sessions (M7)", () => {
         const { gate, install, calls } = setup(t);
         const send = (sessionId: string) =>
             gate.invokeAsApp({ sessionId, capabilityId: "t.send", input: {} });
-        const version = { viewUses: ["t.send"], programUses: ["t.private", "t.web"] };
+        const version = { viewUses: ["t.send"], programUses: ["t.private"] };
         const slot = install(version);
         const first = gate.openSession(APP_ID, "view");
         const firstKey = slot.component("view")!.key;
-        assert.equal((await send(first.id)).required_confirmation, "typed_confirm");
-
-        // Still asks, but the user no longer has to type anything
-        install({ ...version, programUses: ["t.private"] });
-        assert.equal(first.ended.aborted, true);
-        const second = gate.openSession(APP_ID, "view").id;
-        assert.equal((await send(second)).required_confirmation, "per_invocation");
+        assert.equal((await send(first.id)).required_confirmation, "per_invocation");
 
         install({ ...version, programUses: [] });
-        assert.equal((await send(second)).code, "SESSION_ENDED");
+        assert.equal(first.ended.aborted, true);
+        assert.equal((await send(first.id)).code, "SESSION_ENDED");
         assert.throws(() => gate.openSession(APP_ID, "view", firstKey), isError("OUTDATED"));
         assert.deepEqual(calls, []);
         assert.equal((await send(gate.openSession(APP_ID, "view").id)).status, "ok");

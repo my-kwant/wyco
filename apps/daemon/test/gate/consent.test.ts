@@ -17,7 +17,7 @@ import {
     parseWycoYaml,
     projectValue,
 } from "../../dist/exports.js";
-import { asksOf, submitStub } from "../helpers.ts";
+import { asksOf, environmentOf, submitStub } from "../helpers.ts";
 
 function capability(id: string, over: Partial<CapabilityDescriptor> = {}): CapabilityDescriptor {
     return {
@@ -96,6 +96,38 @@ describe("limits on input that the user set in wyco.yaml", () => {
         const films = limit("path", { pattern: "/films/" });
         assert.equal(await read(media, films, { path: "/media/music/a" }), "INVALID_INPUT");
         assert.equal(await read(media, films, { path: "/media/films/a" }), "ok");
+    });
+});
+
+describe("limits on input that no call could meet", () => {
+    const input_schema = {
+        type: "object",
+        properties: {
+            from: { type: "string" },
+            days: { type: "integer" },
+            place: { type: "object", properties: { room: {}, floor: {} }, required: ["room"] },
+        },
+        required: ["from", "place"],
+    };
+    const plan = (limits: object) => () => {
+        const gate = new WycoGate();
+        gate.registry.register(capability("calendar.events", { input_schema }));
+        gate.planApp(manifest("agenda", { id: "calendar.events", tier: "full", input_constraints: limits }));
+    };
+    const days = { days: { maximum: 1 } };
+
+    it("are refused, with the fields that they forbid", () => {
+        assert.throws(plan({ properties: days, additionalProperties: false }), /"calendar\.events".*"from", "place"/);
+        const closed = { properties: { floor: {} }, additionalProperties: false };
+        assert.throws(plan({ properties: { ...days, place: closed } }), /they forbid "place\.room",/);
+    });
+
+    it("are told from those that a call can meet", () => {
+        assert.doesNotThrow(plan({ properties: days }));
+        assert.doesNotThrow(plan({ properties: { ...days, from: {}, place: {} }, additionalProperties: false }));
+        // Without "days", which no call needs
+        assert.doesNotThrow(plan({ properties: { from: {}, place: {} }, additionalProperties: false }));
+        assert.doesNotThrow(plan({ patternProperties: { ".": {} }, additionalProperties: false }));
     });
 });
 
@@ -185,13 +217,15 @@ describe("defaults for a whole source in wyco.yaml", () => {
             const uses = tools.map(({ name }) => `mail.${name}`);
             const app = manifest("mailer", { id: uses[0], tier: "full" });
             app.capabilities.push({ id: uses[1], tier: "full", used_by: ["view"] });
-            return asksOf(ApplicationManifestSchema.parse(app), gate.registry)["mail.send_mail"];
+            const { capabilities: found } = environmentOf(ApplicationManifestSchema.parse(app), "view", gate.registry);
+            return found.find(({ id }) => id === "mail.send_mail")?.asks;
         };
-        assert.equal(asks(""), "typed_confirm");
-        assert.equal(asks("    private: true"), "typed_confirm");
-        assert.equal(asks("    defaults: { labels: ['sensitive'] }"), "typed_confirm");
+        const both = { mode: "per_invocation", because: ["sensitive", "untrusted"] };
+        assert.deepEqual(asks(""), both);
+        assert.deepEqual(asks("    private: true"), both);
+        assert.deepEqual(asks("    defaults: { labels: ['sensitive'] }"), both);
         // Not private any more, but still written by others
-        assert.equal(asks("    private: false"), "per_invocation");
+        assert.deepEqual(asks("    private: false"), { mode: "per_invocation", because: ["untrusted"] });
     });
 });
 
@@ -233,10 +267,10 @@ describe("an app that can read what others wrote", () => {
             Object.keys(ACTS).map((acts) => setup(reads, acts as keyof typeof ACTS).asks);
         const [no, yes, typed] = ["none", "per_invocation", "typed_confirm"];
         //                                        change fire destroy look   send
-        assert.deepEqual(asks("nothing"), /*   */ [no, no, yes, no, no]);
-        assert.deepEqual(asks("untrusted"), /* */ [yes, yes, yes, no, yes]);
-        assert.deepEqual(asks("sensitive"), /* */ [no, no, yes, yes, yes]);
-        assert.deepEqual(asks("both"), /*      */ [yes, yes, typed, typed, typed]);
+        assert.deepEqual(asks("nothing"), /*   */ [no, no, typed, no, no]);
+        assert.deepEqual(asks("untrusted"), /* */ [yes, yes, typed, no, yes]);
+        assert.deepEqual(asks("sensitive"), /* */ [no, no, typed, yes, yes]);
+        assert.deepEqual(asks("both"), /*      */ [yes, yes, typed, yes, yes]);
     });
 
     it("counts what an action itself reports back", () => {

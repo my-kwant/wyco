@@ -277,7 +277,7 @@ Blocking keys inside each view instead would not be enough. An app that opens a 
 Found on 2026-12-28 and still open:
 
 * **Six connections.** A browser allows six connections to wyco at a time, over all its tabs. Each stream in an open view holds one, and so does the shell itself. With six of them open, everything else waits, your answers included.
-* **A limit can forbid every call.** If an app limits one input and adds `additionalProperties: false`, the fields it didn't list are refused, also those the call needs. wyco accepts the manifest, and the preview finds nothing wrong. Found on 2026-12-29, in [4 of 34 apps](remodel.md#before-step-2-measured) by a small local model.
+* ~~**A limit could forbid every call.** If an app limited one input and added `additionalProperties: false`, the fields it didn't list were refused, also those the call needs. wyco accepted the manifest, and the preview found nothing wrong.~~ Found in [4 of 34 apps](remodel.md#before-step-2-measured) by a small local model, and fixed on 2026-12-29: wyco refuses such a plan and names the fields. The preview still answers calls that wyco would refuse for another reason, such as a value above the limit.
 * **Programs stay off after a restart,** and an open view doesn't say so. It goes on showing the last value.
 * **A question that is open when wyco stops** reaches the app as "User denied".
 * **Ctrl-C twice** can leave a slow source running.
@@ -351,6 +351,8 @@ Most of this is right: you approved the app, and its data stays here. Two rows l
 **I would** keep two sets, write the table into design.md §4, and decide those two rows on purpose.
 
 **Since 2026-12-27** an app that can read what others wrote asks before every change. Until then `untrusted` only counted together with `sensitive`, so such an app could post or switch something without asking. The app's column is now in design.md §4. The two rows are still open.
+
+**Since 2026-12-29** one rule decides for both ([difc.ts:29](../apps/daemon/src/gate/difc.ts#L29)). It treats an agent as if it could read everything. You type the name before every `destructive` call, also by an app, and click for the others. Before, an app that could read both `sensitive` and `untrusted` data made you type for `external` calls too. Nothing limits agents yet.
 
 ### T5. Two ways of asking you
 

@@ -297,7 +297,8 @@ Release is final. Once an agent has a payload, wyco cannot recall it or govern w
 * **Application DIFC:** Two rules, one for each label, decide when an app's call needs `per_invocation`:
   * **Integrity.** If any part of the app can read `untrusted` data, every `mutating` or `destructive` call asks. Others may have steered what it does.
   * **Confidentiality.** If any part of the app can read `sensitive` data, every `external` call asks, reads included. Private data may be in what it sends.
-  * If both hold, `external` and `destructive` calls need `typed_confirm`. A `destructive` call always asks. The manifest can ask for more, never for less.
+  * A `destructive` call always needs `typed_confirm`. For the others a click is enough (since 2026-12-29). The manifest can ask for more, never for less.
+  * A direct agent call goes by the same rule, as if the agent could read both: it may have read anything before.
   * **"Can read", not "has read".** wyco cannot follow a value inside a component, so it goes by what the app may read. The approval screen can then say in advance which calls will ask. An app that may still hold such data after an update counts too: its open view and its program's output are dropped when an update changes what asks, and saved data keeps its labels (M8).
   * **A program cannot ask.** Nobody is there to answer, so such a call fails in a program and is recorded as denied. The approval screen says so beforehand, and so do the instructions for agents.
 * **No Declassification:** Users cannot clear an application's `sensitive` or `untrusted` labels. From M8, a user decides whether what they enter themselves is private. That choice never clears a label inherited from a source.

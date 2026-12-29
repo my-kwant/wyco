@@ -16,7 +16,7 @@ export const MAX_DESCRIPTION_LENGTH = 2048;
 /** Some clients go by these characters alone, so the first paragraph has to be enough. */
 export const MAX_SUMMARY_LENGTH = 512;
 
-const SUMMARY = `wyco lets you build small apps that run on the user's computer and use their private data without showing it to you. Build one when the user wants something to look at, use or leave running. For a single answer, call the capability instead. Steps: wyco.list_apps (extend an app that fits), wyco.catalogue, wyco.plan_app, wyco.submit_source. The user then approves it in the Trusted Shell.`;
+const SUMMARY = `wyco lets you build small apps that run on the user's computer and use private data without showing it to you. Build one when the user wants something to look at, use or leave running, or an answer from \`sensitive\` data. For other answers, call the capability. Steps: wyco.list_apps (extend an app that fits), wyco.catalogue, wyco.plan_app, wyco.submit_source. The user approves it in the Trusted Shell.`;
 
 const APPS = `An app has one or both of these components, and never two of the same:
 - view (view.tsx): a React component the user sees. It can call capabilities, show props you give it, and follow the app's watcher. It runs only while it is open.
@@ -41,7 +41,7 @@ function connectedSources(names: string[]): string {
     for (let shown = names.length; shown > 0; shown--) {
         const rest = names.length - shown;
         const list = names.slice(0, shown).join(", ") + (rest > 0 ? ` and ${rest} more` : "");
-        const text = ` Connected now: ${list}. Apps use these without needing keys from the user.`;
+        const text = ` Connected now: ${list}. Apps need no keys for these.`;
         if (text.length <= room) {
             return text;
         }
@@ -65,7 +65,7 @@ Top-level keys, and no others: { id, name, version, purpose, capabilities, compo
 In a capability:
 - tier: the narrowest one with the fields you need.
 - used_by: the components that call it, such as ['view'] or ['view', 'watcher'], and no others. A view needs no access to what it only gets through the watcher.
-- input_constraints: a JSON Schema for the whole input, such as { properties: { targetTempC: { maximum: 60 } } }.
+- input_constraints: a JSON Schema for the whole input, such as { properties: { targetTempC: { maximum: 60 } } }. Fields you leave out stay as they are.
 - confirm: 'per_invocation' or 'typed_confirm', to ask the user where wyco would not.
 
 wyco itself asks the user before every destructive call, before every call with an effect if any part of the app can read \`untrusted\` output, and before every \`external\` call if any part can read \`sensitive\` output. A watcher cannot wait for the user, so a call that asks always fails there. Make it from the view.`;

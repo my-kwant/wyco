@@ -87,6 +87,29 @@ export class SchemaValidator {
     }
 }
 
+/**
+ * What every call needs but a set of limits forbids, such as "from" or "range.from", because it allows
+ * no other fields than its own. No call could then meet both.
+ */
+export function neededButForbidden(input: JsonSchema, limits: JsonSchema): string[] {
+    const { properties: listed = {}, additionalProperties, patternProperties } = limits;
+    const isClosed = additionalProperties === false && patternProperties === undefined;
+    if (!Array.isArray(input.required) || !isPlainObject(listed)) {
+        return [];
+    }
+
+    return input.required.map(String).flatMap((name) => {
+        if (!Object.hasOwn(listed, name)) {
+            return isClosed ? [name] : [];
+        }
+        const needed = isPlainObject(input.properties) ? input.properties[name] : undefined;
+        const limited = listed[name];
+        return isPlainObject(needed) && isPlainObject(limited)
+            ? neededButForbidden(needed, limited).map((inner) => `${name}.${inner}`)
+            : [];
+    });
+}
+
 const JSON_TYPES = new Set<unknown>(["array", "boolean", "integer", "null", "number", "object", "string"]);
 
 /** Whether `type` in a schema allows a value of this type. A name that JSON Schema doesn't have allows any. */
