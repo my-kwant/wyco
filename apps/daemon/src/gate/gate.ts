@@ -312,52 +312,11 @@ export class WycoGate {
         this.runUnit = run;
     }
 
-    /** Cuts off what goes by what a source said before, and lets every unit know. */
-    private followSources(changed: ReadonlySet<string>): void {
-        this.approvals.withdraw(
-            ({ kind, status, target }) =>
-                kind === "agent_call" && status === "awaiting_confirmation" && changed.has(target),
-        );
-        this.resolveDrafts();
-        for (const slot of this.slots.values()) {
-            slot.refresh();
-        }
-        // One that is paused by this, or goes on again, does the same to those that use it
-        this.offerUnits();
-    }
-
-    /**
-     * Offers the units that can run now to others, as one more source. Then all that holds for sources
-     * holds for units: their types in the code, and that a unit pauses when what it uses changes.
-     */
-    private offerUnits(): void {
-        const offered = [...this.units.values()].flatMap(({ id, active, slot }) => {
-            if (!active || slot.pausedBy.length > 0) {
-                return [];
-            }
-            const descriptor = offerOf(id, active.manifest, [...this.accessInForce(active).values()]);
-            const invoker: CapabilityInvoker = (input, caller) => this.runUnit(id, input, caller);
-            return descriptor ? [{ descriptor, declared: descriptor, invoker }] : [];
-        });
-        this.registry.replace(UNITS, offered);
-    }
-
-    private resolveDrafts(): void {
-        const usesOf = (id: string) => Object.keys(this.drafts.manifestOf(id)?.uses ?? {});
-        for (const id of usedFirst(this.units.keys(), usesOf)) {
-            const unit = this.mustGetUnit(id);
-            try {
-                unit.plannedAccess = resolveEnvironment(unit.plannedManifest, this.drafts.find);
-            } catch {
-                // It can still be read and updated
-                unit.plannedAccess = null;
-            }
-        }
-    }
-
     /** Loads the units that were saved before wyco was started. */
     hydrateFromStore(): UnitRecord[] {
-        if (!this.store) return [];
+        if (!this.store) {
+            return [];
+        }
         this.deleteRemoved();
         const restored: UnitRecord[] = [];
         const updates: Array<[UnitRecord, RunnableRevision]> = [];
@@ -394,110 +353,6 @@ export class WycoGate {
     }
 
     /**
-     * A unit's saved revisions. Returns null when they are damaged: running a different version than
-     * the user approved would be worse than not running.
-     */
-    private loadRevisions(
-        unitId: string,
-    ): (Pick<UnitRecord, "active" | "declined"> & { waiting: RunnableRevision | null }) | null {
-        const { revisions } = this;
-        if (!revisions) {
-            return null;
-        }
-
-        try {
-            const saved = revisions.active(unitId);
-            const active = saved && this.runnableOrNull(saved);
-            const proposed = revisions.waiting(unitId);
-            const listings = revisions.list(unitId);
-            const [latest] = listings;
-            const grants = listings.find(({ status }) => status === "active")?.decision?.access_from;
-            if (saved && grants) {
-                this.grants.set(saved.id, grants);
-            }
-            return {
-                active,
-                waiting: proposed && this.runnableOrNull(proposed),
-                declined: latest?.status === "declined" ? latest.environment : null,
-            };
-        } catch (err) {
-            if (!(err instanceof RevisionError)) {
-                throw err;
-            }
-            console.error(`wyco daemon could not load "${unitId}": ${err.message}`);
-            return null;
-        }
-    }
-
-    /** A saved revision that can run, or null if there is no record of what it may use. */
-    private runnableOrNull(revision: Revision): RunnableRevision | null {
-        let access = this.savedAccess(revision);
-        if (access instanceof RevisionError) {
-            this.saveTodaysAccess(revision.manifest);
-            access = this.savedAccess(revision);
-        }
-        if (access instanceof RevisionError) {
-            console.error(`wyco daemon can't run "${revision.unit_id}": ${access.message}`);
-            return null;
-        }
-        return { ...revision, access };
-    }
-
-    /**
-     * Brings back a lost record if nothing changed since. The ID of a record is the digest of what it
-     * holds, so one with the same ID is that record. Any other is of no use to the revision.
-     */
-    private saveTodaysAccess(manifest: UnitManifest): void {
-        try {
-            this.environments?.save(environmentToSave(resolveEnvironment(manifest, this.registry.get)));
-        } catch {
-            // A source is not connected, so there is nothing to compare
-        }
-    }
-
-    /** What a revision was saved with, or why that is not known. */
-    private savedAccess({ environment }: Revision): Environment | RevisionError {
-        try {
-            // A saved revision comes from a store, and then there is one for these too
-            return this.environments!.get(environment);
-        } catch (err) {
-            if (err instanceof RevisionError) {
-                return err;
-            }
-            throw err;
-        }
-    }
-
-    /** Works out the reasons each time, so a restart cannot hide one from the user. */
-    private waitingUpdate(unitId: string, revision: RunnableRevision): WaitingUpdate {
-        const { active } = this.mustGetUnit(unitId);
-        if (!active) {
-            return { revision, reasons: [] };
-        }
-
-        const reasons = this.reasonsBetween(active, revision);
-        if (active.code.source !== revision.code.source) {
-            // Without a question before each call, the code alone decides what is sent or deleted
-            const unasked = this.unaskedAround(unitId);
-            reasons.push(...NEW_CODE_REASONS.filter(([reason]) => unasked.has(reason)).map(([, text]) => text));
-        }
-        return { revision, reasons };
-    }
-
-    /**
-     * What a unit does without asking, or one that it gives values to. Its code has a part in both.
-     */
-    private unaskedAround(unitId: string): Set<AskReason> {
-        const users = this.listUnits().filter(
-            ({ active }) => active && Object.hasOwn(active.manifest.uses, unitId),
-        );
-        return new Set([
-            ...this.unaskedOf(this.mustGetUnit(unitId)),
-            ...users.flatMap(({ id }) => [...this.unaskedAround(id)]),
-        ]);
-    }
-
-    /**
      * What the user no longer wants to be asked about, without what the unit has no call for any more. A
      * run for one call goes by what they chose for the unit that it comes from.
      */
@@ -514,34 +369,6 @@ export class WycoGate {
         return waiting && active && !runsPerCall(waiting.revision.manifest)
             ? stillUnasked(unasked, this.callsInUse(active), this.callsProposed(waiting.revision))
             : [];
-    }
-
-    /** Asks again about what other units do through this one, where its new version changes that. */
-    private askUsersAgain(unitId: string, revision: RunnableRevision): void {
-        const afterwards = this.runsOf(({ id, active }) => (id === unitId ? revision : active));
-        for (const user of this.units.values()) {
-            const { id, active, unasked } = user;
-            if (id === unitId || !active || unasked.length === 0) {
-                continue;
-            }
-            const left = stillUnasked(
-                unasked,
-                this.callsInUse(active),
-                callsOf(active, this.registry, afterwards),
-            );
-            if (left.length < unasked.length) {
-                user.unasked = left;
-                this.persistUnit(user);
-            }
-        }
-    }
-
-    private runsOf(version: (unit: UnitRecord) => RecordedUnit | null | undefined): FindRun {
-        return (id) => {
-            const unit = this.units.get(id);
-            const found = unit && version(unit);
-            return found && runsPerCall(found.manifest) ? found : undefined;
-        };
     }
 
     /** All calls that can be made for a version of a unit, with the other units as they are. */
@@ -578,15 +405,6 @@ export class WycoGate {
         record.updatedAt = updatedAt;
     }
 
-    /** Why the user has to decide on a change from one version of a unit to another. */
-    private reasonsBetween(before: RecordedUnit, after: RecordedUnit): string[] {
-        return escalationReasons(this.comparable(before), this.comparable(after));
-    }
-
-    private comparable(unit: RecordedUnit): ComparedUnit {
-        return { manifest: unit.manifest, access: approvedAccess(unit, this.registry) };
-    }
-
     /** What the calls of a unit go by now, by capability ID. */
     accessInForce(unit: RecordedUnit): Map<string, CapabilityUse> {
         return accessInForce(unit, this.registry);
@@ -617,22 +435,6 @@ export class WycoGate {
         }
         const access = environmentToSave(resolveEnvironment(version.manifest, this.updates.find));
         return environmentId(access) === declined ? null : version;
-    }
-
-    /**
-     * Whether what an agent gives a unit could leave or change something, by the version that runs or by
-     * one that is proposed. So planning one that uses nothing doesn't open the one that still runs.
-     */
-    private inputCanAct(record: UnitRecord): boolean {
-        const { active, waiting } = record;
-        const planned = plannedVersion(record);
-        const calls = [
-            ...(active ? this.callsInUse(active) : []),
-            ...(waiting ? this.callsProposed(waiting.revision) : []),
-            ...(planned ? callsOf(planned, this.registry, this.runsPlanned) : []),
-        ];
-        // Nothing is known about a plan that uses something which is not connected
-        return !planned || calls.some(({ use }) => canAct(use));
     }
 
     /** The manifest to show for a unit: the one waiting for a decision, or else the one in force. */
@@ -743,6 +545,592 @@ export class WycoGate {
             return [unitId, this.submitUpdate(this.mustGetUnit(unitId), update, access)] as const;
         });
         return new Map(results);
+    }
+
+    activeTrace(unitId: string, capabilityId?: string) {
+        const active = this.units.get(unitId)?.active;
+        return active ? this.traceOf(unitId, active, capabilityId) : undefined;
+    }
+
+    /** For each capability in use, which update gave the unit that access. */
+    accessOrigins(unitId: string): AccessOrigin[] {
+        const { active } = this.mustGetUnit(unitId);
+        if (!active) {
+            return [];
+        }
+
+        const grants = this.grantsOf(unitId, active);
+        const decisions = this.revisions?.installation(unitId)?.decisions ?? {};
+        return Object.keys(active.manifest.uses).map((id) => {
+            const grant = grants.find(({ capability_id: granted }) => granted === id);
+            return {
+                capability_id: id,
+                granted_by: grant
+                    ? {
+                          id: grant.revision_id,
+                          number: grant.revision_number,
+                          decision: shownDecision(decisions[grant.revision_id]),
+                      }
+                    : null,
+            };
+        });
+    }
+
+    /**
+     * Tells a unit from any earlier one with its ID, as the history does. Null if none of its updates
+     * was ever finished, or if that can't be read.
+     */
+    installationId(unitId: string): string | null {
+        try {
+            return this.revisions?.installation(unitId)?.id ?? null;
+        } catch {
+            return null;
+        }
+    }
+
+    mustGetUnit(unitId: string): UnitRecord {
+        const record = this.units.get(unitId);
+        if (!record) {
+            throw new Error(`Unit "${unitId}" not found`);
+        }
+        return record;
+    }
+
+    /**
+     * Gives a view another input.
+     * - Without asking, if it can only change what the view shows.
+     * - Otherwise one from an agent waits for the user, who sees the new values first.
+     */
+    updateInput(params: {
+        unitId: string;
+        input: Record<string, unknown>;
+        by: Requester;
+        /** Open the unit in the shell once the input is applied. */
+        open?: boolean;
+    }): InputUpdateResult {
+        const { unitId, input, by, open = false } = params;
+        const check = this.checkInput(unitId, input);
+        if (!check.ok) {
+            return check.error;
+        }
+
+        if (by.actor !== "user" && this.inputCanAct(check.record)) {
+            const request_id = this.approvals.create({
+                kind: "input",
+                status: "awaiting_confirmation",
+                required: "per_invocation",
+                target: unitId,
+                actorId: by.actor_id,
+                purpose: this.shownManifest(check.record).purpose,
+                input: { input, open },
+                trace: this.activeTrace(unitId),
+            });
+            return { status: "awaiting_approval", required_confirmation: "per_invocation", request_id };
+        }
+
+        return this.applyInput(check.record, input, open, by);
+    }
+
+    /** Short listing for agents: enough to pick a unit, without its whole manifest or runtime state. */
+    listUnitsForAgent() {
+        return this.listUnits().map((record) => {
+            const { purpose, runs, uses, input, output } = this.shownManifest(record);
+            return {
+                id: record.id,
+                purpose,
+                runs,
+                lifecycle: record.lifecycle,
+                uses: Object.fromEntries(Object.entries(uses).map(([id, { tier }]) => [id, tier])),
+                ...(input ? { input: structuredClone(input) } : {}),
+                ...(output ? { output: structuredClone(output) } : {}),
+                // The listed access is only proposed until the user approves it
+                ...(record.waiting ? { awaiting_approval: true } : {}),
+                ...(record.declined ? { last_update_declined: true } : {}),
+                ...(record.slot.pausedBy.length > 0 ? { paused_by: record.slot.pausedBy } : {}),
+            };
+        });
+    }
+
+    /**
+     * All that an agent needs to go on with a unit, also one that another agent made: its manifest,
+     * source, declarations, and the input that an agent or the user gave it. Never what it read, nor
+     * what it wrote to its log.
+     */
+    getUnitForRecall(unitId: string) {
+        const record = this.units.get(unitId);
+        if (!record) {
+            return undefined;
+        }
+        const { plannedManifest: manifest, plannedAccess, source, refused, input } = record;
+        return {
+            id: record.id,
+            lifecycle: record.lifecycle,
+            approved: record.active !== null,
+            last_update_declined: record.declined !== null,
+            /** What its sources say now that the user never agreed to. It is paused if there is any. */
+            paused_by: record.slot.pausedBy,
+            input_asks: this.inputCanAct(record),
+            manifest: structuredClone(manifest),
+            source: refused ?? source,
+            ...(refused === undefined ? {} : { refused: true, accepted_source: source ?? null }),
+            input: structuredClone(input),
+            declarations: plannedAccess && generateDeclarations(plannedAccess),
+            updated_at: record.updatedAt,
+        };
+    }
+
+    getUnit(unitId: string): UnitRecord | undefined {
+        return this.units.get(unitId);
+    }
+
+    listUnits(): UnitRecord[] {
+        return [...this.units.values()];
+    }
+
+    /** Takes over plans for one or more units, by ID. Only drafts change: what runs, and what waits, stays. */
+    planUnits(plan: unknown): Record<string, PlanResult> {
+        const { units } = UnitPlanSchema.parse(plan);
+        const manifests = new Map<string, UnitManifest>();
+        for (const [id, raw] of Object.entries(units)) {
+            const idProblem = unitIdProblem(id, [...this.units.keys(), ...Object.keys(units)]);
+            if (idProblem) {
+                throw new Error(idProblem);
+            }
+            try {
+                const manifest = UnitManifestSchema.parse(withOnlyTiers(raw, this.registry.get));
+                refuseImpossibleLimits(manifest, this.registry.get);
+                manifests.set(id, manifest);
+            } catch (err) {
+                throw new UnitError(id, err instanceof Error ? err.message : String(err));
+            }
+        }
+
+        const { environments } = new UnitSet(this.registry, this.drafts, manifests);
+        const results: Record<string, PlanResult> = {};
+        for (const [id, environment] of environments) {
+            const manifest = manifests.get(id)!;
+            const existing = this.units.get(id);
+            const active = existing?.active ?? null;
+            const reasons = active
+                ? this.reasonsBetween(active, { manifest, access: environmentToSave(environment) })
+                : [];
+            const record = this.recordOf({
+                id,
+                lifecycle: existing?.lifecycle ?? "planned",
+                plannedManifest: manifest,
+                plannedAccess: environment,
+                source: existing?.source,
+                refused: existing?.refused,
+                declined: existing?.declined ?? null,
+                input: existing?.input ?? {},
+                unasked: existing?.unasked ?? [],
+                updatedAt: Date.now(),
+            });
+            this.units.set(id, record);
+            this.persistUnit(record);
+
+            const usesWaiting = Object.keys(manifest.uses).some(
+                (used) => results[used]?.requires_reapproval || this.units.get(used)?.waiting,
+            );
+            results[id] = {
+                manifest,
+                declarations: generateDeclarations(environment),
+                requires_reapproval: active === null || reasons.length > 0 || usesWaiting,
+                escalation_reasons: reasons,
+            };
+        }
+        // For those that use them
+        this.resolveDrafts();
+        return results;
+    }
+
+    /**
+     * Activates the waiting update, with the others that belong to it. Pass the digest the user was
+     * shown so an update swapped in between display and click is rejected. `chosen` is what they don't
+     * want to be asked about, by unit ID. Without it, earlier choices end where the access changed.
+     */
+    approveUnit(
+        unitId: string,
+        expectedDigest?: string,
+        chosen: Readonly<Record<string, readonly AskReason[]>> = {},
+    ): DecisionRecord[] {
+        const updates = this.updatesToDecide(unitId, expectedDigest);
+        // An update that kept them from using each other may be gone since they were made
+        const manifests = new Map(updates.map(([{ id }, { manifest }]) => [id, manifest]));
+        const usesOf = (id: string) =>
+            Object.keys((manifests.get(id) ?? this.units.get(id)?.active?.manifest)?.uses ?? {});
+        refuseCircles(manifests.keys(), usesOf);
+
+        return updates.map(([record, revision]) => {
+            const unasked = Object.hasOwn(chosen, record.id)
+                ? chosen[record.id]
+                : this.unaskedAfterUpdate(record);
+            this.activate(record, revision, "user", unasked);
+            return this.audit.record({
+                ...USER,
+                purpose: revision.manifest.purpose,
+                action: "approve_manifest",
+                outcome: "granted",
+                requested_by: revision.submitted_by,
+                trace: this.traceOf(record.id, revision),
+                details: {
+                    uses: Object.entries(revision.manifest.uses).map(([id, { tier }]) => `${id}@${tier}`),
+                    ...(record.unasked.length > 0 ? { unasked: record.unasked } : {}),
+                },
+            });
+        });
+    }
+
+    /**
+     * Turns down the waiting update, with the others that belong to it, and leaves what runs as it is.
+     * The saved revisions stay in the lists of updates. Takes the digest the user was shown, like
+     * `approveUnit`.
+     */
+    declineUpdate(unitId: string, expectedDigest?: string): DecisionRecord[] {
+        const declined = this.updatesToDecide(unitId, expectedDigest).map(([record, revision]) => {
+            this.revisions?.decline(record.id, revision.id);
+            record.declined = environmentId(revision.access);
+            this.dropDeclinedDraft(record, revision);
+            record.updatedAt = Date.now();
+            this.persistUnit(record);
+            this.slotOf(record.id).publish({ active: record.active, waiting: null });
+            return this.audit.record({
+                ...USER,
+                purpose: revision.manifest.purpose,
+                action: "decline_update",
+                outcome: "denied",
+                requested_by: revision.submitted_by,
+                trace: this.traceOf(record.id, revision),
+            });
+        });
+        this.resolveDrafts();
+        return declined;
+    }
+
+    /**
+     * Takes a unit out of wyco, and deletes what is saved of it. What it did stays in the history. Its
+     * views and program end because they follow the slot. Another unit may get the ID later, with a slot
+     * of its own.
+     *
+     * Throws, with nothing changed, if the folder of the unit can't be taken away. False if some of its
+     * files are still there: wyco tries again when it starts.
+     */
+    removeUnit(unitId: string): boolean {
+        const unit = this.mustGetUnit(unitId);
+        const slot = this.slotOf(unitId);
+        const { purpose } = unit.active?.manifest ?? this.shownManifest(unit);
+        const trace = this.activeTrace(unitId);
+
+        // First: if this fails, nothing has changed yet
+        const folder = this.store?.removeUnit(unitId) ?? null;
+        this.units.delete(unitId);
+        this.slots.delete(unitId);
+        slot.publish({ active: null, waiting: null });
+        // Those of a unit that nothing runs of yet follow nothing
+        this.approvals.withdraw(({ kind, target }) => kind === "input" && target === unitId);
+        this.calls.forgetErrorsOf(unitId);
+        this.resolveDrafts();
+        this.offerUnits();
+
+        const record = () => {
+            try {
+                this.audit.record({
+                    ...USER,
+                    purpose,
+                    action: `remove_unit:${unitId}`,
+                    outcome: "granted",
+                    trace,
+                });
+                return true;
+            } catch {
+                return false;
+            }
+        };
+        const isRecorded = record();
+        this.deleteRemoved();
+        // On a full disk, there is only room for it now
+        if (!isRecorded && !record()) {
+            console.error(`wyco daemon could not write to the history that the user removed "${unitId}"`);
+        }
+        return folder === null || !fs.existsSync(folder);
+    }
+
+    /** The latest updates, newest first, with what each one changed. */
+    listRevisions(unitId: string, limit = 10): RevisionSummary[] {
+        const record = this.mustGetUnit(unitId);
+        const { revisions } = this;
+        if (!revisions) {
+            return [];
+        }
+
+        const read = new Map<string, Revision | null>();
+        const contentsOf = (revisionId: string): Revision | null => {
+            let revision = read.get(revisionId);
+            if (revision === undefined) {
+                revision = this.readRevision(revisions, unitId, revisionId);
+                read.set(revisionId, revision);
+            }
+            return revision;
+        };
+
+        return revisions.list(unitId).slice(0, limit).map((listing) => {
+            const revision = contentsOf(listing.id);
+            const parent = listing.parent_id ? contentsOf(listing.parent_id) : null;
+            return {
+                id: listing.id,
+                number: listing.number,
+                created_at: listing.created_at,
+                status: this.shownStatus(record, listing),
+                decision: shownDecision(listing.decision),
+                view_check: listing.view_check ?? null,
+                is_damaged: revision === null,
+                changes: revision && parent && this.changesBetween(parent, revision),
+            };
+        });
+    }
+
+    /**
+     * Applies a decision made in the Trusted Shell. The daemon runs the stored input itself,
+     * so nothing the caller sends later can change what was approved.
+     */
+    async decideRequest(
+        id: string,
+        stage: ApprovalStage,
+        decision: ApprovalDecision,
+        typed?: string,
+    ): Promise<{ status: ApprovalStatus }> {
+        const req = this.approvals.decide(id, stage, decision, typed);
+        const requester: Requester = {
+            actor: req.kind === "unit_call" ? "unit" : "agent",
+            actor_id: req.actorId,
+        };
+        this.audit.record({
+            ...USER,
+            purpose: req.purpose,
+            action: `${stage === "release" ? "release" : "confirm"}:${req.target}`,
+            outcome: decision === "approve" ? "granted" : "denied",
+            requested_by: requester,
+            trace: req.trace,
+            details: { kind: req.kind, ...(req.tierId ? { tier: req.tierId } : {}) },
+        });
+        if (decision === "decline" || stage === "release" || req.kind === "unit_call") {
+            return { status: req.status };
+        }
+
+        if (req.kind === "input") {
+            const { input, open } = req.input as { input: Record<string, unknown>; open: boolean };
+            // The unit may have been replanned while the request waited
+            const check = this.checkInput(req.target, input);
+            if (!check.ok) {
+                this.approvals.fail(id, check.error.message);
+                return { status: "failed" };
+            }
+            this.applyInput(check.record, input, open, requester);
+            this.approvals.complete(id, "released");
+            return { status: "released" };
+        }
+
+        return this.calls.runAllowed(req);
+    }
+
+    /** Cuts off what goes by what a source said before, and lets every unit know. */
+    private followSources(changed: ReadonlySet<string>): void {
+        this.approvals.withdraw(
+            ({ kind, status, target }) =>
+                kind === "agent_call" && status === "awaiting_confirmation" && changed.has(target),
+        );
+        this.resolveDrafts();
+        for (const slot of this.slots.values()) {
+            slot.refresh();
+        }
+        // One that is paused by this, or goes on again, does the same to those that use it
+        this.offerUnits();
+    }
+
+    /**
+     * Offers the units that can run now to others, as one more source. Then all that holds for sources
+     * holds for units: their types in the code, and that a unit pauses when what it uses changes.
+     */
+    private offerUnits(): void {
+        const offered = [...this.units.values()].flatMap(({ id, active, slot }) => {
+            if (!active || slot.pausedBy.length > 0) {
+                return [];
+            }
+            const descriptor = offerOf(id, active.manifest, [...this.accessInForce(active).values()]);
+            const invoker: CapabilityInvoker = (input, caller) => this.runUnit(id, input, caller);
+            return descriptor ? [{ descriptor, declared: descriptor, invoker }] : [];
+        });
+        this.registry.replace(UNITS, offered);
+    }
+
+    private resolveDrafts(): void {
+        const usesOf = (id: string) => Object.keys(this.drafts.manifestOf(id)?.uses ?? {});
+        for (const id of usedFirst(this.units.keys(), usesOf)) {
+            const unit = this.mustGetUnit(id);
+            try {
+                unit.plannedAccess = resolveEnvironment(unit.plannedManifest, this.drafts.find);
+            } catch {
+                // It can still be read and updated
+                unit.plannedAccess = null;
+            }
+        }
+    }
+
+    /**
+     * A unit's saved revisions. Returns null when they are damaged: running a different version than
+     * the user approved would be worse than not running.
+     */
+    private loadRevisions(
+        unitId: string,
+    ): (Pick<UnitRecord, "active" | "declined"> & { waiting: RunnableRevision | null }) | null {
+        const { revisions } = this;
+        if (!revisions) {
+            return null;
+        }
+
+        try {
+            const saved = revisions.active(unitId);
+            const active = saved && this.runnableOrNull(saved);
+            const proposed = revisions.waiting(unitId);
+            const listings = revisions.list(unitId);
+            const [latest] = listings;
+            const grants = listings.find(({ status }) => status === "active")?.decision?.access_from;
+            if (saved && grants) {
+                this.grants.set(saved.id, grants);
+            }
+            return {
+                active,
+                waiting: proposed && this.runnableOrNull(proposed),
+                declined: latest?.status === "declined" ? latest.environment : null,
+            };
+        } catch (err) {
+            if (!(err instanceof RevisionError)) {
+                throw err;
+            }
+            console.error(`wyco daemon could not load "${unitId}": ${err.message}`);
+            return null;
+        }
+    }
+
+    /** A saved revision that can run, or null if there is no record of what it may use. */
+    private runnableOrNull(revision: Revision): RunnableRevision | null {
+        let access = this.savedAccess(revision);
+        if (access instanceof RevisionError) {
+            this.saveTodaysAccess(revision.manifest);
+            access = this.savedAccess(revision);
+        }
+        if (access instanceof RevisionError) {
+            console.error(`wyco daemon can't run "${revision.unit_id}": ${access.message}`);
+            return null;
+        }
+        return { ...revision, access };
+    }
+
+    /**
+     * Brings back a lost record if nothing changed since. The ID of a record is the digest of what it
+     * holds, so one with the same ID is that record. Any other is of no use to the revision.
+     */
+    private saveTodaysAccess(manifest: UnitManifest): void {
+        try {
+            this.environments?.save(environmentToSave(resolveEnvironment(manifest, this.registry.get)));
+        } catch {
+            // A source is not connected, so there is nothing to compare
+        }
+    }
+
+    /** What a revision was saved with, or why that is not known. */
+    private savedAccess({ environment }: Revision): Environment | RevisionError {
+        try {
+            // A saved revision comes from a store, and then there is one for these too
+            return this.environments!.get(environment);
+        } catch (err) {
+            if (err instanceof RevisionError) {
+                return err;
+            }
+            throw err;
+        }
+    }
+
+    /** Works out the reasons each time, so a restart cannot hide one from the user. */
+    private waitingUpdate(unitId: string, revision: RunnableRevision): WaitingUpdate {
+        const { active } = this.mustGetUnit(unitId);
+        if (!active) {
+            return { revision, reasons: [] };
+        }
+
+        const reasons = this.reasonsBetween(active, revision);
+        if (active.code.source !== revision.code.source) {
+            // Without a question before each call, the code alone decides what is sent or deleted
+            const unasked = this.unaskedAround(unitId);
+            reasons.push(...NEW_CODE_REASONS.filter(([reason]) => unasked.has(reason)).map(([, text]) => text));
+        }
+        return { revision, reasons };
+    }
+
+    /**
+     * What a unit does without asking, or one that it gives values to. Its code has a part in both.
+     */
+    private unaskedAround(unitId: string): Set<AskReason> {
+        const users = this.listUnits().filter(
+            ({ active }) => active && Object.hasOwn(active.manifest.uses, unitId),
+        );
+        return new Set([
+            ...this.unaskedOf(this.mustGetUnit(unitId)),
+            ...users.flatMap(({ id }) => [...this.unaskedAround(id)]),
+        ]);
+    }
+
+    /** Asks again about what other units do through this one, where its new version changes that. */
+    private askUsersAgain(unitId: string, revision: RunnableRevision): void {
+        const afterwards = this.runsOf(({ id, active }) => (id === unitId ? revision : active));
+        for (const user of this.units.values()) {
+            const { id, active, unasked } = user;
+            if (id === unitId || !active || unasked.length === 0) {
+                continue;
+            }
+            const left = stillUnasked(
+                unasked,
+                this.callsInUse(active),
+                callsOf(active, this.registry, afterwards),
+            );
+            if (left.length < unasked.length) {
+                user.unasked = left;
+                this.persistUnit(user);
+            }
+        }
+    }
+
+    private runsOf(version: (unit: UnitRecord) => RecordedUnit | null | undefined): FindRun {
+        return (id) => {
+            const unit = this.units.get(id);
+            const found = unit && version(unit);
+            return found && runsPerCall(found.manifest) ? found : undefined;
+        };
+    }
+
+    /** Why the user has to decide on a change from one version of a unit to another. */
+    private reasonsBetween(before: RecordedUnit, after: RecordedUnit): string[] {
+        return escalationReasons(this.comparable(before), this.comparable(after));
+    }
+
+    private comparable(unit: RecordedUnit): ComparedUnit {
+        return { manifest: unit.manifest, access: approvedAccess(unit, this.registry) };
+    }
+
+    /**
+     * Whether what an agent gives a unit could leave or change something, by the version that runs or by
+     * one that is proposed. So planning one that uses nothing doesn't open the one that still runs.
+     */
+    private inputCanAct(record: UnitRecord): boolean {
+        const { active, waiting } = record;
+        const planned = plannedVersion(record);
+        const calls = [
+            ...(active ? this.callsInUse(active) : []),
+            ...(waiting ? this.callsProposed(waiting.revision) : []),
+            ...(planned ? callsOf(planned, this.registry, this.runsPlanned) : []),
+        ];
+        // Nothing is known about a plan that uses something which is not connected
+        return !planned || calls.some(({ use }) => canAct(use));
     }
 
     /**
@@ -884,11 +1272,6 @@ export class WycoGate {
         };
     }
 
-    activeTrace(unitId: string, capabilityId?: string) {
-        const active = this.units.get(unitId)?.active;
-        return active ? this.traceOf(unitId, active, capabilityId) : undefined;
-    }
-
     /**
      * Where the access of a revision came from. It is saved with the decision that activates it. For
      * one that is about to be, it follows from the revision before it.
@@ -912,42 +1295,6 @@ export class WycoGate {
         }
         this.grants.set(revision.id, grants);
         return grants;
-    }
-
-    /** For each capability in use, which update gave the unit that access. */
-    accessOrigins(unitId: string): AccessOrigin[] {
-        const { active } = this.mustGetUnit(unitId);
-        if (!active) {
-            return [];
-        }
-
-        const grants = this.grantsOf(unitId, active);
-        const decisions = this.revisions?.installation(unitId)?.decisions ?? {};
-        return Object.keys(active.manifest.uses).map((id) => {
-            const grant = grants.find(({ capability_id: granted }) => granted === id);
-            return {
-                capability_id: id,
-                granted_by: grant
-                    ? {
-                          id: grant.revision_id,
-                          number: grant.revision_number,
-                          decision: shownDecision(decisions[grant.revision_id]),
-                      }
-                    : null,
-            };
-        });
-    }
-
-    /**
-     * Tells a unit from any earlier one with its ID, as the history does. Null if none of its updates
-     * was ever finished, or if that can't be read.
-     */
-    installationId(unitId: string): string | null {
-        try {
-            return this.revisions?.installation(unitId)?.id ?? null;
-        } catch {
-            return null;
-        }
     }
 
     /** The slot of a unit, created the first time the unit is seen. */
@@ -990,47 +1337,6 @@ export class WycoGate {
         };
     }
 
-    mustGetUnit(unitId: string): UnitRecord {
-        const record = this.units.get(unitId);
-        if (!record) {
-            throw new Error(`Unit "${unitId}" not found`);
-        }
-        return record;
-    }
-
-    /**
-     * Gives a view another input.
-     * - Without asking, if it can only change what the view shows.
-     * - Otherwise one from an agent waits for the user, who sees the new values first.
-     */
-    updateInput(params: {
-        unitId: string;
-        input: Record<string, unknown>;
-        by: Requester;
-        /** Open the unit in the shell once the input is applied. */
-        open?: boolean;
-    }): InputUpdateResult {
-        const { unitId, input, by, open = false } = params;
-        const check = this.checkInput(unitId, input);
-        if (!check.ok) return check.error;
-
-        if (by.actor !== "user" && this.inputCanAct(check.record)) {
-            const request_id = this.approvals.create({
-                kind: "input",
-                status: "awaiting_confirmation",
-                required: "per_invocation",
-                target: unitId,
-                actorId: by.actor_id,
-                purpose: this.shownManifest(check.record).purpose,
-                input: { input, open },
-                trace: this.activeTrace(unitId),
-            });
-            return { status: "awaiting_approval", required_confirmation: "per_invocation", request_id };
-        }
-
-        return this.applyInput(check.record, input, open, by);
-    }
-
     private checkInput(
         unitId: string,
         input: Record<string, unknown>,
@@ -1042,15 +1348,21 @@ export class WycoGate {
             error: { status: "error" as const, code, message },
         });
         const record = this.units.get(unitId);
-        if (!record) return fail("UNIT_NOT_FOUND", `Unit "${unitId}" not found`);
+        if (!record) {
+            return fail("UNIT_NOT_FOUND", `Unit "${unitId}" not found`);
+        }
 
         // An update that is not running yet must not decide which values the running view accepts
         const manifest = record.active?.manifest ?? this.shownManifest(record);
-        if (manifest.runs !== "screen") return fail("NO_VIEW", `"${unitId}" does not run on the screen`);
+        if (manifest.runs !== "screen") {
+            return fail("NO_VIEW", `"${unitId}" does not run on the screen`);
+        }
 
         if (manifest.input) {
             const res = this.validator.validate(manifest.input, input);
-            if (!res.ok) return fail("INVALID_INPUT", res.errors.join("; "));
+            if (!res.ok) {
+                return fail("INVALID_INPUT", res.errors.join("; "));
+            }
         }
         return { ok: true, record };
     }
@@ -1077,184 +1389,10 @@ export class WycoGate {
         return { status: "ok", input: structuredClone(input) };
     }
 
-    /** Short listing for agents: enough to pick a unit, without its whole manifest or runtime state. */
-    listUnitsForAgent() {
-        return this.listUnits().map((record) => {
-            const { purpose, runs, uses, input, output } = this.shownManifest(record);
-            return {
-                id: record.id,
-                purpose,
-                runs,
-                lifecycle: record.lifecycle,
-                uses: Object.fromEntries(Object.entries(uses).map(([id, { tier }]) => [id, tier])),
-                ...(input ? { input: structuredClone(input) } : {}),
-                ...(output ? { output: structuredClone(output) } : {}),
-                // The listed access is only proposed until the user approves it
-                ...(record.waiting ? { awaiting_approval: true } : {}),
-                ...(record.declined ? { last_update_declined: true } : {}),
-                ...(record.slot.pausedBy.length > 0 ? { paused_by: record.slot.pausedBy } : {}),
-            };
-        });
-    }
-
-    /**
-     * All that an agent needs to go on with a unit, also one that another agent made: its manifest,
-     * source, declarations, and the input that an agent or the user gave it. Never what it read, nor
-     * what it wrote to its log.
-     */
-    getUnitForRecall(unitId: string) {
-        const record = this.units.get(unitId);
-        if (!record) return undefined;
-        const { plannedManifest: manifest, plannedAccess, source, refused, input } = record;
-        return {
-            id: record.id,
-            lifecycle: record.lifecycle,
-            approved: record.active !== null,
-            last_update_declined: record.declined !== null,
-            /** What its sources say now that the user never agreed to. It is paused if there is any. */
-            paused_by: record.slot.pausedBy,
-            input_asks: this.inputCanAct(record),
-            manifest: structuredClone(manifest),
-            source: refused ?? source,
-            ...(refused === undefined ? {} : { refused: true, accepted_source: source ?? null }),
-            input: structuredClone(input),
-            declarations: plannedAccess && generateDeclarations(plannedAccess),
-            updated_at: record.updatedAt,
-        };
-    }
-
     private persistUnit(record: Omit<UnitRecord, "slot" | "active" | "waiting">): void {
         const { id, lifecycle, plannedManifest, source, input, unasked, updatedAt } = record;
         const saved = { id, lifecycle, plannedManifest, source, input, updatedAt };
         this.store?.saveUnit(unasked.length > 0 ? { ...saved, unasked: [...unasked] } : saved);
-    }
-
-    getUnit(unitId: string): UnitRecord | undefined {
-        return this.units.get(unitId);
-    }
-
-    listUnits(): UnitRecord[] {
-        return [...this.units.values()];
-    }
-
-    /** Takes over plans for one or more units, by ID. Only drafts change: what runs, and what waits, stays. */
-    planUnits(plan: unknown): Record<string, PlanResult> {
-        const { units } = UnitPlanSchema.parse(plan);
-        const manifests = new Map<string, UnitManifest>();
-        for (const [id, raw] of Object.entries(units)) {
-            const idProblem = unitIdProblem(id, [...this.units.keys(), ...Object.keys(units)]);
-            if (idProblem) {
-                throw new Error(idProblem);
-            }
-            try {
-                const manifest = UnitManifestSchema.parse(withOnlyTiers(raw, this.registry.get));
-                refuseImpossibleLimits(manifest, this.registry.get);
-                manifests.set(id, manifest);
-            } catch (err) {
-                throw new UnitError(id, err instanceof Error ? err.message : String(err));
-            }
-        }
-
-        const { environments } = new UnitSet(this.registry, this.drafts, manifests);
-        const results: Record<string, PlanResult> = {};
-        for (const [id, environment] of environments) {
-            const manifest = manifests.get(id)!;
-            const existing = this.units.get(id);
-            const active = existing?.active ?? null;
-            const reasons = active
-                ? this.reasonsBetween(active, { manifest, access: environmentToSave(environment) })
-                : [];
-            const record = this.recordOf({
-                id,
-                lifecycle: existing?.lifecycle ?? "planned",
-                plannedManifest: manifest,
-                plannedAccess: environment,
-                source: existing?.source,
-                refused: existing?.refused,
-                declined: existing?.declined ?? null,
-                input: existing?.input ?? {},
-                unasked: existing?.unasked ?? [],
-                updatedAt: Date.now(),
-            });
-            this.units.set(id, record);
-            this.persistUnit(record);
-
-            const usesWaiting = Object.keys(manifest.uses).some(
-                (used) => results[used]?.requires_reapproval || this.units.get(used)?.waiting,
-            );
-            results[id] = {
-                manifest,
-                declarations: generateDeclarations(environment),
-                requires_reapproval: active === null || reasons.length > 0 || usesWaiting,
-                escalation_reasons: reasons,
-            };
-        }
-        // For those that use them
-        this.resolveDrafts();
-        return results;
-    }
-
-    /**
-     * Activates the waiting update, with the others that belong to it. Pass the digest the user was
-     * shown so an update swapped in between display and click is rejected. `chosen` is what they don't
-     * want to be asked about, by unit ID. Without it, earlier choices end where the access changed.
-     */
-    approveUnit(
-        unitId: string,
-        expectedDigest?: string,
-        chosen: Readonly<Record<string, readonly AskReason[]>> = {},
-    ): DecisionRecord[] {
-        const updates = this.updatesToDecide(unitId, expectedDigest);
-        // An update that kept them from using each other may be gone since they were made
-        const manifests = new Map(updates.map(([{ id }, { manifest }]) => [id, manifest]));
-        const usesOf = (id: string) =>
-            Object.keys((manifests.get(id) ?? this.units.get(id)?.active?.manifest)?.uses ?? {});
-        refuseCircles(manifests.keys(), usesOf);
-
-        return updates.map(([record, revision]) => {
-            const unasked = Object.hasOwn(chosen, record.id)
-                ? chosen[record.id]
-                : this.unaskedAfterUpdate(record);
-            this.activate(record, revision, "user", unasked);
-            return this.audit.record({
-                ...USER,
-                purpose: revision.manifest.purpose,
-                action: "approve_manifest",
-                outcome: "granted",
-                requested_by: revision.submitted_by,
-                trace: this.traceOf(record.id, revision),
-                details: {
-                    uses: Object.entries(revision.manifest.uses).map(([id, { tier }]) => `${id}@${tier}`),
-                    ...(record.unasked.length > 0 ? { unasked: record.unasked } : {}),
-                },
-            });
-        });
-    }
-
-    /**
-     * Turns down the waiting update, with the others that belong to it, and leaves what runs as it is.
-     * The saved revisions stay in the lists of updates. Takes the digest the user was shown, like
-     * `approveUnit`.
-     */
-    declineUpdate(unitId: string, expectedDigest?: string): DecisionRecord[] {
-        const declined = this.updatesToDecide(unitId, expectedDigest).map(([record, revision]) => {
-            this.revisions?.decline(record.id, revision.id);
-            record.declined = environmentId(revision.access);
-            this.dropDeclinedDraft(record, revision);
-            record.updatedAt = Date.now();
-            this.persistUnit(record);
-            this.slotOf(record.id).publish({ active: record.active, waiting: null });
-            return this.audit.record({
-                ...USER,
-                purpose: revision.manifest.purpose,
-                action: "decline_update",
-                outcome: "denied",
-                requested_by: revision.submitted_by,
-                trace: this.traceOf(record.id, revision),
-            });
-        });
-        this.resolveDrafts();
-        return declined;
     }
 
     /**
@@ -1271,54 +1409,6 @@ export class WycoGate {
         record.plannedManifest = structuredClone(active.manifest);
         record.source = active.code.source;
         record.refused = undefined;
-    }
-
-    /**
-     * Takes a unit out of wyco, and deletes what is saved of it. What it did stays in the history. Its
-     * views and program end because they follow the slot. Another unit may get the ID later, with a slot
-     * of its own.
-     *
-     * Throws, with nothing changed, if the folder of the unit can't be taken away. False if some of its
-     * files are still there: wyco tries again when it starts.
-     */
-    removeUnit(unitId: string): boolean {
-        const unit = this.mustGetUnit(unitId);
-        const slot = this.slotOf(unitId);
-        const { purpose } = unit.active?.manifest ?? this.shownManifest(unit);
-        const trace = this.activeTrace(unitId);
-
-        // First: if this fails, nothing has changed yet
-        const folder = this.store?.removeUnit(unitId) ?? null;
-        this.units.delete(unitId);
-        this.slots.delete(unitId);
-        slot.publish({ active: null, waiting: null });
-        // Those of a unit that nothing runs of yet follow nothing
-        this.approvals.withdraw(({ kind, target }) => kind === "input" && target === unitId);
-        this.calls.forgetErrorsOf(unitId);
-        this.resolveDrafts();
-        this.offerUnits();
-
-        const record = () => {
-            try {
-                this.audit.record({
-                    ...USER,
-                    purpose,
-                    action: `remove_unit:${unitId}`,
-                    outcome: "granted",
-                    trace,
-                });
-                return true;
-            } catch {
-                return false;
-            }
-        };
-        const isRecorded = record();
-        this.deleteRemoved();
-        // On a full disk, there is only room for it now
-        if (!isRecorded && !record()) {
-            console.error(`wyco daemon could not write to the history that the user removed "${unitId}"`);
-        }
-        return folder === null || !fs.existsSync(folder);
     }
 
     private deleteRemoved(): void {
@@ -1346,40 +1436,6 @@ export class WycoGate {
             throw new ApprovalError("CONFLICT", "The unit has no finished update to decide on");
         }
         return updates;
-    }
-
-    /** The latest updates, newest first, with what each one changed. */
-    listRevisions(unitId: string, limit = 10): RevisionSummary[] {
-        const record = this.mustGetUnit(unitId);
-        const { revisions } = this;
-        if (!revisions) {
-            return [];
-        }
-
-        const read = new Map<string, Revision | null>();
-        const contentsOf = (revisionId: string): Revision | null => {
-            let revision = read.get(revisionId);
-            if (revision === undefined) {
-                revision = this.readRevision(revisions, unitId, revisionId);
-                read.set(revisionId, revision);
-            }
-            return revision;
-        };
-
-        return revisions.list(unitId).slice(0, limit).map((listing) => {
-            const revision = contentsOf(listing.id);
-            const parent = listing.parent_id ? contentsOf(listing.parent_id) : null;
-            return {
-                id: listing.id,
-                number: listing.number,
-                created_at: listing.created_at,
-                status: this.shownStatus(record, listing),
-                decision: shownDecision(listing.decision),
-                view_check: listing.view_check ?? null,
-                is_damaged: revision === null,
-                changes: revision && parent && this.changesBetween(parent, revision),
-            };
-        });
     }
 
     private readRevision(revisions: RevisionStore, unitId: string, revisionId: string): Revision | null {
@@ -1410,49 +1466,5 @@ export class WycoGate {
             removed: Object.keys(before.manifest.uses).filter((id) => !(id in after.manifest.uses)),
             code: before.code.source !== after.code.source,
         };
-    }
-
-    /**
-     * Applies a decision made in the Trusted Shell. The daemon runs the stored input itself,
-     * so nothing the caller sends later can change what was approved.
-     */
-    async decideRequest(
-        id: string,
-        stage: ApprovalStage,
-        decision: ApprovalDecision,
-        typed?: string,
-    ): Promise<{ status: ApprovalStatus }> {
-        const req = this.approvals.decide(id, stage, decision, typed);
-        const requester: Requester = {
-            actor: req.kind === "unit_call" ? "unit" : "agent",
-            actor_id: req.actorId,
-        };
-        this.audit.record({
-            ...USER,
-            purpose: req.purpose,
-            action: `${stage === "release" ? "release" : "confirm"}:${req.target}`,
-            outcome: decision === "approve" ? "granted" : "denied",
-            requested_by: requester,
-            trace: req.trace,
-            details: { kind: req.kind, ...(req.tierId ? { tier: req.tierId } : {}) },
-        });
-        if (decision === "decline" || stage === "release" || req.kind === "unit_call") {
-            return { status: req.status };
-        }
-
-        if (req.kind === "input") {
-            const { input, open } = req.input as { input: Record<string, unknown>; open: boolean };
-            // The unit may have been replanned while the request waited
-            const check = this.checkInput(req.target, input);
-            if (!check.ok) {
-                this.approvals.fail(id, check.error.message);
-                return { status: "failed" };
-            }
-            this.applyInput(check.record, input, open, requester);
-            this.approvals.complete(id, "released");
-            return { status: "released" };
-        }
-
-        return this.calls.runAllowed(req);
     }
 }
