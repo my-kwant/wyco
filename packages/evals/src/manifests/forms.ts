@@ -99,8 +99,12 @@ function grantOf({ tier, confirm }: PartGrant): PartGrant {
 
 /** Descriptions do not change what a document may hold. */
 function withoutDescriptions(value: unknown): unknown {
-    if (Array.isArray(value)) return value.map(withoutDescriptions);
-    if (typeof value !== "object" || value === null) return value;
+    if (Array.isArray(value)) {
+        return value.map(withoutDescriptions);
+    }
+    if (typeof value !== "object" || value === null) {
+        return value;
+    }
 
     const kept = Object.entries(value).filter(([key, v]) => !(key === "description" && typeof v === "string"));
     return Object.fromEntries(kept.map(([key, v]) => [key, withoutDescriptions(v)]));
@@ -231,7 +235,9 @@ const units: ManifestForm = {
 
     read(value, saved, current) {
         const parsed = Answer.safeParse(value);
-        if (!parsed.success) return { problems: problemsOf(parsed.error) };
+        if (!parsed.success) {
+            return { problems: problemsOf(parsed.error) };
+        }
         const answer: Units = parsed.data.units;
 
         // Copies make a new app beside the old ones. An app that the answer does not
@@ -286,7 +292,9 @@ const units: ManifestForm = {
                 const chosen = tier ?? (tiers.length === 1 ? tiers[0] : "");
 
                 if (all[name]) {
-                    if (!all[name].output) problems.push(`${id}.uses: the unit "${name}" has no output.`);
+                    if (!all[name].output) {
+                        problems.push(`${id}.uses: the unit "${name}" has no output.`);
+                    }
                 } else if (state[name] && FILE_TIERS[chosen]) {
                     part.state[name] = FILE_TIERS[chosen];
                 } else if (!state[name] && chosen) {
@@ -304,14 +312,22 @@ const units: ManifestForm = {
                 problems.push(`${id}.required: "${name}" is not in uses.`);
             }
             for (const name of unit.shows ?? []) {
-                if (all[name]?.runs !== "screen") problems.push(`${id}.shows: there is no view "${name}".`);
+                if (all[name]?.runs !== "screen") {
+                    problems.push(`${id}.shows: there is no view "${name}".`);
+                }
             }
-            if (reachedFrom(id, usedUnits).has(id)) problems.push(`${id}.uses: it leads back to itself.`);
-            if (reachedFrom(id, shown).has(id)) problems.push(`${id}.shows: it leads back to itself.`);
+            if (reachedFrom(id, usedUnits).has(id)) {
+                problems.push(`${id}.uses: it leads back to itself.`);
+            }
+            if (reachedFrom(id, shown).has(id)) {
+                problems.push(`${id}.shows: it leads back to itself.`);
+            }
 
             part.through = [...reachedFrom(id, usedUnits)].flatMap((other) => Object.keys(all[other].uses ?? {}));
             // A view that only shows others has no access to compare
-            if (!unit.shows?.length || Object.keys(unit.uses ?? {}).length > 0) parts.push(part);
+            if (!unit.shows?.length || Object.keys(unit.uses ?? {}).length > 0) {
+                parts.push(part);
+            }
         }
 
         const app: AppDescription = {

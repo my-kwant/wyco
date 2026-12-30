@@ -64,7 +64,9 @@ function start(stateDir: string, sources = ["nas", "web"], says: Partial<Capabil
                 ...over,
             };
             const invoker = (): Observable<unknown> | Promise<unknown> => {
-                if (capability.id === "nas.fan") return fan$;
+                if (capability.id === "nas.fan") {
+                    return fan$;
+                }
                 return capability.shape === "stream" ? new Observable((s) => s.next(1)) : Promise.resolve([]);
             };
             return { descriptor, declared: descriptor, invoker };
@@ -107,7 +109,9 @@ function start(stateDir: string, sources = ["nas", "web"], says: Partial<Capabil
         install: async (units: Units) => {
             await submit(units);
             for (const id of Object.keys(units)) {
-                if (gate.getUnit(id)!.waiting) gate.approveUnit(id);
+                if (gate.getUnit(id)!.waiting) {
+                    gate.approveUnit(id);
+                }
             }
         },
         remove: (id = "notes") => shell("DELETE", `/units/${id}`),

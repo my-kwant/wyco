@@ -118,8 +118,12 @@ export class AuditLog {
     ): DecisionRecord[] {
         return this.records
             .filter((r) => {
-                if (filter.actor_id && r.actor_id !== filter.actor_id) return false;
-                if (filter.outcome && r.outcome !== filter.outcome) return false;
+                if (filter.actor_id && r.actor_id !== filter.actor_id) {
+                    return false;
+                }
+                if (filter.outcome && r.outcome !== filter.outcome) {
+                    return false;
+                }
                 return true;
             })
             .slice(-(filter.limit ?? MAX_KEPT))

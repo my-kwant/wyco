@@ -6,7 +6,9 @@ const isObject = (v: unknown): v is Record<string, unknown> =>
 const isScalar = (v: unknown) => typeof v !== "object" || v === null;
 
 function Scalar({ value }: { value: unknown }) {
-    if (value === undefined) return <span className="faint">not set</span>;
+    if (value === undefined) {
+        return <span className="faint">not set</span>;
+    }
     if (value === null || value === "") {
         return <span className="faint">{value === null ? "null" : "empty text"}</span>;
     }
@@ -17,10 +19,14 @@ function Scalar({ value }: { value: unknown }) {
 }
 
 function Tree({ value }: { value: unknown }) {
-    if (isScalar(value)) return <Scalar value={value} />;
+    if (isScalar(value)) {
+        return <Scalar value={value} />;
+    }
 
     if (Array.isArray(value)) {
-        if (value.length === 0) return <span className="faint">empty list</span>;
+        if (value.length === 0) {
+            return <span className="faint">empty list</span>;
+        }
         // The column list is the union of all keys, so no field is dropped from the table
         const columns = value.every(isObject)
             ? [...new Set(value.flatMap((row) => Object.keys(row as object)))]
@@ -63,7 +69,9 @@ function Tree({ value }: { value: unknown }) {
     }
 
     const entries = Object.entries(value as object);
-    if (entries.length === 0) return <span className="faint">nothing</span>;
+    if (entries.length === 0) {
+        return <span className="faint">nothing</span>;
+    }
     return (
         <dl className="value-fields">
             {entries.map(([key, v]) => (

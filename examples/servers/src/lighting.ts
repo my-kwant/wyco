@@ -77,7 +77,9 @@ let writes = 0;
 
 function update(change: Partial<State>): void {
     const next = { ...state, ...change };
-    if (JSON.stringify(next) === JSON.stringify(state)) return;
+    if (JSON.stringify(next) === JSON.stringify(state)) {
+        return;
+    }
     state = next;
     for (const wake of watchers) wake();
 }
@@ -134,8 +136,11 @@ function groupsOf(colors: Rgb[]): Group[] {
     const groups: Group[] = [];
     for (const [i, [r, g, b]] of colors.entries()) {
         const last = groups.at(-1);
-        if (last && last.r === r && last.g === g && last.b === b) last.indices.push(i);
-        else groups.push({ indices: [i], r, g, b });
+        if (last && last.r === r && last.g === g && last.b === b) {
+            last.indices.push(i);
+        } else {
+            groups.push({ indices: [i], r, g, b });
+        }
     }
     return groups;
 }
@@ -144,7 +149,9 @@ function groupsOf(colors: Rgb[]): Group[] {
 async function read(signal?: AbortSignal): Promise<void> {
     const before = writes;
     const light = Light.parse(await relay("/state", undefined, signal));
-    if (writes === before) update(light);
+    if (writes === before) {
+        update(light);
+    }
 }
 
 let newest = new AbortController();
@@ -166,7 +173,9 @@ function command(action: (signal: AbortSignal) => Promise<void>): Promise<void> 
 
 /** Goes on after the call that started it has returned, until the next command. */
 function start(name: string, signal: AbortSignal, run: () => Promise<void>): void {
-    if (signal.aborted) return;
+    if (signal.aborted) {
+        return;
+    }
     update({ running: name });
     effect = run().then(
         () => update({ running: null }),
@@ -235,7 +244,9 @@ lighting.register(
                         };
                     });
                     // A running effect says itself what it sets
-                    if (!changed && !state.running) await read(signal);
+                    if (!changed && !state.running) {
+                        await read(signal);
+                    }
                 }
             } finally {
                 watchers.delete(notify);
@@ -378,7 +389,9 @@ lighting.register(
                 await setPower(true);
                 await setBrightness(brightness ?? scene.brightness);
                 await setColor(colors[0]!);
-                if (!moving) return;
+                if (!moving) {
+                    return;
+                }
 
                 start(name, signal, async () => {
                     for (let step = 1; ; step++) {
@@ -405,7 +418,9 @@ lighting.register(
         }),
         handler: (_, { from, to, minutes }) =>
             command(async (signal) => {
-                if (from === undefined) await read();
+                if (from === undefined) {
+                    await read();
+                }
                 const first = from ?? (state.on === false ? 0 : state.brightness);
                 if (first === null) {
                     throw new Error("The light did not say how bright it is. Say where to start with `from`.");
@@ -420,7 +435,9 @@ lighting.register(
                         await sleep(total / steps, undefined, { signal });
                         await setBrightness(mix(first, to, step / steps));
                     }
-                    if (to === 0) await setPower(false);
+                    if (to === 0) {
+                        await setPower(false);
+                    }
                 });
             }),
     }),

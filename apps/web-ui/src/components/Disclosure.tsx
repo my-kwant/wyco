@@ -173,7 +173,9 @@ export function Access({
     const sections = (shown: GrantDiff[]) =>
         ORDER.map((reach) => {
             const group = shown.filter((g) => reachOf(caps.get(g.grant.id)) === reach);
-            if (group.length === 0) return null;
+            if (group.length === 0) {
+                return null;
+            }
             return (
                 <section key={reach}>
                     <h4>{REACH_TITLE[reach]}</h4>

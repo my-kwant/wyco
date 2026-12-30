@@ -260,6 +260,238 @@ export class CallGate {
     }
 
     /**
+     * Direct agent call. The decision depends only on the capability, tier, channel and the
+     * user's settings (design §4). Calls needing a decision return a `request_id` to collect.
+     */
+    async invokeAsAgent(params: {
+        capabilityId: string;
+        tier?: string;
+        channel: CallerChannel;
+        input: unknown;
+        purpose: string;
+        /** Self-reported label for the audit log. Never affects the decision. */
+        actorId?: string;
+    }): Promise<GateInvokeResult> {
+        const reg = this.registry.get(params.capabilityId);
+        if (!reg) {
+            return {
+                status: "error",
+                code: "CAPABILITY_NOT_FOUND",
+                message: `Capability "${params.capabilityId}" is not registered`,
+            };
+        }
+
+        const tierId = params.tier ?? onlyTier(reg.descriptor);
+        if (tierId === undefined) {
+            return { status: "error", code: "INVALID_TIER", message: askForTier(reg.descriptor) };
+        }
+        if (!Object.hasOwn(reg.descriptor.tiers, tierId)) {
+            return {
+                status: "error",
+                code: "INVALID_TIER",
+                message: `Capability "${params.capabilityId}" has no tier "${tierId}"`,
+            };
+        }
+
+        if (reg.descriptor.server_id === UNITS) {
+            const message = "Agents can't call units yet. Call the capabilities that it uses instead";
+            return { status: "error", code: "UNIT_NOT_CALLABLE", message };
+        }
+
+        const actorId = params.actorId ?? "agent";
+        const policy = agentCallPolicy(reg.descriptor, tierId, params.channel, reg.agentAccess);
+        if (!policy.allowed) {
+            this.audit.record({
+                actor: "agent",
+                actor_id: actorId,
+                purpose: params.purpose,
+                action: `invoke:${params.capabilityId}`,
+                outcome: "denied",
+                details: { tier: tierId, channel: params.channel, reason: policy.code },
+            });
+            return { status: "error", code: policy.code, message: policy.message };
+        }
+
+        const inputCheck = this.validator.validateInput(
+            reg.descriptor.input_schema,
+            params.input,
+            reg.inputConstraints,
+        );
+        if (!inputCheck.ok) {
+            return {
+                status: "error",
+                code: "INVALID_INPUT",
+                message: inputCheck.errors.join("; "),
+            };
+        }
+
+        const request = {
+            kind: "agent_call" as const,
+            target: params.capabilityId,
+            tierId,
+            channel: params.channel,
+            labels: reg.descriptor.labels,
+            actorId,
+            purpose: params.purpose,
+            input: params.input,
+        };
+        const call = { ...params, tierId, actorId };
+
+        if (policy.confirm !== "none") {
+            return {
+                status: "awaiting_approval",
+                required_confirmation: policy.confirm,
+                request_id: this.approvals.create({
+                    ...request,
+                    status: "awaiting_confirmation",
+                    required: policy.confirm,
+                }),
+                channel: params.channel,
+            };
+        }
+
+        if (policy.release) {
+            this.approvals.assertCapacity();
+        }
+        const result = await this.runAgentCall(reg, call, policy.release);
+        if (!result.ok) {
+            return { ...GENERIC_CALL_FAILURE };
+        }
+
+        if (policy.release) {
+            return {
+                status: "awaiting_approval",
+                required_confirmation: "per_invocation",
+                request_id: this.approvals.create({
+                    ...request,
+                    status: "awaiting_release",
+                    required: "none",
+                    payload: result.signal,
+                }),
+                channel: params.channel,
+            };
+        }
+        return {
+            status: "ok",
+            channel: params.channel,
+            // `view_only` results go to the shell; the caller never receives them
+            ...(params.channel === "agent" ? { signal: result.signal } : {}),
+        };
+    }
+
+    /** Runs a call of an agent that the user allowed, and holds the result if they have to release that too. */
+    async runAllowed(req: DecidedRequest): Promise<{ status: ApprovalStatus }> {
+        const reg = this.registry.get(req.target);
+        const tierId = req.tierId ?? "full";
+        const channel = req.channel ?? "agent";
+        const policy = reg && agentCallPolicy(reg.descriptor, tierId, channel, reg.agentAccess);
+        if (!reg || !policy?.allowed) {
+            this.approvals.fail(req.id, "Capability is no longer available to agents");
+            return { status: "failed" };
+        }
+
+        const result = await this.runAgentCall(
+            reg,
+            {
+                capabilityId: req.target,
+                tierId,
+                channel,
+                input: req.input,
+                purpose: req.purpose,
+                actorId: req.actorId,
+            },
+            policy.release,
+        );
+        if (!result.ok) {
+            this.approvals.fail(req.id, result.error);
+            return { status: "failed" };
+        }
+        const status = policy.release ? "awaiting_release" : "released";
+        this.approvals.complete(req.id, status, channel === "agent" ? result.signal : undefined);
+        return { status };
+    }
+
+    /** Whether a unit may send a value to those that follow it. */
+    checkOutput(unitId: string, value: unknown): ValidationResult {
+        const manifest = this.units.getUnit(unitId)?.active?.manifest;
+        if (!manifest?.output) {
+            // Then nobody can follow it either
+            return { ok: true, errors: [] };
+        }
+
+        const checked = this.validator.validateOutput(manifest.output.schema, value);
+        if (!checked.ok) {
+            this.audit.record({
+                actor: "unit",
+                actor_id: unitId,
+                purpose: manifest.purpose,
+                action: "emit",
+                outcome: "denied",
+                trace: this.units.activeTrace(unitId),
+                details: { reason: "invalid_output", error_count: checked.errors.length },
+            });
+        }
+        return checked;
+    }
+
+    /** Rate-limited local notification gate for `@wyco/core` `notify()`. */
+    checkNotify(
+        unitId: string,
+        level: NotificationLevel,
+        nowMs = Date.now(),
+    ): { allowed: boolean; retryAfterMs: number } {
+        const trace = this.units.activeTrace(unitId);
+        const rl = this.rateLimiter.checkAndConsume(
+            `notify:${unitId}:${trace?.installation_id}`,
+            this.notifyRateLimitPerMinute,
+            nowMs,
+        );
+        if (!rl.allowed) {
+            this.audit.record({
+                actor: "unit",
+                actor_id: unitId,
+                purpose: "local_notification",
+                action: "notify",
+                outcome: "denied",
+                trace,
+                details: { level, reason: "rate_limited" },
+            });
+        } else {
+            this.audit.record({
+                actor: "unit",
+                actor_id: unitId,
+                purpose: "local_notification",
+                action: "notify",
+                outcome: "granted",
+                trace,
+                details: { level },
+            });
+        }
+        return { allowed: rl.allowed, retryAfterMs: rl.retryAfterMs };
+    }
+
+    /** Why calls by agents failed, and which answers were held back from units. Trusted Shell only. */
+    listShellErrors(): ShellErrorEntry[] {
+        return this.shellErrors.map((e) => ({ ...e }));
+    }
+
+    /** Drops what the shell shows about a removed unit. Another one may get the ID later. */
+    forgetErrorsOf(unitId: string): void {
+        this.shellErrors = this.shellErrors.filter(({ unit_id: id }) => id !== unitId);
+    }
+
+    listViewJson(): ViewJsonEntry[] {
+        return this.viewJsonEntries.map((e) => structuredClone(e));
+    }
+
+    onViewJson(listener: (entry: ViewJsonEntry) => void): () => void {
+        this.viewJsonListeners.add(listener);
+        return () => {
+            this.viewJsonListeners.delete(listener);
+        };
+    }
+
+    /**
      * Everything a unit's call must pass before it runs, whichever way it returns its result.
      * Records the decision here, before the call: a call that then fails may still have had effects.
      */
@@ -392,7 +624,9 @@ export class CallGate {
         required_confirmation: ConfirmationMode;
         request_id?: string;
     } | null {
-        if (required === "none") return null;
+        if (required === "none") {
+            return null;
+        }
         // The session is part of it, so an update cannot use what the user confirmed for another
         const binding = JSON.stringify([
             caller.id,
@@ -401,11 +635,15 @@ export class CallGate {
             required,
             params.input ?? null,
         ]);
-        if (this.approvals.consumeUnitConfirmation(params.confirmationId, binding)) return null;
+        if (this.approvals.consumeUnitConfirmation(params.confirmationId, binding)) {
+            return null;
+        }
 
         const result = { status: "awaiting_approval" as const, required_confirmation: required };
         const view = originOf(caller);
-        if (view.runs !== "screen") return result;
+        if (view.runs !== "screen") {
+            return result;
+        }
         return {
             ...result,
             request_id: this.approvals.create({
@@ -482,154 +720,6 @@ export class CallGate {
             : [{ capability_id: id, disclosure_tier_id: tier, labels: taintOf(labels) }];
     }
 
-    /**
-     * Direct agent call. The decision depends only on the capability, tier, channel and the
-     * user's settings (design §4). Calls needing a decision return a `request_id` to collect.
-     */
-    async invokeAsAgent(params: {
-        capabilityId: string;
-        tier?: string;
-        channel: CallerChannel;
-        input: unknown;
-        purpose: string;
-        /** Self-reported label for the audit log. Never affects the decision. */
-        actorId?: string;
-    }): Promise<GateInvokeResult> {
-        const reg = this.registry.get(params.capabilityId);
-        if (!reg) {
-            return {
-                status: "error",
-                code: "CAPABILITY_NOT_FOUND",
-                message: `Capability "${params.capabilityId}" is not registered`,
-            };
-        }
-
-        const tierId = params.tier ?? onlyTier(reg.descriptor);
-        if (tierId === undefined) {
-            return { status: "error", code: "INVALID_TIER", message: askForTier(reg.descriptor) };
-        }
-        if (!Object.hasOwn(reg.descriptor.tiers, tierId)) {
-            return {
-                status: "error",
-                code: "INVALID_TIER",
-                message: `Capability "${params.capabilityId}" has no tier "${tierId}"`,
-            };
-        }
-
-        if (reg.descriptor.server_id === UNITS) {
-            const message = "Agents can't call units yet. Call the capabilities that it uses instead";
-            return { status: "error", code: "UNIT_NOT_CALLABLE", message };
-        }
-
-        const actorId = params.actorId ?? "agent";
-        const policy = agentCallPolicy(reg.descriptor, tierId, params.channel, reg.agentAccess);
-        if (!policy.allowed) {
-            this.audit.record({
-                actor: "agent",
-                actor_id: actorId,
-                purpose: params.purpose,
-                action: `invoke:${params.capabilityId}`,
-                outcome: "denied",
-                details: { tier: tierId, channel: params.channel, reason: policy.code },
-            });
-            return { status: "error", code: policy.code, message: policy.message };
-        }
-
-        const inputCheck = this.validator.validateInput(
-            reg.descriptor.input_schema,
-            params.input,
-            reg.inputConstraints,
-        );
-        if (!inputCheck.ok) {
-            return {
-                status: "error",
-                code: "INVALID_INPUT",
-                message: inputCheck.errors.join("; "),
-            };
-        }
-
-        const request = {
-            kind: "agent_call" as const,
-            target: params.capabilityId,
-            tierId,
-            channel: params.channel,
-            labels: reg.descriptor.labels,
-            actorId,
-            purpose: params.purpose,
-            input: params.input,
-        };
-        const call = { ...params, tierId, actorId };
-
-        if (policy.confirm !== "none") {
-            return {
-                status: "awaiting_approval",
-                required_confirmation: policy.confirm,
-                request_id: this.approvals.create({
-                    ...request,
-                    status: "awaiting_confirmation",
-                    required: policy.confirm,
-                }),
-                channel: params.channel,
-            };
-        }
-
-        if (policy.release) this.approvals.assertCapacity();
-        const result = await this.runAgentCall(reg, call, policy.release);
-        if (!result.ok) return { ...GENERIC_CALL_FAILURE };
-
-        if (policy.release) {
-            return {
-                status: "awaiting_approval",
-                required_confirmation: "per_invocation",
-                request_id: this.approvals.create({
-                    ...request,
-                    status: "awaiting_release",
-                    required: "none",
-                    payload: result.signal,
-                }),
-                channel: params.channel,
-            };
-        }
-        return {
-            status: "ok",
-            channel: params.channel,
-            // `view_only` results go to the shell; the caller never receives them
-            ...(params.channel === "agent" ? { signal: result.signal } : {}),
-        };
-    }
-
-    /** Runs a call of an agent that the user allowed, and holds the result if they have to release that too. */
-    async runAllowed(req: DecidedRequest): Promise<{ status: ApprovalStatus }> {
-        const reg = this.registry.get(req.target);
-        const tierId = req.tierId ?? "full";
-        const channel = req.channel ?? "agent";
-        const policy = reg && agentCallPolicy(reg.descriptor, tierId, channel, reg.agentAccess);
-        if (!reg || !policy?.allowed) {
-            this.approvals.fail(req.id, "Capability is no longer available to agents");
-            return { status: "failed" };
-        }
-
-        const result = await this.runAgentCall(
-            reg,
-            {
-                capabilityId: req.target,
-                tierId,
-                channel,
-                input: req.input,
-                purpose: req.purpose,
-                actorId: req.actorId,
-            },
-            policy.release,
-        );
-        if (!result.ok) {
-            this.approvals.fail(req.id, result.error);
-            return { status: "failed" };
-        }
-        const status = policy.release ? "awaiting_release" : "released";
-        this.approvals.complete(req.id, status, channel === "agent" ? result.signal : undefined);
-        return { status };
-    }
-
     /** Runs an agent call that policy or the user has cleared to run. */
     private async runAgentCall(
         reg: RegisteredCapability,
@@ -691,7 +781,9 @@ export class CallGate {
                 at: Date.now(),
             };
             this.viewJsonEntries.push(entry);
-            if (this.viewJsonEntries.length > 100) this.viewJsonEntries.shift();
+            if (this.viewJsonEntries.length > 100) {
+                this.viewJsonEntries.shift();
+            }
             for (const cb of this.viewJsonListeners) {
                 cb(structuredClone(entry));
             }
@@ -700,90 +792,10 @@ export class CallGate {
         return { ok: true, signal };
     }
 
-    /** Whether a unit may send a value to those that follow it. */
-    checkOutput(unitId: string, value: unknown): ValidationResult {
-        const manifest = this.units.getUnit(unitId)?.active?.manifest;
-        if (!manifest?.output) {
-            // Then nobody can follow it either
-            return { ok: true, errors: [] };
-        }
-
-        const checked = this.validator.validateOutput(manifest.output.schema, value);
-        if (!checked.ok) {
-            this.audit.record({
-                actor: "unit",
-                actor_id: unitId,
-                purpose: manifest.purpose,
-                action: "emit",
-                outcome: "denied",
-                trace: this.units.activeTrace(unitId),
-                details: { reason: "invalid_output", error_count: checked.errors.length },
-            });
-        }
-        return checked;
-    }
-
-    /** Rate-limited local notification gate for `@wyco/core` `notify()`. */
-    checkNotify(
-        unitId: string,
-        level: NotificationLevel,
-        nowMs = Date.now(),
-    ): { allowed: boolean; retryAfterMs: number } {
-        const trace = this.units.activeTrace(unitId);
-        const rl = this.rateLimiter.checkAndConsume(
-            `notify:${unitId}:${trace?.installation_id}`,
-            this.notifyRateLimitPerMinute,
-            nowMs,
-        );
-        if (!rl.allowed) {
-            this.audit.record({
-                actor: "unit",
-                actor_id: unitId,
-                purpose: "local_notification",
-                action: "notify",
-                outcome: "denied",
-                trace,
-                details: { level, reason: "rate_limited" },
-            });
-        } else {
-            this.audit.record({
-                actor: "unit",
-                actor_id: unitId,
-                purpose: "local_notification",
-                action: "notify",
-                outcome: "granted",
-                trace,
-                details: { level },
-            });
-        }
-        return { allowed: rl.allowed, retryAfterMs: rl.retryAfterMs };
-    }
-
-    /** Why calls by agents failed, and which answers were held back from units. Trusted Shell only. */
-    listShellErrors(): ShellErrorEntry[] {
-        return this.shellErrors.map((e) => ({ ...e }));
-    }
-
     private addShellError(entry: Omit<ShellErrorEntry, "at">): void {
         // A unit may call again and again, which would push out everything else
         const others = this.shellErrors.filter(({ at: _, ...other }) => !isDeepStrictEqual(other, entry));
         this.shellErrors = [...others, { ...entry, at: Date.now() }].slice(-50);
-    }
-
-    /** Drops what the shell shows about a removed unit. Another one may get the ID later. */
-    forgetErrorsOf(unitId: string): void {
-        this.shellErrors = this.shellErrors.filter(({ unit_id: id }) => id !== unitId);
-    }
-
-    listViewJson(): ViewJsonEntry[] {
-        return this.viewJsonEntries.map((e) => structuredClone(e));
-    }
-
-    onViewJson(listener: (entry: ViewJsonEntry) => void): () => void {
-        this.viewJsonListeners.add(listener);
-        return () => {
-            this.viewJsonListeners.delete(listener);
-        };
     }
 }
 

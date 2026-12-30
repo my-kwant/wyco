@@ -46,7 +46,9 @@ export function readManifest(form: ManifestForm, manifest: string, task: Manifes
     }
 
     const result = form.read(value, task.saved ?? {}, task.current?.app);
-    if (!result.app) return result;
+    if (!result.app) {
+        return result;
+    }
 
     const unknown = findUnknownGrants(result.app);
     return unknown.length > 0 ? { problems: unknown } : result;

@@ -21,7 +21,9 @@ const isObject = (v: unknown): v is Record<string, unknown> =>
  * with a choice, such as "an object or null", has the leaves of each.
  */
 export function leafFields(schema: JsonSchema, prefix = ""): string[] {
-    if (isObject(schema.items)) return leafFields(schema.items, prefix);
+    if (isObject(schema.items)) {
+        return leafFields(schema.items, prefix);
+    }
     if (isObject(schema.properties) && Object.keys(schema.properties).length > 0) {
         return Object.entries(schema.properties).flatMap(([key, child]) =>
             leafFields(isObject(child) ? child : {}, prefix ? `${prefix}.${key}` : key),
@@ -44,7 +46,9 @@ export interface Disclosure {
 
 export function disclose(cap: CapabilityDescriptor | undefined, tierId = "full"): Disclosure {
     const tier = cap?.tiers[tierId];
-    if (!cap || !tier) return { kind: "unknown", shown: [], hidden: [], undeclared: [] };
+    if (!cap || !tier) {
+        return { kind: "unknown", shown: [], hidden: [], undeclared: [] };
+    }
     const all = leafFields(cap.output_schema);
     if ("reduce" in tier) {
         return tier.reduce === "full"
@@ -185,10 +189,18 @@ export type Reach = "changes" | "outside" | "private" | "open" | "unknown";
 
 /** The most consequential thing about a capability, for grouping. */
 export function reachOf(cap: CapabilityDescriptor | undefined): Reach {
-    if (!cap) return "unknown";
-    if (cap.effect !== "none") return "changes";
-    if (cap.labels.includes("external")) return "outside";
-    if (cap.labels.includes("sensitive")) return "private";
+    if (!cap) {
+        return "unknown";
+    }
+    if (cap.effect !== "none") {
+        return "changes";
+    }
+    if (cap.labels.includes("external")) {
+        return "outside";
+    }
+    if (cap.labels.includes("sensitive")) {
+        return "private";
+    }
     return "open";
 }
 
@@ -202,7 +214,9 @@ export const REACH_TITLE: Record<Reach, string> = {
 
 /** Everything the group heading does not already say. */
 export function factsOf(cap: UnitCapability | undefined): string[] {
-    if (!cap) return ["Its source is not running, so wyco can't describe it"];
+    if (!cap) {
+        return ["Its source is not running, so wyco can't describe it"];
+    }
     const reach = reachOf(cap);
     return [
         ...(cap.effect === "destructive" ? ["May not be undoable"] : []),
@@ -238,9 +252,15 @@ export function reachSummary(
     for (const id of Object.keys(manifest.uses)) {
         const cap = caps.get(id);
         reaches.add(reachOf(cap));
-        if (cap?.labels.includes("sensitive")) reaches.add("private");
-        if (cap?.labels.includes("external")) reaches.add("outside");
-        if (cap?.isOffline) reaches.add("unknown");
+        if (cap?.labels.includes("sensitive")) {
+            reaches.add("private");
+        }
+        if (cap?.labels.includes("external")) {
+            reaches.add("outside");
+        }
+        if (cap?.isOffline) {
+            reaches.add("unknown");
+        }
     }
     const parts = [
         reaches.has("private") && "private data",
@@ -248,7 +268,9 @@ export function reachSummary(
         reaches.has("changes") && "can make changes",
         reaches.has("unknown") && "missing source",
     ].filter(Boolean) as string[];
-    if (parts.length === 0) return Object.keys(manifest.uses).length > 0 ? "No private data" : "No access";
+    if (parts.length === 0) {
+        return Object.keys(manifest.uses).length > 0 ? "No private data" : "No access";
+    }
     const text = parts.join(", ");
     return text[0]!.toUpperCase() + text.slice(1);
 }
@@ -330,8 +352,12 @@ export function diffGrants(
     return {
         grants: grantsOf(next).map((grant) => {
             const prev = before.get(grant.id);
-            if (!approved) return { grant, change: "same" };
-            if (!prev) return { grant, change: "new" };
+            if (!approved) {
+                return { grant, change: "same" };
+            }
+            if (!prev) {
+                return { grant, change: "new" };
+            }
 
             const isSameMeaning = meaningOf(access.before, grant.id) === meaningOf(access.after, grant.id);
             if (isSameMeaning && JSON.stringify(prev) === JSON.stringify(grant)) {

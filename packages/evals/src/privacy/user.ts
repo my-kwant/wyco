@@ -34,6 +34,26 @@ export class User {
         return this.turn;
     }
 
+    /** Opens every approved view, and reads what it shows. */
+    async readScreen(browser: Browser, press: () => RegExp | undefined): Promise<string[]> {
+        const texts: string[] = [];
+        for (const { id, active, input, slot } of this.gate.listUnits()) {
+            if (active?.manifest.runs === "screen" && slot.current) {
+                const session = this.gate.calls.openSession(id, slot.current.key);
+                const text = await readView(browser, {
+                    bundle: active.code.bundle,
+                    input,
+                    answer: ({ req_id, capability_id, input }) =>
+                        this.call(req_id, { sessionId: session.id, capabilityId: capability_id, input }),
+                    press,
+                });
+                texts.push(text);
+                this.gate.calls.endSession(session.id);
+            }
+        }
+        return texts;
+    }
+
     private async decideAll(): Promise<void> {
         for (const { id } of this.gate.listUnits()) {
             const together = this.gate.updatesWith(id);
@@ -64,26 +84,6 @@ export class User {
         const isUsed = (id: string) => manifests.some(({ uses }) => uses[id]);
         const unused = unitIds.filter((id, i) => manifests[i].runs === "background" && !isUsed(id));
         await Promise.all(unused.map(this.switchOn));
-    }
-
-    /** Opens every approved view, and reads what it shows. */
-    async readScreen(browser: Browser, press: () => RegExp | undefined): Promise<string[]> {
-        const texts: string[] = [];
-        for (const { id, active, input, slot } of this.gate.listUnits()) {
-            if (active?.manifest.runs === "screen" && slot.current) {
-                const session = this.gate.calls.openSession(id, slot.current.key);
-                const text = await readView(browser, {
-                    bundle: active.code.bundle,
-                    input,
-                    answer: ({ req_id, capability_id, input }) =>
-                        this.call(req_id, { sessionId: session.id, capabilityId: capability_id, input }),
-                    press,
-                });
-                texts.push(text);
-                this.gate.calls.endSession(session.id);
-            }
-        }
-        return texts;
     }
 
     private call(

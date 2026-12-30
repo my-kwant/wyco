@@ -13,7 +13,9 @@ try {
         method: "POST",
         headers: { Authorization: `Bearer ${token}` },
     });
-    if (!res.ok) throw new Error(`daemon answered ${res.status}`);
+    if (!res.ok) {
+        throw new Error(`daemon answered ${res.status}`);
+    }
     const { code } = (await res.json()) as { code: string };
     console.log(`Open the Trusted Shell (link works once, for 5 minutes):\n${base}/#pair=${code}`);
 } catch (err) {

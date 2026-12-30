@@ -26,8 +26,12 @@ export class NotPairedError extends Error {}
 
 async function getJson<T>(route: string): Promise<T> {
     const res = await fetch(`${DAEMON_URL}${route}`);
-    if (res.status === 401) throw new NotPairedError();
-    if (!res.ok) throw new Error(`GET ${route} failed: ${res.status}`);
+    if (res.status === 401) {
+        throw new NotPairedError();
+    }
+    if (!res.ok) {
+        throw new Error(`GET ${route} failed: ${res.status}`);
+    }
     return (await res.json()) as T;
 }
 
@@ -202,7 +206,9 @@ export async function fetchUnits(): Promise<UnitSummary[]> {
 
 export async function fetchUnitStatus(unitId: string): Promise<UnitStatusDetail> {
     const res = await fetch(`${DAEMON_URL}/units/${encodeURIComponent(unitId)}/status`);
-    if (!res.ok) throw new Error(`GET /units/${unitId}/status failed: ${res.status}`);
+    if (!res.ok) {
+        throw new Error(`GET /units/${unitId}/status failed: ${res.status}`);
+    }
     return res.json();
 }
 
@@ -261,12 +267,16 @@ const postJson = (route: string, body: object) =>
 
 export async function planUnits(units: Record<string, UnitManifest>): Promise<void> {
     const res = await postJson("/units/plan", { units });
-    if (!res.ok) throw new Error(await res.text());
+    if (!res.ok) {
+        throw new Error(await res.text());
+    }
 }
 
 export async function submitSources(units: Record<string, { source: string }>): Promise<void> {
     const res = await postJson("/units/source", { units });
-    if (!res.ok) throw new Error(await res.text());
+    if (!res.ok) {
+        throw new Error(await res.text());
+    }
 }
 
 /**
@@ -279,7 +289,9 @@ export async function approveUnits(
     unasked: Record<string, AskReason[]>,
 ): Promise<void> {
     const res = await postJson(`/units/${encodeURIComponent(unitId)}/approve`, { digest, unasked });
-    if (!res.ok) throw new Error(await res.text());
+    if (!res.ok) {
+        throw new Error(await res.text());
+    }
 }
 
 /** Says what the user doesn't want to be asked about before the calls of a unit. */
@@ -296,7 +308,9 @@ export async function setUnasked(
 
 export async function declineUpdates(unitId: string, digest: string): Promise<void> {
     const res = await postJson(`/units/${encodeURIComponent(unitId)}/decline`, { digest });
-    if (!res.ok) throw new Error(await res.text());
+    if (!res.ok) {
+        throw new Error(await res.text());
+    }
 }
 
 /** False if some of its files are still there. wyco deletes them when it starts again. */
@@ -329,7 +343,9 @@ export async function startUnit(unitId: string): Promise<unknown> {
     const res = await fetch(`${DAEMON_URL}/units/${encodeURIComponent(unitId)}/start`, {
         method: "POST",
     });
-    if (!res.ok) throw new Error(await res.text());
+    if (!res.ok) {
+        throw new Error(await res.text());
+    }
     return res.json();
 }
 
@@ -337,13 +353,17 @@ export async function stopUnit(unitId: string): Promise<unknown> {
     const res = await fetch(`${DAEMON_URL}/units/${encodeURIComponent(unitId)}/stop`, {
         method: "POST",
     });
-    if (!res.ok) throw new Error(await res.text());
+    if (!res.ok) {
+        throw new Error(await res.text());
+    }
     return res.json();
 }
 
 export async function fetchViewJson(): Promise<ViewJsonEntry[]> {
     const res = await fetch(`${DAEMON_URL}/view/json`);
-    if (!res.ok) throw new Error(`GET /view/json failed: ${res.status}`);
+    if (!res.ok) {
+        throw new Error(`GET /view/json failed: ${res.status}`);
+    }
     const data = (await res.json()) as { entries: ViewJsonEntry[] };
     return data.entries;
 }
@@ -351,7 +371,9 @@ export async function fetchViewJson(): Promise<ViewJsonEntry[]> {
 /** The latest records, oldest first. */
 export async function fetchAudit(limit: number): Promise<DecisionRecord[]> {
     const res = await fetch(`${DAEMON_URL}/audit?limit=${limit}`);
-    if (!res.ok) throw new Error(`GET /audit failed: ${res.status}`);
+    if (!res.ok) {
+        throw new Error(`GET /audit failed: ${res.status}`);
+    }
     const data = (await res.json()) as { records: DecisionRecord[] };
     return data.records;
 }

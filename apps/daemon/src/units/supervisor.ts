@@ -155,15 +155,6 @@ export class WorkerSupervisor {
         );
     }
 
-    private outputOf(unitId: string): BehaviorSubject<ReplaySubject<unknown> | null> {
-        let output = this.outputs.get(unitId);
-        if (!output) {
-            output = new BehaviorSubject<ReplaySubject<unknown> | null>(null);
-            this.outputs.set(unitId, output);
-        }
-        return output;
-    }
-
     /** Drops what the program of a removed unit told the user. Another unit may get the ID later. */
     forgetMessages(unitId: string): void {
         this.errorLogs.delete(unitId);
@@ -230,6 +221,36 @@ export class WorkerSupervisor {
         });
     }
 
+    /** Stops the run that all share. */
+    async stop(unitId: string): Promise<void> {
+        const worker = this.workers.get(unitId);
+        if (!worker) {
+            return;
+        }
+        // Those who follow it wait for the next run
+        this.outputOf(unitId).next(null);
+        await this.end(worker);
+
+        const unit = this.gate.getUnit(unitId);
+        if (unit?.slot === worker.slot) {
+            unit.lifecycle = "stopped";
+        }
+    }
+
+    async shutdown(): Promise<void> {
+        const shared = [...this.workers.keys()].map((id) => this.stop(id));
+        await Promise.all([...shared, ...[...this.ownRuns].map((worker) => this.end(worker))]);
+    }
+
+    private outputOf(unitId: string): BehaviorSubject<ReplaySubject<unknown> | null> {
+        let output = this.outputs.get(unitId);
+        if (!output) {
+            output = new BehaviorSubject<ReplaySubject<unknown> | null>(null);
+            this.outputs.set(unitId, output);
+        }
+        return output;
+    }
+
     private launch(
         slot: SlotProvider,
         bundledCode: string,
@@ -279,7 +300,9 @@ export class WorkerSupervisor {
             isGone: false,
         };
         const sendToWorker = (frame: DaemonFrame) => {
-            if (worker.stopped || !proc.stdin.writable) return;
+            if (worker.stopped || !proc.stdin.writable) {
+                return;
+            }
             proc.stdin.write(encodeFrame(frame));
         };
 
@@ -312,20 +335,6 @@ export class WorkerSupervisor {
         return worker;
     }
 
-    /** Stops the run that all share. */
-    async stop(unitId: string): Promise<void> {
-        const worker = this.workers.get(unitId);
-        if (!worker) return;
-        // Those who follow it wait for the next run
-        this.outputOf(unitId).next(null);
-        await this.end(worker);
-
-        const unit = this.gate.getUnit(unitId);
-        if (unit?.slot === worker.slot) {
-            unit.lifecycle = "stopped";
-        }
-    }
-
     /** Nothing that a program does counts from now on. Resolves once it is gone. */
     private async end(worker: RunningWorker): Promise<void> {
         worker.stopped = true;
@@ -351,11 +360,6 @@ export class WorkerSupervisor {
                 resolve();
             });
         });
-    }
-
-    async shutdown(): Promise<void> {
-        const shared = [...this.workers.keys()].map((id) => this.stop(id));
-        await Promise.all([...shared, ...[...this.ownRuns].map((worker) => this.end(worker))]);
     }
 
     private releaseRequests(worker: RunningWorker): void {
@@ -387,7 +391,9 @@ export class WorkerSupervisor {
     ): void {
         const list = this.errorLogs.get(unitId) ?? [];
         list.push({ unit_id: unitId, source, message, at: Date.now() });
-        if (list.length > 100) list.shift();
+        if (list.length > 100) {
+            list.shift();
+        }
         this.errorLogs.set(unitId, list);
     }
 
@@ -446,7 +452,9 @@ export class WorkerSupervisor {
                     at: Date.now(),
                 };
                 this.notifications.push(notif);
-                if (this.notifications.length > 200) this.notifications.shift();
+                if (this.notifications.length > 200) {
+                    this.notifications.shift();
+                }
                 for (const cb of this.notificationListeners) {
                     cb(structuredClone(notif));
                 }

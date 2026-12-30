@@ -108,8 +108,11 @@ export function Inbox({
     const groups = new Map<string, UnitNotification[]>();
     for (const n of notifications) {
         const group = groups.get(n.unit_id);
-        if (group) group.push(n);
-        else groups.set(n.unit_id, [n]);
+        if (group) {
+            group.push(n);
+        } else {
+            groups.set(n.unit_id, [n]);
+        }
     }
     const waiting = requests.length + reviews.length;
     // The others that are paused can be reviewed

@@ -15,7 +15,9 @@ const toTrade = (t: FinnhubTrade) => ({
 
 const getKey = () => {
     const key = process.env.FINNHUB_API_KEY;
-    if (!key) throw new Error("FINNHUB_API_KEY is not set");
+    if (!key) {
+        throw new Error("FINNHUB_API_KEY is not set");
+    }
     return key;
 };
 
@@ -48,11 +50,15 @@ finnhub.register(
 
             const url = new URL("https://finnhub.io/api/v1/news");
             url.searchParams.set("category", category);
-            if (minId) url.searchParams.set("minId", String(minId));
+            if (minId) {
+                url.searchParams.set("minId", String(minId));
+            }
             url.searchParams.set("token", key);
 
             const response = await fetch(url.toString(), { signal });
-            if (!response.ok) throw new Error(`Finnhub responded with ${response.status}`);
+            if (!response.ok) {
+                throw new Error(`Finnhub responded with ${response.status}`);
+            }
             return (await response.json()) as any;
         },
     }),
@@ -76,7 +82,9 @@ finnhub.register(
             url.searchParams.set("token", key);
 
             const response = await fetch(url.toString(), { signal });
-            if (!response.ok) throw new Error(`Finnhub responded with ${response.status}`);
+            if (!response.ok) {
+                throw new Error(`Finnhub responded with ${response.status}`);
+            }
             const data = (await response.json()) as any;
             return {
                 symbol,

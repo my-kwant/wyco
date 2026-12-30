@@ -189,13 +189,17 @@ export const __wycoInput = new Promise((resolve) => {
     try {
         while (true) {
             const { value, done } = await reader.read();
-            if (done) break;
+            if (done) {
+                break;
+            }
             buffer += decoder.decode(value, { stream: true });
             let nl;
             while ((nl = buffer.indexOf("\\n")) !== -1) {
                 const line = buffer.slice(0, nl).trim();
                 buffer = buffer.slice(nl + 1);
-                if (!line) continue;
+                if (!line) {
+                    continue;
+                }
                 let frame;
                 try {
                     frame = JSON.parse(line);
@@ -207,7 +211,9 @@ export const __wycoInput = new Promise((resolve) => {
                     continue;
                 }
                 const entry = pending.get(frame.req_id);
-                if (!entry) continue;
+                if (!entry) {
+                    continue;
+                }
                 if (frame.type === "data") {
                     entry.onData(frame.signal?.value);
                 } else if (frame.type === "complete") {
@@ -282,9 +288,13 @@ function getPort() {
         port = globalThis.__wycoPort;
         port.onmessage = (ev) => {
             const frame = ev.data;
-            if (!frame || typeof frame !== "object") return;
+            if (!frame || typeof frame !== "object") {
+                return;
+            }
             const entry = pending.get(frame.req_id);
-            if (!entry) return;
+            if (!entry) {
+                return;
+            }
             if (frame.type === "data") {
                 entry.onData(frame.signal?.value);
             } else if (frame.type === "complete") {

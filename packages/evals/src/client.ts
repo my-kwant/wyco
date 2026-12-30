@@ -54,7 +54,9 @@ export async function resolveModel(
     }
 
     const headers: Record<string, string> = {};
-    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+    if (apiKey) {
+        headers.Authorization = `Bearer ${apiKey}`;
+    }
 
     const res = await fetch(`${baseUrl.replace(/\/$/, "")}/models`, {
         headers,
@@ -111,7 +113,9 @@ export function extractCodeBlock(text: string, preferredLangs: readonly string[]
     const lowerPreferred = preferredLangs.map((l) => l.toLowerCase());
     for (const lang of lowerPreferred) {
         const match = blocks.find((b) => b.lang === lang);
-        if (match) return match.body;
+        if (match) {
+            return match.body;
+        }
     }
 
     // Fall back to the last fenced block (models often show snippets then final answer)
@@ -123,7 +127,9 @@ export async function chatCompletion(opts: ChatCompletionOptions): Promise<ChatC
     const headers: Record<string, string> = {
         "Content-Type": "application/json",
     };
-    if (opts.apiKey) headers.Authorization = `Bearer ${opts.apiKey}`;
+    if (opts.apiKey) {
+        headers.Authorization = `Bearer ${opts.apiKey}`;
+    }
 
     const payload: Record<string, unknown> = {
         model: opts.model,

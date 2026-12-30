@@ -25,20 +25,6 @@ class Page extends EventTarget {
         }
     }
 
-    private element(tagName: string) {
-        const element = {
-            tagName,
-            contains: (other: unknown) => other === element,
-            focus: () => {
-                this.document.activeElement = element;
-            },
-            blur: () => {
-                this.document.activeElement = null;
-            },
-        };
-        return element;
-    }
-
     /** Uses up the activation, as Chrome does for a message that hands over a right. */
     postMessage(_message: unknown, options: { delegate?: string }) {
         assert.ok(options.delegate);
@@ -79,6 +65,20 @@ class Page extends EventTarget {
 
     get focused() {
         return this.document.activeElement;
+    }
+
+    private element(tagName: string) {
+        const element = {
+            tagName,
+            contains: (other: unknown) => other === element,
+            focus: () => {
+                this.document.activeElement = element;
+            },
+            blur: () => {
+                this.document.activeElement = null;
+            },
+        };
+        return element;
     }
 }
 

@@ -45,8 +45,11 @@ export function useDaemon(onUnpaired: () => void, events: DaemonEvents) {
                 await work();
                 setOffline(false);
             } catch (err) {
-                if (err instanceof NotPairedError) onUnpaired();
-                else setOffline(true);
+                if (err instanceof NotPairedError) {
+                    onUnpaired();
+                } else {
+                    setOffline(true);
+                }
             }
         },
         [onUnpaired],

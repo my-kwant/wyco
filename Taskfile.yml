@@ -23,9 +23,15 @@ tasks:
       - pnpm -r build
       - pnpm -r --if-present typecheck
 
-  test:
-    desc: Run tests across the workspace
+  lint:
+    desc: Check the coding style
     cmds:
+      - pnpm lint
+
+  test:
+    desc: Check the coding style and run tests across the workspace
+    cmds:
+      - pnpm lint
       - pnpm -r build
       - pnpm -r --if-present test
 

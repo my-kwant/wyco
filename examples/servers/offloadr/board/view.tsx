@@ -49,8 +49,11 @@ export default function Board() {
     const selected = chosen ?? projects?.find((p) => p.progress.running > 0)?.id ?? projects?.at(-1)?.id ?? null;
     // The automatic choice must not jump to another project while someone is reading
     const settled = useRef<string | null>(null);
-    if (chosen) settled.current = chosen;
-    else settled.current ??= selected;
+    if (chosen) {
+        settled.current = chosen;
+    } else {
+        settled.current ??= selected;
+    }
     const id = settled.current;
 
     useEffect(() => {
@@ -62,12 +65,18 @@ export default function Board() {
         const tick = async () => {
             if (!document.hidden || ticks === 0) {
                 try {
-                    if (ticks++ % 5 === 0) setProjects((await firstValueFrom(projectsList({}))).projects);
+                    if (ticks++ % 5 === 0) {
+                        setProjects((await firstValueFrom(projectsList({}))).projects);
+                    }
                     if (id) {
                         const news = shown && (await firstValueFrom(projectsEvents({ projectId: id, after: shown.cursor, limit: 1 })));
-                        if (!news || news.events.length > 0) shown = await firstValueFrom(projectsGet({ projectId: id }));
+                        if (!news || news.events.length > 0) {
+                            shown = await firstValueFrom(projectsGet({ projectId: id }));
+                        }
                         const now = await firstValueFrom(capacityGet({}));
-                        if (stopped) return;
+                        if (stopped) {
+                            return;
+                        }
                         setProject(shown);
                         setCapacity(now);
                     }
@@ -76,7 +85,9 @@ export default function Board() {
                     setError(err instanceof Error ? err.message : String(err));
                 }
             }
-            if (!stopped) timer = window.setTimeout(tick, !id || (shown && active(shown)) ? 2000 : 8000);
+            if (!stopped) {
+                timer = window.setTimeout(tick, !id || (shown && active(shown)) ? 2000 : 8000);
+            }
         };
         void tick();
         return () => {
@@ -86,7 +97,9 @@ export default function Board() {
     }, [id]);
 
     const failure = error && <p className="bad" role="alert">Can't reach offloadr: {error}</p>;
-    if (!projects) return failure || <p className="muted">Loading projects…</p>;
+    if (!projects) {
+        return failure || <p className="muted">Loading projects…</p>;
+    }
     if (projects.length === 0) {
         return <p className="muted">No projects yet. Ask your agent to start one with offloadr.</p>;
     }

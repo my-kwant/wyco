@@ -485,7 +485,9 @@ function comparePart(expected: Part, actual: Part): Mistake[] {
     const { state } = actual;
     for (const [document, access] of Object.entries(expected.state)) {
         if (!state[document]) {
-            if (access === "read" && actual.through?.includes(document)) continue;
+            if (access === "read" && actual.through?.includes(document)) {
+                continue;
+            }
             mistakes.push({ kind: "missing", text: `${document} (${access})` });
         } else if (state[document] !== access) {
             mistakes.push({
@@ -578,7 +580,9 @@ export function findUnknownGrants(app: AppDescription): string[] {
     const problems = app.parts.flatMap((part) =>
         Object.entries(part.capabilities).flatMap(([id, grant]) => {
             const offer = OFFERS.find((o) => o.id === id);
-            if (!offer) return [`There is no capability "${id}".`];
+            if (!offer) {
+                return [`There is no capability "${id}".`];
+            }
             if (!offer.tiers[grant.tier]) {
                 return [`"${id}" has no tier "${grant.tier}". Tiers: ${Object.keys(offer.tiers).join(", ")}.`];
             }

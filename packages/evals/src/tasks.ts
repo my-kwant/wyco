@@ -82,7 +82,9 @@ const PlanSchema = UnitPlanSchema.extend({ units: z.record(UnitManifestSchema) }
 
 function buildFeedback(checks: CheckResult[]): string {
     const failed = checks.filter((c) => !c.passed);
-    if (failed.length === 0) return "";
+    if (failed.length === 0) {
+        return "";
+    }
     return failed
         .map((c) => `- [${c.name}] ${c.detail ?? "failed"}`)
         .join("\n");
@@ -304,7 +306,9 @@ export const EVAL_TASKS: readonly EvalTask[] = [
             });
 
             const isStrictAlert = (v: unknown): v is { kind: "temp" | "capacity"; message: string } => {
-                if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
+                if (typeof v !== "object" || v === null || Array.isArray(v)) {
+                    return false;
+                }
                 const obj = v as Record<string, unknown>;
                 const keys = Object.keys(obj);
                 return (

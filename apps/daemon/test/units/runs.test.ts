@@ -69,7 +69,9 @@ async function setup(t: TestContext, programs: Record<string, { manifest: UnitMa
     );
     assert.ok(response.ok, JSON.stringify(response));
     for (const [id] of entries) {
-        if (gate.getUnit(id)!.waiting) gate.approveUnit(id);
+        if (gate.getUnit(id)!.waiting) {
+            gate.approveUnit(id);
+        }
     }
     const uses = Object.fromEntries(entries.map(([id]) => [id, {}]));
     install(gate, { board: view({ ...uses, "web.bank": {} }) });
@@ -161,7 +163,9 @@ export default function View() {
             counter: COUNTER.source,
             board: "export default function View() { return <p>Shown</p>; }",
         });
-        if (gate.getUnit("counter")!.waiting) gate.approveUnit("counter");
+        if (gate.getUnit("counter")!.waiting) {
+            gate.approveUnit("counter");
+        }
         await until(() => !supervisor.hasRuns("counter"));
         assert.equal(runner.isSwitchedOn("counter"), false);
         await assert.rejects(runner.switchOn("counter"), /only runs when something uses it/);

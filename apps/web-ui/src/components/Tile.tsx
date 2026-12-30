@@ -78,7 +78,9 @@ function TileFrame({
     // Spanning many thin rows by measured height packs tiles without gaps below short ones
     useEffect(() => {
         const tile = tileRef.current;
-        if (!tile) return;
+        if (!tile) {
+            return;
+        }
         const observer = new ResizeObserver(() => {
             tile.style.gridRowEnd = `span ${Math.ceil((tile.offsetHeight + SHELL_FRAME.tileGap) / ROW_HEIGHT)}`;
         });
@@ -90,7 +92,9 @@ function TileFrame({
         const tile = tileRef.current;
         const canvas = tile?.parentElement;
         const body = bodyRef.current;
-        if (!tile || !canvas || !body) return;
+        if (!tile || !canvas || !body) {
+            return;
+        }
         ev.preventDefault();
         const handle = ev.currentTarget;
         handle.setPointerCapture(ev.pointerId);

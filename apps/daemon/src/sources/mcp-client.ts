@@ -166,15 +166,6 @@ class StdioMcpConnection {
         });
     }
 
-    /** Errors often quote the request, key included, and end up in logs and views. */
-    private redact(text: string): string {
-        return this.secretValues.reduce(
-            (out, value) =>
-                out.replaceAll(value, "[key]").replaceAll(encodeURIComponent(value), "[key]"),
-            text,
-        );
-    }
-
     get isClosed(): boolean {
         return this.closed;
     }
@@ -226,29 +217,6 @@ class StdioMcpConnection {
         });
     }
 
-    private async callToolOnce(name: string, args: unknown, signal: AbortSignal): Promise<unknown> {
-        const params = { name, arguments: args ?? {} };
-        const res = (await this.request("tools/call", params, signal)) as {
-            structuredContent?: unknown;
-            content?: McpContent[];
-            isError?: boolean;
-        };
-        const content = res.content ?? [];
-
-        if (res.isError) {
-            // MCP reports a failed tool as a normal reply. As data, it would reach a view as a value
-            const text = content.flatMap((part) => part.text ?? []).join("\n");
-            throw new Error(this.redact(text || `"${name}" failed`));
-        }
-        if (res.structuredContent !== undefined) {
-            return res.structuredContent;
-        }
-
-        // Some servers send a list as one part for each item
-        const values = content.map(valueOf);
-        return values.length === 1 ? values[0] : values;
-    }
-
     /** Follows a stream while subscribed to. */
     subscribeStream(name: string, args: unknown): Observable<unknown> {
         return new Observable((subscriber) => {
@@ -290,6 +258,38 @@ class StdioMcpConnection {
                 resolve();
             });
         });
+    }
+
+    /** Errors often quote the request, key included, and end up in logs and views. */
+    private redact(text: string): string {
+        return this.secretValues.reduce(
+            (out, value) =>
+                out.replaceAll(value, "[key]").replaceAll(encodeURIComponent(value), "[key]"),
+            text,
+        );
+    }
+
+    private async callToolOnce(name: string, args: unknown, signal: AbortSignal): Promise<unknown> {
+        const params = { name, arguments: args ?? {} };
+        const res = (await this.request("tools/call", params, signal)) as {
+            structuredContent?: unknown;
+            content?: McpContent[];
+            isError?: boolean;
+        };
+        const content = res.content ?? [];
+
+        if (res.isError) {
+            // MCP reports a failed tool as a normal reply. As data, it would reach a view as a value
+            const text = content.flatMap((part) => part.text ?? []).join("\n");
+            throw new Error(this.redact(text || `"${name}" failed`));
+        }
+        if (res.structuredContent !== undefined) {
+            return res.structuredContent;
+        }
+
+        // Some servers send a list as one part for each item
+        const values = content.map(valueOf);
+        return values.length === 1 ? values[0] : values;
     }
 
     private request(
@@ -608,6 +608,11 @@ class McpSource {
         });
     }
 
+    async shutdown(): Promise<void> {
+        this.isShutDown = true;
+        await this.connection?.close();
+    }
+
     /**
      * Runs a tool. A call that is lost with its server is not repeated. One that waited for the server
      * to start again was allowed by what that said before. If any of it changed, the caller may no
@@ -628,11 +633,6 @@ class McpSource {
                 return connection.callTool(name, input);
             }),
         );
-    }
-
-    async shutdown(): Promise<void> {
-        this.isShutDown = true;
-        await this.connection?.close();
     }
 
     /** The running process, or a new one. Calls that arrive together share it. */
@@ -748,38 +748,6 @@ export class McpServerManager {
         return sources.sort((a, b) => position(a) - position(b));
     }
 
-    /** Each source receives only the keys its own `secrets` list names. */
-    private secretsFor(
-        serverId: string,
-        config: ServerConfig,
-        lookup: (name: string) => string | undefined,
-    ): Record<string, string> {
-        const found: Record<string, string> = {};
-        const missing: string[] = [];
-        for (const name of config.secrets ?? []) {
-            const value = lookup(name);
-            if (value) {
-                found[name] = value;
-            } else {
-                missing.push(name);
-            }
-        }
-        if (missing.length > 0) {
-            this.missing.set(serverId, missing);
-            console.error(
-                `wyco: source "${serverId}" needs ${missing.join(", ")}. Save with: pnpm secret ${missing[0]}`,
-            );
-        }
-        for (const name of Object.keys(config.env ?? {})) {
-            if (/(KEY|TOKEN|SECRET|PASSWORD)$/i.test(name)) {
-                console.error(
-                    `wyco: ${name} for "${serverId}" looks like a key written in wyco.yaml. List its name under "secrets" and save it with: pnpm secret ${name}`,
-                );
-            }
-        }
-        return found;
-    }
-
     async connectAll(
         registry: CapabilityRegistry,
         cwd?: string,
@@ -818,5 +786,37 @@ export class McpServerManager {
     async shutdown(): Promise<void> {
         await Promise.all([...this.running.values()].map((source) => source.shutdown()));
         this.running.clear();
+    }
+
+    /** Each source receives only the keys its own `secrets` list names. */
+    private secretsFor(
+        serverId: string,
+        config: ServerConfig,
+        lookup: (name: string) => string | undefined,
+    ): Record<string, string> {
+        const found: Record<string, string> = {};
+        const missing: string[] = [];
+        for (const name of config.secrets ?? []) {
+            const value = lookup(name);
+            if (value) {
+                found[name] = value;
+            } else {
+                missing.push(name);
+            }
+        }
+        if (missing.length > 0) {
+            this.missing.set(serverId, missing);
+            console.error(
+                `wyco: source "${serverId}" needs ${missing.join(", ")}. Save with: pnpm secret ${missing[0]}`,
+            );
+        }
+        for (const name of Object.keys(config.env ?? {})) {
+            if (/(KEY|TOKEN|SECRET|PASSWORD)$/i.test(name)) {
+                console.error(
+                    `wyco: ${name} for "${serverId}" looks like a key written in wyco.yaml. List its name under "secrets" and save it with: pnpm secret ${name}`,
+                );
+            }
+        }
+        return found;
     }
 }

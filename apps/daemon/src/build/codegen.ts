@@ -14,7 +14,9 @@ export function mergeConstraintSchemas(
     base: JsonSchema,
     constraints?: JsonSchema,
 ): JsonSchema {
-    if (!constraints) return structuredClone(base);
+    if (!constraints) {
+        return structuredClone(base);
+    }
 
     const out: JsonSchema = { ...structuredClone(base) };
 
@@ -77,7 +79,9 @@ export function mergeConstraintSchemas(
     if (Array.isArray(constraints.required)) {
         const req = new Set<string>(Array.isArray(out.required) ? (out.required as string[]) : []);
         for (const r of constraints.required) {
-            if (typeof r === "string") req.add(r);
+            if (typeof r === "string") {
+                req.add(r);
+            }
         }
         out.required = [...req];
     }
@@ -126,7 +130,9 @@ function buildJsDocLines(schema: JsonSchema, extraTags: readonly string[] = []):
 }
 
 function renderJsDoc(lines: readonly string[], indent: string): string {
-    if (lines.length === 0) return "";
+    if (lines.length === 0) {
+        return "";
+    }
     if (lines.length === 1) {
         return `${indent}/** ${lines[0]} */\n`;
     }
@@ -165,10 +171,18 @@ export function jsonSchemaToTsType(schema: JsonSchema, indent = ""): string {
             .join(" | ");
     }
 
-    if (type === "string") return "string";
-    if (type === "number" || type === "integer") return "number";
-    if (type === "boolean") return "boolean";
-    if (type === "null") return "null";
+    if (type === "string") {
+        return "string";
+    }
+    if (type === "number" || type === "integer") {
+        return "number";
+    }
+    if (type === "boolean") {
+        return "boolean";
+    }
+    if (type === "null") {
+        return "null";
+    }
 
     if (type === "array") {
         const itemType = isPlainObject(schema.items)

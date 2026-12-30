@@ -40,7 +40,9 @@ const Key = z.enum(Object.keys(KEYS) as [Key, ...Key[]]);
 
 const baseUrl = () => {
     const ip = process.env.ROKU_IP;
-    if (!ip) throw new Error("ROKU_IP is not set");
+    if (!ip) {
+        throw new Error("ROKU_IP is not set");
+    }
     return `http://${ip}:${process.env.ROKU_PORT || 8060}`;
 };
 
@@ -61,7 +63,9 @@ async function send(method: "GET" | "POST", path: string, signal: AbortSignal): 
             "The Roku refused this. On the TV, look for Settings > System > Advanced system settings > Control by mobile apps, and set network access to Enabled.",
         );
     }
-    if (!response.ok) throw new Error(`The Roku responded with ${response.status}`);
+    if (!response.ok) {
+        throw new Error(`The Roku responded with ${response.status}`);
+    }
     return response.text();
 }
 
@@ -141,7 +145,9 @@ roku.register(
         }),
         handler: async ({ signal }, { key, times }) => {
             for (let i = 0; i < times; i++) {
-                if (i > 0) await sleep(100, undefined, { signal });
+                if (i > 0) {
+                    await sleep(100, undefined, { signal });
+                }
                 await press(KEYS[key], signal);
             }
         },
@@ -236,12 +242,16 @@ roku.register(
                     const [app, player] = await Promise.all([readActiveApp(signal), readPlayer(signal)]);
                     const now = { app, player };
                     const text = JSON.stringify(now);
-                    if (text !== last) yield now;
+                    if (text !== last) {
+                        yield now;
+                    }
                     last = text;
                     await sleep(pollIntervalMs, undefined, { signal });
                 }
             } catch (err) {
-                if (!signal.aborted) throw err;
+                if (!signal.aborted) {
+                    throw err;
+                }
             }
         },
     }),

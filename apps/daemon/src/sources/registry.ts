@@ -197,12 +197,6 @@ export class CapabilityRegistry {
         return this.serverConfigs;
     }
 
-    private overrideFor(serverId: string, id: string) {
-        const overrides = this.serverConfigs.get(serverId)?.overrides;
-        const toolName = id.startsWith(`${serverId}.`) ? id.slice(serverId.length + 1) : id;
-        return overrides?.[toolName] ?? overrides?.[id];
-    }
-
     /**
      * The user's settings in `wyco.yaml` for one capability, applied to what its source says now or
      * said when it was approved:
@@ -371,5 +365,11 @@ export class CapabilityRegistry {
             ambient_warning: `wyco governs ${count} registered capability(ies). Ambient harness channels (direct filesystem, shell, or browser access outside wyco) are not blocked or observed. An agent with shell access as your OS user may be able to read wyco's own files and credentials.`,
             attested_at: Date.now(),
         };
+    }
+
+    private overrideFor(serverId: string, id: string) {
+        const overrides = this.serverConfigs.get(serverId)?.overrides;
+        const toolName = id.startsWith(`${serverId}.`) ? id.slice(serverId.length + 1) : id;
+        return overrides?.[toolName] ?? overrides?.[id];
     }
 }

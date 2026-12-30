@@ -119,7 +119,9 @@ describe("What agents are told", () => {
             daemonUrl: "http://127.0.0.1:3000",
             agentToken: "test-token",
             fetchImpl: (async (url: string, init?: RequestInit) => {
-                if (url.endsWith("/units/source")) bodies.push(JSON.parse(String(init?.body)));
+                if (url.endsWith("/units/source")) {
+                    bodies.push(JSON.parse(String(init?.body)));
+                }
                 return new Response(JSON.stringify({ ok: true, units: {} }));
             }) as typeof fetch,
         });

@@ -83,6 +83,52 @@ export class SubmissionQueue {
         return this.turns.run("", () => this.submitNow(by, submissions, slots));
     }
 
+    /** Opens a view with made-up data and clicks on it. It is the code that edits would go on from. */
+    tryView(unitId: string, trial: Trial): Promise<TrialAnswer> {
+        return this.turns.run("", async () => {
+            const refuse = (...diagnostics: string[]): TrialAnswer => ({ ok: false, diagnostics });
+            const { plannedManifest: manifest, refused, source = refused } = this.gate.getUnit(unitId)!;
+            if (manifest.runs !== "screen") {
+                return refuse("It runs in the background and shows nothing.");
+            }
+            if (source === undefined || !this.renderChecker) {
+                return refuse(source === undefined ? "It has no code yet." : "Views can't be opened here.");
+            }
+
+            let environment: DescribedEnvironment;
+            try {
+                environment = this.gate.unitSet(new Map([[unitId, manifest]])).environments.get(unitId)!;
+            } catch (err) {
+                if (err instanceof UnitError) {
+                    return refuse(err.reason);
+                }
+                throw err;
+            }
+            const built = await buildUnit(environment, refused ?? source);
+            const { sample_data: sampleData, ...use } = trial;
+            const problems = [...built.diagnostics, ...this.renderChecker.sampleProblems(environment, sampleData)];
+            if (!built.code || problems.length > 0) {
+                return refuse(...problems);
+            }
+
+            // Never with the saved input, which can come from the user
+            const report = await this.renderChecker.tryOut({ environment, bundle: built.code, sampleData, ...use });
+            return { ok: true, ...report };
+        });
+    }
+
+    /**
+     * Builds units again from their own source, if they can't run or be decided on because something
+     * they use changed. Each then waits for the user. If its code no longer fits, only an agent can help.
+     */
+    renewAll(): Promise<void> {
+        return this.turns.run("", async () => {
+            for (const { id } of this.gate.listUnits()) {
+                await this.renew(id);
+            }
+        });
+    }
+
     private slotsOf(unitIds: Iterable<string>) {
         return new Map([...unitIds].map((id) => [id, this.gate.getUnit(id)?.slot]));
     }
@@ -229,40 +275,6 @@ export class SubmissionQueue {
         };
     }
 
-    /** Opens a view with made-up data and clicks on it. It is the code that edits would go on from. */
-    tryView(unitId: string, trial: Trial): Promise<TrialAnswer> {
-        return this.turns.run("", async () => {
-            const refuse = (...diagnostics: string[]): TrialAnswer => ({ ok: false, diagnostics });
-            const { plannedManifest: manifest, refused, source = refused } = this.gate.getUnit(unitId)!;
-            if (manifest.runs !== "screen") {
-                return refuse("It runs in the background and shows nothing.");
-            }
-            if (source === undefined || !this.renderChecker) {
-                return refuse(source === undefined ? "It has no code yet." : "Views can't be opened here.");
-            }
-
-            let environment: DescribedEnvironment;
-            try {
-                environment = this.gate.unitSet(new Map([[unitId, manifest]])).environments.get(unitId)!;
-            } catch (err) {
-                if (err instanceof UnitError) {
-                    return refuse(err.reason);
-                }
-                throw err;
-            }
-            const built = await buildUnit(environment, refused ?? source);
-            const { sample_data: sampleData, ...use } = trial;
-            const problems = [...built.diagnostics, ...this.renderChecker.sampleProblems(environment, sampleData)];
-            if (!built.code || problems.length > 0) {
-                return refuse(...problems);
-            }
-
-            // Never with the saved input, which can come from the user
-            const report = await this.renderChecker.tryOut({ environment, bundle: built.code, sampleData, ...use });
-            return { ok: true, ...report };
-        });
-    }
-
     /** The source was accepted either way, so a problem with the input is reported beside it. */
     private applyInput(unitId: string, by: Requester, input: Record<string, unknown>): UnitAnswer {
         const result = this.gate.updateInput({ unitId, input, by });
@@ -274,18 +286,6 @@ export class SubmissionQueue {
             case "awaiting_approval":
                 return { input_status: "awaiting_approval", request_id: result.request_id };
         }
-    }
-
-    /**
-     * Builds units again from their own source, if they can't run or be decided on because something
-     * they use changed. Each then waits for the user. If its code no longer fits, only an agent can help.
-     */
-    renewAll(): Promise<void> {
-        return this.turns.run("", async () => {
-            for (const { id } of this.gate.listUnits()) {
-                await this.renew(id);
-            }
-        });
     }
 
     private async renew(unitId: string): Promise<void> {

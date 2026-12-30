@@ -167,26 +167,6 @@ class OpenView {
         return view;
     }
 
-    /** Waits for something to appear, then for data and layout to settle. */
-    private async waitUntilSettled(): Promise<void> {
-        for (let attempt = 0; attempt < 20; attempt++) {
-            const seen = await this.measure();
-            if (!isBlank(seen) || seen.errors.length > 0) {
-                break;
-            }
-            await sleep(100);
-        }
-        await sleep(SETTLE_MS);
-    }
-
-    private async ask<T extends object>(expression: string): Promise<T> {
-        const result = await this.page.evaluate<T | { left: true }>(`wycoCheck.${expression}`);
-        if ("left" in result) {
-            throw new LeftError();
-        }
-        return result;
-    }
-
     measure(): Promise<Snapshot> {
         return this.ask("measure()");
     }
@@ -225,6 +205,26 @@ class OpenView {
 
     close(): Promise<void> {
         return this.page.close();
+    }
+
+    /** Waits for something to appear, then for data and layout to settle. */
+    private async waitUntilSettled(): Promise<void> {
+        for (let attempt = 0; attempt < 20; attempt++) {
+            const seen = await this.measure();
+            if (!isBlank(seen) || seen.errors.length > 0) {
+                break;
+            }
+            await sleep(100);
+        }
+        await sleep(SETTLE_MS);
+    }
+
+    private async ask<T extends object>(expression: string): Promise<T> {
+        const result = await this.page.evaluate<T | { left: true }>(`wycoCheck.${expression}`);
+        if ("left" in result) {
+            throw new LeftError();
+        }
+        return result;
     }
 }
 
@@ -394,15 +394,6 @@ export class RenderChecker {
         });
     }
 
-    private sourcesOf({ capabilities }: Environment): Map<string, Source> {
-        return new Map(
-            capabilities.map(({ id, shape, output_schema: schema }) => [
-                id,
-                { stream: shape === "stream", schema },
-            ]),
-        );
-    }
-
     check(input: RenderInput): Promise<RenderReport> {
         return this.next((browser) => this.inspect(browser, input), RUN_TIMEOUT_MS);
     }
@@ -411,6 +402,22 @@ export class RenderChecker {
     tryOut(input: TrialInput): Promise<TrialReport> {
         const forClicks = (input.clicks?.length ?? 0) * SETTLE_MS;
         return this.next((browser) => this.use(browser, input), RUN_TIMEOUT_MS + forClicks);
+    }
+
+    async close(): Promise<void> {
+        clearTimeout(this.idle);
+        const browser = await this.browser?.catch(() => null);
+        this.browser = null;
+        await browser?.kill();
+    }
+
+    private sourcesOf({ capabilities }: Environment): Map<string, Source> {
+        return new Map(
+            capabilities.map(({ id, shape, output_schema: schema }) => [
+                id,
+                { stream: shape === "stream", schema },
+            ]),
+        );
     }
 
     /** One at a time, so a slow view cannot make another look slow. */
@@ -615,12 +622,5 @@ export class RenderChecker {
             input.environment.input ? observeLateProps() : null,
         ]);
         return { ...normal, lateProps };
-    }
-
-    async close(): Promise<void> {
-        clearTimeout(this.idle);
-        const browser = await this.browser?.catch(() => null);
-        this.browser = null;
-        await browser?.kill();
     }
 }

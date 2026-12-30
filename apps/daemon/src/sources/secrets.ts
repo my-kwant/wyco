@@ -22,8 +22,37 @@ export class SecretStore {
         this.file = path.join(stateDir, "secrets.json");
     }
 
+    names(): string[] {
+        return [...this.read().keys()].sort();
+    }
+
+    get(name: string): string | undefined {
+        return this.read().get(name);
+    }
+
+    set(name: string, value: string): void {
+        if (!SECRET_NAME.test(name)) {
+            throw new Error("A name uses letters, digits and underscores");
+        }
+        if (!value) {
+            throw new Error("The value is empty");
+        }
+        this.write(this.read().set(name, value));
+    }
+
+    remove(name: string): boolean {
+        const secrets = this.read();
+        const removed = secrets.delete(name);
+        if (removed) {
+            this.write(secrets);
+        }
+        return removed;
+    }
+
     private read(): Map<string, string> {
-        if (!fs.existsSync(this.file)) return new Map();
+        if (!fs.existsSync(this.file)) {
+            return new Map();
+        }
         fs.chmodSync(this.file, 0o600);
         let saved: unknown;
         try {
@@ -40,26 +69,5 @@ export class SecretStore {
     private write(secrets: Map<string, string>): void {
         fs.mkdirSync(path.dirname(this.file), { recursive: true, mode: 0o700 });
         writePrivate(this.file, `${JSON.stringify(Object.fromEntries(secrets), null, 2)}\n`);
-    }
-
-    names(): string[] {
-        return [...this.read().keys()].sort();
-    }
-
-    get(name: string): string | undefined {
-        return this.read().get(name);
-    }
-
-    set(name: string, value: string): void {
-        if (!SECRET_NAME.test(name)) throw new Error("A name uses letters, digits and underscores");
-        if (!value) throw new Error("The value is empty");
-        this.write(this.read().set(name, value));
-    }
-
-    remove(name: string): boolean {
-        const secrets = this.read();
-        const removed = secrets.delete(name);
-        if (removed) this.write(secrets);
-        return removed;
     }
 }

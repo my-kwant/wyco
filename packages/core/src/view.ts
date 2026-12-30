@@ -127,7 +127,9 @@ export const VIEW_SRCDOC = `<!doctype html>
       const time = Object.getOwnPropertyDescriptor(Event.prototype, "timeStamp").get;
       for (const type of ["pointerdown", "pointerup", "focus", "blur"]) {
         window.addEventListener(type, (event) => {
-          if (event.isTrusted) report({ type, late: now() - apply(time, event, []) });
+          if (event.isTrusted) {
+            report({ type, late: now() - apply(time, event, []) });
+          }
         }, true);
       }
       // The shell gave the focus back to this view, but not to the field that had it
@@ -136,7 +138,9 @@ export const VIEW_SRCDOC = `<!doctype html>
       window.addEventListener("pointerdown", () => { field = null; }, true);
       window.addEventListener("focusin", (event) => { field = event.target; }, true);
       port.onmessage = () => {
-        if (document.hasFocus()) refocus();
+        if (document.hasFocus()) {
+          refocus();
+        }
         // The message can be faster than the focus
         window.addEventListener("focus", () => setTimeout(refocus), { once: true });
       };
@@ -146,7 +150,9 @@ export const VIEW_SRCDOC = `<!doctype html>
         window.removeEventListener("message", init);
         const port = globalThis.__wycoPort = ev.ports[0];
         globalThis.__wycoProps = ev.data.props ?? {};
-        if (ev.ports[1]) reportFocus(ev.ports[1]);
+        if (ev.ports[1]) {
+          reportFocus(ev.ports[1]);
+        }
         const root = document.getElementById("root");
         new ResizeObserver(() =>
           port.postMessage({ type: "wyco:size", height: Math.ceil(root.getBoundingClientRect().height) })

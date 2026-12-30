@@ -24,7 +24,9 @@ brave.register(
         output: Results,
         handler: async ({ signal }, { query, count }) => {
             const key = process.env.BRAVE_SEARCH_API_KEY;
-            if (!key) throw new Error("BRAVE_SEARCH_API_KEY is not set");
+            if (!key) {
+                throw new Error("BRAVE_SEARCH_API_KEY is not set");
+            }
 
             const response = await fetch(ENDPOINT, {
                 method: "POST",
@@ -36,7 +38,9 @@ brave.register(
                 body: JSON.stringify({ q: query, count }),
                 signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
             });
-            if (!response.ok) throw new Error(`Brave Search responded with ${response.status}`);
+            if (!response.ok) {
+                throw new Error(`Brave Search responded with ${response.status}`);
+            }
             return Results.parse(await response.json());
         },
     }),

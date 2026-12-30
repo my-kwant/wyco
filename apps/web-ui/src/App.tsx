@@ -39,7 +39,9 @@ type PairState = "checking" | "paired" | "unpaired";
 /** Redeems a one-time code from the URL fragment, which browsers never send to a server. */
 async function redeemPairingLink(): Promise<void> {
     const code = new URLSearchParams(window.location.hash.slice(1)).get("pair");
-    if (!code) return;
+    if (!code) {
+        return;
+    }
     window.history.replaceState(null, "", window.location.pathname);
     await pairShell(code);
 }
@@ -70,7 +72,9 @@ export default function App() {
         return () => window.removeEventListener("hashchange", onHashChange);
     }, []);
 
-    if (pairState === "checking") return null;
+    if (pairState === "checking") {
+        return null;
+    }
     if (pairState === "unpaired") {
         return (
             <main className="unpaired">
@@ -125,7 +129,9 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
     const [inboxOpen, setInboxOpen] = usePersisted("inbox", window.innerWidth > 1100);
     // On narrow windows it covers the workspace, so it starts closed there.
     useEffect(() => {
-        if (window.innerWidth <= 1100) setInboxOpen(false);
+        if (window.innerWidth <= 1100) {
+            setInboxOpen(false);
+        }
     }, [setInboxOpen]);
     const [readAt, setReadAt] = usePersisted("readAt", 0);
     const [clearedAt, setClearedAt] = usePersisted<Record<string, number>>("clearedAt", {});
@@ -204,7 +210,9 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
     // Reopen the views from last time, once the unit list is known
     const restored = useRef(false);
     useEffect(() => {
-        if (!units || restored.current) return;
+        if (!units || restored.current) {
+            return;
+        }
         restored.current = true;
         const known = order.filter((id) => unitMap.get(id)?.approved_manifest?.runs === "screen");
         setOrder(known);
@@ -239,9 +247,13 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
         const byId = new Map(pending.requests.map((r) => [r.id, r]));
         for (const [id, asker] of askers.current) {
             const req = byId.get(id);
-            if (req?.status === "awaiting_confirmation") asker.seen = true;
-            else if (req?.status === "running") settle(id, true);
-            else if (asker.seen) settle(id, false);
+            if (req?.status === "awaiting_confirmation") {
+                asker.seen = true;
+            } else if (req?.status === "running") {
+                settle(id, true);
+            } else if (asker.seen) {
+                settle(id, false);
+            }
         }
     }, [pending, settle]);
 
@@ -252,7 +264,9 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
             setMaximized((m) => (m === id ? null : m));
             // Nothing is left to receive the answer
             for (const r of waiting) {
-                if (r.kind !== "unit_call" || r.view_id !== id) continue;
+                if (r.kind !== "unit_call" || r.view_id !== id) {
+                    continue;
+                }
                 void decideRequest(r.id, "confirmation", "decline").then(refresh, () => {});
                 settle(r.id, false);
             }
@@ -263,7 +277,9 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
     // What this browser keeps of a removed unit goes with it: another unit may get its ID later
     const listed = useRef([...order, ...Object.keys(clearedAt), ...muted]);
     useEffect(() => {
-        if (!units) return;
+        if (!units) {
+            return;
+        }
         const gone = listed.current.filter((id) => !unitMap.has(id));
         listed.current = [...unitMap.keys()];
         for (const id of gone) {
@@ -286,18 +302,24 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
         setOrder((o) => {
             const from = o.indexOf(id);
             const to = from + delta;
-            if (from < 0 || to < 0 || to >= o.length) return o;
+            if (from < 0 || to < 0 || to >= o.length) {
+                return o;
+            }
             const next = [...o];
             next.splice(to, 0, ...next.splice(from, 1));
             return next;
         });
     const dragOver = (target: string) => {
         const moving = dragging.current;
-        if (!moving || moving === target) return;
+        if (!moving || moving === target) {
+            return;
+        }
         setOrder((o) => {
             const from = o.indexOf(moving);
             const to = o.indexOf(target);
-            if (from < 0 || to < 0) return o;
+            if (from < 0 || to < 0) {
+                return o;
+            }
             const next = [...o];
             next.splice(to, 0, ...next.splice(from, 1));
             return next;
@@ -313,7 +335,9 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
         onLayout: (l) => setLayouts((prev) => ({ ...prev, [id]: l })),
         onMaximize: () => setMaximized((m) => (m === id ? null : id)),
         onClose: () => {
-            if (!isResult) return closeTile(id);
+            if (!isResult) {
+                return closeTile(id);
+            }
             setClosedResults((c) => [...c, id]);
             setLayouts((l) => without(l, id));
             setMaximized((m) => (m === id ? null : m));
@@ -340,7 +364,9 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
 
     // What is on screen in an open inbox counts as read after a moment
     useEffect(() => {
-        if (!inboxOpen || lastNoteAt <= readAt) return;
+        if (!inboxOpen || lastNoteAt <= readAt) {
+            return;
+        }
         const mark = () => !document.hidden && setReadAt(lastNoteAt);
         const timer = setTimeout(mark, 4000);
         document.addEventListener("visibilitychange", mark);
@@ -360,7 +386,9 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
     const pausedAtStart = useRef<string[] | null>(null);
     useEffect(() => {
         const pauses = paused.map((u) => ({ id: `${u.id}:${u.paused_by.join()}`, name: unitTitle(u.id) }));
-        if (units) pausedAtStart.current ??= pauses.map(({ id }) => id);
+        if (units) {
+            pausedAtStart.current ??= pauses.map(({ id }) => id);
+        }
         const fresh = [
             ...pauses
                 .filter(({ id }) => !pausedAtStart.current?.includes(id))
@@ -371,17 +399,26 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
                 .map((n) => ({ id: n.id, at: n.at, text: `New message from ${unitTitle(n.unit_id)}` })),
         ].filter((x) => x.at > startedAt.current && !announced.current.has(x.id));
         for (const x of fresh) announced.current.add(x.id);
-        if (fresh.length === 0 || !desktopAlerts || !document.hidden) return;
-        if (!("Notification" in window) || Notification.permission !== "granted") return;
+        if (fresh.length === 0 || !desktopAlerts || !document.hidden) {
+            return;
+        }
+        if (!("Notification" in window) || Notification.permission !== "granted") {
+            return;
+        }
         const note = new Notification("wyco", { body: fresh[0]!.text, tag: "wyco" });
         note.onclick = () => window.focus();
     }, [units, paused, waiting, unread, desktopAlerts]);
 
     const toggleDesktopAlerts = async () => {
-        if (desktopAlerts) return setDesktopAlerts(false);
+        if (desktopAlerts) {
+            return setDesktopAlerts(false);
+        }
         const permission = await Notification.requestPermission();
-        if (permission === "granted") setDesktopAlerts(true);
-        else setError("Your browser is blocking notifications for this page. You can change that in its site settings.");
+        if (permission === "granted") {
+            setDesktopAlerts(true);
+        } else {
+            setError("Your browser is blocking notifications for this page. You can change that in its site settings.");
+        }
     };
 
     // Toasts appear only while the inbox is hidden; the inbox itself already shows everything
@@ -393,7 +430,9 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
     const toastId = toast ? toast.id : null;
     const toastLevel = toast ? toast.level : null;
     useEffect(() => {
-        if (!toastId || toastLevel === "alert") return; // alerts stay until answered
+        if (!toastId || toastLevel === "alert") {
+            return; // alerts stay until answered
+        }
         const timer = setTimeout(() => setDismissedToasts((d) => [...d, toastId]), 7000);
         return () => clearTimeout(timer);
     }, [toastId, toastLevel]);
@@ -443,7 +482,9 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
             await refresh();
             const added = reviewsOf(await fetchUnits()).find((r) => r.some(({ id }) => ids.includes(id)));
             // The user may have opened another panel in the meantime
-            if (added) setPanel((p) => p ?? { shows: "review", unitId: mainOf(added).id, review: added });
+            if (added) {
+                setPanel((p) => p ?? { shows: "review", unitId: mainOf(added).id, review: added });
+            }
         } catch (err) {
             setError(`Couldn't add the example: ${message(err)}`);
         }
@@ -595,7 +636,9 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
                         {viewIds.map((id) => {
                             const unit = unitMap.get(id);
                             const view = views[id];
-                            if (!unit || !view) return null;
+                            if (!unit || !view) {
+                                return null;
+                            }
                             return (
                                 <UnitTile
                                     key={id}
@@ -633,12 +676,18 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
                     muted={muted}
                     onReview={(id) => {
                         openReview(id);
-                        if (window.innerWidth <= 1100) setInboxOpen(false);
+                        if (window.innerWidth <= 1100) {
+                            setInboxOpen(false);
+                        }
                     }}
                     onShowUnit={(id) => {
                         const unit = unitMap.get(id);
-                        if (unit) openUnit(unit);
-                        if (window.innerWidth <= 1100) setInboxOpen(false);
+                        if (unit) {
+                            openUnit(unit);
+                        }
+                        if (window.innerWidth <= 1100) {
+                            setInboxOpen(false);
+                        }
                     }}
                     onDecided={() => void refresh()}
                     onClear={(ids) => {
@@ -680,7 +729,9 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
                     onDone={async (view) => {
                         closePanel(panel.unitId);
                         await refresh();
-                        if (view) await openView(view.id, view.input);
+                        if (view) {
+                            await openView(view.id, view.input);
+                        }
                     }}
                 />
             )}

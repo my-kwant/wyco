@@ -254,30 +254,6 @@ export class WycoMcpFrontend {
         this.sessionId = opts.sessionId ?? process.env.WYCO_SESSION_ID ?? "sess_mcp_default";
     }
 
-    /** Read per call: the daemon creates the token file on its first start. */
-    private agentToken(): string | null {
-        if (this.configuredToken) {
-            return this.configuredToken;
-        }
-        const stateDir = process.env.WYCO_STATE_DIR ?? path.join(os.homedir(), ".wyco");
-        try {
-            return fs.readFileSync(path.join(stateDir, "agent-token"), "utf8").trim();
-        } catch {
-            return null;
-        }
-    }
-
-    private request(route: string, body?: unknown): Promise<Response> {
-        const token = this.agentToken();
-        return this.fetchFn(`${this.daemonUrl}${route}`, {
-            ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }),
-            headers: {
-                ...(body === undefined ? {} : { "Content-Type": "application/json" }),
-                ...(token ? { Authorization: `Bearer ${token}` } : {}),
-            },
-        });
-    }
-
     async ensureDaemonRunning(): Promise<void> {
         if (!this.autoStartDaemon || this.daemonReadyChecked) {
             return;
@@ -418,6 +394,30 @@ export class WycoMcpFrontend {
         await new Promise<void>((resolve) => {
             input.on("data", lineReader((line) => void answer(line)));
             input.on("end", resolve);
+        });
+    }
+
+    /** Read per call: the daemon creates the token file on its first start. */
+    private agentToken(): string | null {
+        if (this.configuredToken) {
+            return this.configuredToken;
+        }
+        const stateDir = process.env.WYCO_STATE_DIR ?? path.join(os.homedir(), ".wyco");
+        try {
+            return fs.readFileSync(path.join(stateDir, "agent-token"), "utf8").trim();
+        } catch {
+            return null;
+        }
+    }
+
+    private request(route: string, body?: unknown): Promise<Response> {
+        const token = this.agentToken();
+        return this.fetchFn(`${this.daemonUrl}${route}`, {
+            ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }),
+            headers: {
+                ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+                ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            },
         });
     }
 

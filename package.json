@@ -6,7 +6,8 @@
     "scripts": {
         "build": "pnpm -r build",
         "typecheck": "pnpm -r build && pnpm -r --if-present typecheck",
-        "test": "pnpm -r build && pnpm -r --if-present test",
+        "lint": "node scripts/check-style.ts",
+        "test": "pnpm lint && pnpm -r build && pnpm -r --if-present test",
         "eval": "pnpm --filter @wyco/evals eval",
         "demo": "pnpm build && WYCO_CONFIG=examples/servers/wyco.yaml pnpm --filter @wyco/daemon start",
         "secret": "node apps/daemon/dist/secret.js",
@@ -22,5 +23,8 @@
             "onFail": "download"
         }
     },
-    "packageManager": "pnpm@12.30.1"
+    "packageManager": "pnpm@12.30.1",
+    "devDependencies": {
+        "typescript": "^5.9.0"
+    }
 }

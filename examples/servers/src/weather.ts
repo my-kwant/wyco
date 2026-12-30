@@ -55,7 +55,9 @@ weather.register(
             const response = await fetch(url, {
                 signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
             });
-            if (!response.ok) throw new Error(`Open-Meteo responded with ${response.status}`);
+            if (!response.ok) {
+                throw new Error(`Open-Meteo responded with ${response.status}`);
+            }
 
             const { hourly, utc_offset_seconds } = (await response.json()) as OpenMeteo;
             const offset = utcOffset(utc_offset_seconds);

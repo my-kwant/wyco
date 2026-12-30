@@ -160,8 +160,12 @@ export function zodToJsonSchema(schema: z.ZodTypeAny, side: "input" | "output"):
             const minLength = def.minLength as { value: number } | null | undefined;
             const maxLength = def.maxLength as { value: number } | null | undefined;
             const exactLength = def.exactLength as { value: number } | null | undefined;
-            if (minLength) out.minItems = minLength.value;
-            if (maxLength) out.maxItems = maxLength.value;
+            if (minLength) {
+                out.minItems = minLength.value;
+            }
+            if (maxLength) {
+                out.maxItems = maxLength.value;
+            }
             if (exactLength) {
                 out.minItems = exactLength.value;
                 out.maxItems = exactLength.value;

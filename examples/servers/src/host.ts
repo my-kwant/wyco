@@ -105,7 +105,9 @@ host.register(
                     await sleep(pollIntervalMs, undefined, { signal });
                 }
             } catch (err) {
-                if (!signal.aborted) throw err;
+                if (!signal.aborted) {
+                    throw err;
+                }
             }
         },
     }),

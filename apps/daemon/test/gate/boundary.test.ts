@@ -415,8 +415,11 @@ describe("M6.5 view egress", () => {
             assert.equal(res.status, 200);
             assert.match(res.headers.get("content-security-policy") ?? "", /frame-src 'none'/);
         } finally {
-            if (previous === undefined) delete process.env.WYCO_WEB_UI_DIST;
-            else process.env.WYCO_WEB_UI_DIST = previous;
+            if (previous === undefined) {
+                delete process.env.WYCO_WEB_UI_DIST;
+            } else {
+                process.env.WYCO_WEB_UI_DIST = previous;
+            }
             fs.rmSync(dist, { recursive: true, force: true });
         }
     });

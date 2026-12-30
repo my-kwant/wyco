@@ -93,6 +93,38 @@ export class Browser {
         this.gone = this.waitForExit().then(() => this.deleteProfile());
     }
 
+    send(method: string, params: object = {}, sessionId?: string): Promise<Reply> {
+        if (this.closed) {
+            return Promise.reject(new Error("The browser closed"));
+        }
+
+        const id = this.nextId++;
+        return new Promise((resolve, reject) => {
+            this.pending.set(id, { resolve, reject });
+            this.input.write(`${JSON.stringify({ id, method, params, sessionId })}\0`);
+        });
+    }
+
+    async open(): Promise<Page> {
+        // A file, because it counts as a secure page like the shell does, and because Chrome
+        // aborts on a sandboxed frame inside about:blank
+        const url = pathToFileURL(path.join(this.profile, "host.html")).href;
+
+        // Its own window, because Chrome does not lay out a tab that is behind another
+        const { targetId } = await this.send("Target.createTarget", { url, newWindow: true });
+        const { sessionId } = await this.send("Target.attachToTarget", { targetId, flatten: true });
+        const page = new Page(this, targetId, sessionId);
+        // It is an empty one for a moment, and what waits there fails once this one opens
+        await page.evaluate(LOADED).catch(() => page.evaluate(LOADED));
+        return page;
+    }
+
+    /** Resolves once the process is gone and its profile is deleted. */
+    kill(): Promise<void> {
+        this.proc.kill("SIGKILL");
+        return this.gone;
+    }
+
     private readReplies(output: Readable): void {
         let buffer = "";
 
@@ -145,38 +177,6 @@ export class Browser {
                 return;
             }
         }
-    }
-
-    send(method: string, params: object = {}, sessionId?: string): Promise<Reply> {
-        if (this.closed) {
-            return Promise.reject(new Error("The browser closed"));
-        }
-
-        const id = this.nextId++;
-        return new Promise((resolve, reject) => {
-            this.pending.set(id, { resolve, reject });
-            this.input.write(`${JSON.stringify({ id, method, params, sessionId })}\0`);
-        });
-    }
-
-    async open(): Promise<Page> {
-        // A file, because it counts as a secure page like the shell does, and because Chrome
-        // aborts on a sandboxed frame inside about:blank
-        const url = pathToFileURL(path.join(this.profile, "host.html")).href;
-
-        // Its own window, because Chrome does not lay out a tab that is behind another
-        const { targetId } = await this.send("Target.createTarget", { url, newWindow: true });
-        const { sessionId } = await this.send("Target.attachToTarget", { targetId, flatten: true });
-        const page = new Page(this, targetId, sessionId);
-        // It is an empty one for a moment, and what waits there fails once this one opens
-        await page.evaluate(LOADED).catch(() => page.evaluate(LOADED));
-        return page;
-    }
-
-    /** Resolves once the process is gone and its profile is deleted. */
-    kill(): Promise<void> {
-        this.proc.kill("SIGKILL");
-        return this.gone;
     }
 }
 

@@ -66,10 +66,18 @@ export async function executeProgram(
     };
 
     const sandboxRequire = (specifier: string): unknown => {
-        if (specifier === "rxjs") return fastRxjs;
-        if (specifier === "rxjs/operators") return rxjsOperators;
-        if (specifier === "@wyco/core") return wycoCore;
-        if (specifier in opts.mocks) return opts.mocks[specifier];
+        if (specifier === "rxjs") {
+            return fastRxjs;
+        }
+        if (specifier === "rxjs/operators") {
+            return rxjsOperators;
+        }
+        if (specifier === "@wyco/core") {
+            return wycoCore;
+        }
+        if (specifier in opts.mocks) {
+            return opts.mocks[specifier];
+        }
         throw new Error(`Disallowed runtime import: "${specifier}"`);
     };
 

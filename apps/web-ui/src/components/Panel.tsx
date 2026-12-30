@@ -50,10 +50,14 @@ export function Panel({
             onClickCapture={dropRepeated}
             // Nor should it select text or take the focus from the heading
             onMouseDown={(event) => {
-                if (event.target === event.currentTarget) event.preventDefault();
+                if (event.target === event.currentTarget) {
+                    event.preventDefault();
+                }
             }}
             onClose={(event) => {
-                if (!event.currentTarget.open) onClose();
+                if (!event.currentTarget.open) {
+                    onClose();
+                }
             }}
         >
             <h2 ref={heading} id={titleId} tabIndex={-1}>

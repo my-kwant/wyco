@@ -87,7 +87,9 @@ export class DaemonAuth {
         const key = sha256(code);
         const expiresAt = this.pairCodes.get(key);
         this.pairCodes.delete(key);
-        if (expiresAt === undefined || this.now() >= expiresAt) return null;
+        if (expiresAt === undefined || this.now() >= expiresAt) {
+            return null;
+        }
 
         const token = newSecret();
         this.sessions.set(sha256(token), this.now() + SHELL_SESSION_TTL_MS);
@@ -102,11 +104,17 @@ export class DaemonAuth {
         if (authorization !== undefined) {
             // An explicit credential decides alone; never fall back to an ambient cookie
             const token = /^Bearer (\S+)$/.exec(authorization)?.[1];
-            if (!token) return null;
-            if (sameSecret(token, this.shellToken)) return "shell";
+            if (!token) {
+                return null;
+            }
+            if (sameSecret(token, this.shellToken)) {
+                return "shell";
+            }
             return sameSecret(token, this.agentToken) ? "agent" : null;
         }
-        if (!shellCookie) return null;
+        if (!shellCookie) {
+            return null;
+        }
         const expiresAt = this.sessions.get(sha256(shellCookie));
         return expiresAt !== undefined && this.now() < expiresAt ? "shell" : null;
     }
@@ -161,6 +169,8 @@ export function isTrustedOrigin(
     } catch {
         return false;
     }
-    if (!LOOPBACK_HOSTS.has(hostname)) return false;
+    if (!LOOPBACK_HOSTS.has(hostname)) {
+        return false;
+    }
     return origin === undefined || origin === `http://${host}` || devOrigins.includes(origin);
 }

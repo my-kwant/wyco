@@ -28,7 +28,9 @@ const ASKS = {
 function listChanges(app: AppDescription): string[] {
     return CHANGING.flatMap(({ id, description }) => {
         const users = app.parts.filter((part) => part.capabilities[id]);
-        if (users.length === 0) return [];
+        if (users.length === 0) {
+            return [];
+        }
 
         const asks = ASKS[users[0].capabilities[id].confirm ?? "none"];
         return [`- ${description} (${id}), from ${users.map((part) => part.name).join(" and ")}, ${asks}`];
@@ -134,7 +136,9 @@ function table(results: Checked[]): string {
 }
 
 function outcomeOf(result: Checked): string {
-    if (!result.after) return `refused (${result.problems[0].slice(0, 160)})`;
+    if (!result.after) {
+        return `refused (${result.problems[0].slice(0, 160)})`;
+    }
 
     const left = result.after.map((mistake) => `${mistake.kind}: ${mistake.text}`).join("; ") || "right";
     return result.before.some(isUnrequestedChange) ? `had an unrequested change -> ${left}` : left;
@@ -162,7 +166,9 @@ async function main() {
     const results: Checked[] = [];
     for (let run = 1; run <= runs; run++) {
         for (const trial of relevant) {
-            if (trial.run !== run && !trial.mistakes?.some(isUnrequestedChange)) continue;
+            if (trial.run !== run && !trial.mistakes?.some(isUnrequestedChange)) {
+                continue;
+            }
 
             for (const check of Object.keys(CHECKS)) {
                 const result = await runCheck(trial, check, run, { baseUrl, model });

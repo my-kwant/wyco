@@ -20,8 +20,12 @@ export function Icon({ name }: { name: keyof typeof PATHS }) {
 
 export function relativeTime(at: number, now = Date.now()): string {
     const minutes = Math.floor((now - at) / 60_000);
-    if (minutes < 1) return "now";
-    if (minutes < 60) return `${minutes} min ago`;
+    if (minutes < 1) {
+        return "now";
+    }
+    if (minutes < 60) {
+        return `${minutes} min ago`;
+    }
     const when = new Date(at);
     const time = when.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
     return when.toDateString() === new Date(now).toDateString()

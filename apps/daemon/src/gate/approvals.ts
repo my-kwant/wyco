@@ -230,7 +230,9 @@ export class ApprovalBroker {
     /** The detail stays in the shell; the agent only learns that the request failed. */
     fail(id: string, shellError: string): void {
         const req = this.requests.get(id);
-        if (!req) return;
+        if (!req) {
+            return;
+        }
         this.finish(req, "failed");
         req.shellError = shellError;
         this.changed();
@@ -241,8 +243,12 @@ export class ApprovalBroker {
         this.sweep();
         const req = this.requests.get(id);
         // View confirmations belong to the shell-hosted iframe, never to an agent
-        if (!req || req.kind === "unit_call") return undefined;
-        if (req.status !== "released") return { status: req.status };
+        if (!req || req.kind === "unit_call") {
+            return undefined;
+        }
+        if (req.status !== "released") {
+            return { status: req.status };
+        }
 
         const payload =
             req.payloadJson === undefined ? undefined : (JSON.parse(req.payloadJson) as unknown);
@@ -302,7 +308,9 @@ export class ApprovalBroker {
     private mustGet(id: string): StoredRequest {
         this.sweep();
         const req = this.requests.get(id);
-        if (!req) throw new ApprovalError("NOT_FOUND", "Request not found or expired");
+        if (!req) {
+            throw new ApprovalError("NOT_FOUND", "Request not found or expired");
+        }
         return req;
     }
 
