@@ -207,6 +207,13 @@ export class Page {
         await this.browser.send("Emulation.setEmulatedMedia", { features }, this.sessionId);
     }
 
+    /** A PNG of a part of the page, in base64. */
+    async takePicture(part: { x: number; y: number; width: number; height: number }): Promise<string> {
+        const params = { format: "png", captureBeyondViewport: true, clip: { ...part, scale: 1 } };
+        const { data } = await this.browser.send("Page.captureScreenshot", params, this.sessionId);
+        return data as string;
+    }
+
     async close(): Promise<void> {
         await this.browser.send("Target.closeTarget", { targetId: this.targetId }).catch(() => { });
     }

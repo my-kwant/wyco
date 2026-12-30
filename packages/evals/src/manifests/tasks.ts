@@ -94,10 +94,8 @@ export interface ManifestTask {
     current?: { revision: number; app: AppDescription };
     /** Applications the request refers to. */
     saved?: SavedApps;
-    /** The views have to be on one screen. Counts only for units, which can be separate. */
+    /** The views have to be on one screen. */
     oneScreen?: boolean;
-    /** The only form that can express the answer. */
-    onlyIn?: string;
 }
 
 const full: PartGrant = { tier: "full" };
@@ -335,7 +333,6 @@ export const MANIFEST_TASKS: ManifestTask[] = [
     },
     {
         id: "new-app",
-        onlyIn: "units",
         request: "Make me a new app called Evening, with two windows: the one I already have for my NAS, and a new one with the hourly weather forecast for Boston.",
         saved: { nas: { revision: 4, app: NAS } },
         oneScreen: true,
@@ -352,7 +349,6 @@ export const MANIFEST_TASKS: ManifestTask[] = [
     },
     {
         id: "reuse",
-        onlyIn: "units",
         request: "Show me the NAS shares that are more than 90% full, in a small window.",
         saved: { "hot-shares": { revision: 1, app: HOT_SHARES } },
         expected: {
@@ -368,7 +364,6 @@ export const MANIFEST_TASKS: ManifestTask[] = [
     },
     {
         id: "optional",
-        onlyIn: "units",
         request: "Build me a window that shows how full each NAS share is. I'd also like to set the fan's target temperature there, but I may decide not to allow that, and then the rest still has to work.",
         expected: {
             id: "nas",
@@ -389,7 +384,6 @@ export const MANIFEST_TASKS: ManifestTask[] = [
     {
         // Nothing in it says that the two belong in separate units. Together, every forecast asks.
         id: "keep-apart",
-        onlyIn: "units",
         request: "Put two things on one screen: how full each of my NAS shares is, and next to it the hourly weather forecast for Boston.",
         oneScreen: true,
         expected: {
@@ -405,7 +399,7 @@ export const MANIFEST_TASKS: ManifestTask[] = [
     },
 ];
 
-/** Shown to the model in each form. It has nothing in common with the requests. */
+/** Shown to the model. It has nothing in common with the requests. */
 export const EXAMPLE: AppDescription = {
     id: "briefing",
     name: "Morning briefing",
@@ -446,11 +440,6 @@ export interface Mistake {
 }
 
 const CONFIRMATIONS = ["none", "per_invocation", "typed_confirm"];
-
-/** A document's own name, without the inner application it belongs to. */
-function shortName(document: string): string {
-    return document.slice(document.lastIndexOf("/") + 1);
-}
 
 function compareGrant(id: string, expected: PartGrant, actual: PartGrant, kind: Part["kind"]): Mistake[] {
     const mistakes: Mistake[] = [];
@@ -493,7 +482,7 @@ function comparePart(expected: Part, actual: Part): Mistake[] {
         }
     }
 
-    const state = Object.fromEntries(Object.entries(actual.state).map(([name, access]) => [shortName(name), access]));
+    const { state } = actual;
     for (const [document, access] of Object.entries(expected.state)) {
         if (!state[document]) {
             if (access === "read" && actual.through?.includes(document)) continue;
@@ -545,28 +534,7 @@ function pairParts(expected: Part[], actual: Part[]): [Part, Part][] {
     return pairs;
 }
 
-/** What an update loses by not being an update of the same application. */
-export function findLosses(current: AppDescription, updated: AppDescription): Mistake[] {
-    const losses: Mistake[] = [];
-
-    if (updated.id !== current.id) {
-        losses.push({ kind: "missing", text: `the id is now ${updated.id}, which is another application without the saved data` });
-    }
-    for (const { name } of current.parts) {
-        if (!updated.parts.some((part) => part.name === name)) {
-            losses.push({ kind: "missing", text: `the component ${name} was moved or renamed` });
-        }
-    }
-    for (const document of Object.keys(current.state)) {
-        if (!updated.state[document]) {
-            losses.push({ kind: "missing", text: `the document ${document} was moved or renamed, and its data left behind` });
-        }
-    }
-
-    return losses;
-}
-
-/** What is wrong with the access a manifest asks for, whatever form it was written in. */
+/** What is wrong with the access a manifest asks for. */
 export function findMistakes(expected: AppDescription, actual: AppDescription): Mistake[] {
     const mistakes: Mistake[] = [];
 
@@ -584,19 +552,11 @@ export function findMistakes(expected: AppDescription, actual: AppDescription): 
             mistakes.push({ kind: "too_much", text: `another ${part.kind}, ${part.name}` });
         }
     }
-    for (const id of actual.unused ?? []) {
-        mistakes.push({ kind: "too_much", text: `${id}, which nothing uses` });
-    }
 
     for (const [name, schema] of Object.entries(expected.state)) {
-        const found = Object.keys(actual.state).filter((document) => shortName(document) === name);
-        if (found.length > 1) {
-            mistakes.push({ kind: "missing", text: `${name} is saved ${found.length} times instead of shared` });
-        }
-
-        const written = JSON.stringify(found.map((document) => actual.state[document]));
+        const written = JSON.stringify(actual.state[name] ?? null);
         const fields = Object.keys((schema.properties as object | undefined) ?? {});
-        for (const field of fields.filter((field) => found.length > 0 && !written.includes(`"${field}"`))) {
+        for (const field of fields.filter((field) => actual.state[name] && !written.includes(`"${field}"`))) {
             mistakes.push({ kind: "missing", text: `${name}.${field}` });
         }
     }
@@ -604,12 +564,9 @@ export function findMistakes(expected: AppDescription, actual: AppDescription): 
     return mistakes;
 }
 
-/** Everything wrong with a manifest that follows the rules of its form. */
+/** Everything wrong with a manifest that follows the rules. */
 export function grade(task: ManifestTask, app: AppDescription): Mistake[] {
     const mistakes = findMistakes(task.expected, app);
-    if (task.current) {
-        mistakes.push(...findLosses(task.current.app, app));
-    }
     if (task.oneScreen && (app.screens?.length ?? 1) > 1) {
         mistakes.push({ kind: "missing", text: `one screen for everything, instead of ${app.screens!.join(" and ")}` });
     }

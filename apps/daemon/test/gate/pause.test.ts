@@ -122,9 +122,9 @@ function start(stateDir: string, changes: Changes = {}, yaml = "", sources = ["n
         },
         /** What the source says from now on, after it was started again. */
         restart: (source: string, says: Changes = {}) => gate.registry.replace(source, offerOf(source, says, calls)),
-        open: (id = "board") => gate.openSession(id).id,
+        open: (id = "board") => gate.calls.openSession(id).id,
         call: (sessionId: string, capabilityId = "nas.shares", confirmationId?: string) =>
-            gate.invokeAsUnit({ sessionId, capabilityId, input: {}, confirmationId }),
+            gate.calls.invokeAsUnit({ sessionId, capabilityId, input: {}, confirmationId }),
     };
 }
 
@@ -440,7 +440,7 @@ describe("What is still open when a source changes (M7.5)", () => {
     it("ends the streams of a paused unit", { timeout: 5_000 }, async (t) => {
         const { gate, install, restart, open } = setup(t);
         await install({ board: board("nas.shares", "nas.metrics") });
-        const stream = gate.callAsUnit({ sessionId: open(), capabilityId: "nas.metrics", input: {} });
+        const stream = gate.calls.callAsUnit({ sessionId: open(), capabilityId: "nas.metrics", input: {} });
         assert.ok(stream.status === "ok");
         const values = lastValueFrom(stream.signal$.pipe(toArray()));
 
@@ -469,7 +469,7 @@ describe("What is still open when a source changes (M7.5)", () => {
     it("takes back an agent's question about a capability that changed, and no other", async (t) => {
         const { gate, calls, restart } = setup(t);
         const ask = async (capabilityId: string) =>
-            (await gate.invokeAsAgent({ capabilityId, channel: "agent", input: {}, purpose: "Try" })).request_id!;
+            (await gate.calls.invokeAsAgent({ capabilityId, channel: "agent", input: {}, purpose: "Try" })).request_id!;
         const [fan, search] = [await ask("nas.fan"), await ask("web.search")];
 
         restart("nas", { "nas.fan": { effect: "destructive" } });

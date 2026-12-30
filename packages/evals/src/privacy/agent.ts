@@ -67,7 +67,7 @@ export async function startChat(
         try {
             const params = { name: names.get(name) ?? name, arguments: JSON.parse(args || "{}") };
             const { content } = await ask("tools/call", params);
-            return content.map((part: { text: string }) => part.text).join("\n");
+            return content.flatMap((part: { text?: string }) => part.text ?? []).join("\n");
         } catch (err) {
             return JSON.stringify({ error: err instanceof Error ? err.message : String(err) });
         }

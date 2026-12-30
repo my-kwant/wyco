@@ -1,5 +1,21 @@
-import { defer, finalize, from, switchMap, type Observable } from "rxjs";
+import { runsPerCall } from "@wyco/core/shell";
+import {
+    NEVER,
+    asapScheduler,
+    defer,
+    dematerialize,
+    finalize,
+    from,
+    materialize,
+    observeOn,
+    switchMap,
+    take,
+    throwIfEmpty,
+    type Observable,
+} from "rxjs";
+import { UnitCallError } from "../gate/calls.js";
 import type { WycoGate } from "../gate/gate.js";
+import type { Caller } from "./caller.js";
 import { codeInUse } from "./code.js";
 import type { SlotProvider } from "./slots.js";
 import type { WorkerSupervisor } from "./supervisor.js";
@@ -8,9 +24,13 @@ import { TurnQueue } from "./turns.js";
 /** So that a view that is loaded again finds the program as it left it. */
 const LINGER_MS = 5000;
 
+function isPerCall({ active }: SlotProvider): boolean {
+    return active !== null && runsPerCall(active.manifest);
+}
+
 /**
- * Runs the units in the background: those that the user switched on, and those that somebody follows.
- * Keeps each on the version in use, by following its slot. An update never switches one on. One that
+ * Runs the units in the background: those that the user switched on, and those that somebody uses. Most
+ * have one run for all, and those that take an input or give one answer have one for each call. Keeps each on the version in use, by following its slot. An update never switches one on. One that
  * was switched on and stops because it is paused starts again only if it goes on as it was.
  */
 export class ProgramRunner {
@@ -31,7 +51,12 @@ export class ProgramRunner {
         private readonly supervisor: WorkerSupervisor,
         private readonly lingerMs = LINGER_MS,
     ) {
-        gate.runUnitsWith((unitId) => this.follow(unitId));
+        gate.runUnitsWith((unitId, input, caller) =>
+            defer(() => {
+                const slot = this.slotOf(unitId);
+                return isPerCall(slot) ? this.runFor(slot, input, caller) : this.follow(unitId);
+            }),
+        );
         gate.slots$.subscribe((slot) => {
             const { unitId } = slot;
             slot.current$.subscribe((current) => {
@@ -56,6 +81,9 @@ export class ProgramRunner {
     switchOn(unitId: string): Promise<void> {
         return this.turns.run(unitId, async () => {
             const slot = this.slotOf(unitId);
+            if (isPerCall(slot)) {
+                throw new Error(`"${unitId}" only runs when something uses it`);
+            }
             this.start(slot);
             this.switchedOn.set(unitId, this.started.get(unitId)!);
         });
@@ -79,6 +107,33 @@ export class ProgramRunner {
                 finalize(() => this.leave(unitId)),
             );
         });
+    }
+
+    /**
+     * What a unit sends to one caller, in a run of its own. If an update replaces that, one that streams
+     * starts again. One that gives an answer fails instead, because it may have done something already.
+     */
+    private runFor(slot: SlotProvider, input: unknown, caller?: Caller): Observable<unknown> {
+        const { unitId, active } = slot;
+        const givesAnswer = active?.manifest.output?.shape === "request";
+        const values$ = slot.current$.pipe(
+            // Later, because an update that the caller doesn't fit ends the caller first
+            observeOn(asapScheduler),
+            switchMap((_, index) => {
+                if (givesAnswer && index > 0) {
+                    throw new UnitCallError("UNIT_FAILED", `"${unitId}" was updated before it answered`);
+                }
+                const code = slot.current && codeInUse(slot);
+                return code ? this.supervisor.run$(slot, code, input, caller).pipe(materialize()) : NEVER;
+            }),
+            dematerialize(),
+        );
+        return givesAnswer
+            ? values$.pipe(
+                  take(1),
+                  throwIfEmpty(() => new UnitCallError("UNIT_FAILED", `"${unitId}" ended without an answer`)),
+              )
+            : values$;
     }
 
     private leave(unitId: string): void {
@@ -133,6 +188,10 @@ export class ProgramRunner {
             // Not before this: the unit may have been removed or paused while the old program stopped
             const key = slot.current?.key;
             if (key === undefined) {
+                return;
+            }
+            if (isPerCall(slot)) {
+                this.switchedOn.delete(unitId);
                 return;
             }
             if (wasRunning || this.switchedOn.get(unitId) === key) {

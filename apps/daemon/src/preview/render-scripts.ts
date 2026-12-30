@@ -37,6 +37,8 @@ export interface Measured {
     /** Text that is hard to read against its background. */
     faint: string[];
     errors: string[];
+    /** Of all that it shows, in pixels. The shell sizes tiles by it. */
+    height: number;
     /** The view scrolls sideways. */
     wide: boolean;
     /** Charts that were not drawn at all, because their container has no size. */
@@ -45,6 +47,11 @@ export interface Measured {
     stacked: StackedColumns[];
     overlaps: OverlappingTexts[];
 }
+
+/** What `PROBE` answers to a click. */
+export type Clicked =
+    | { /** How many have this name. The first one was clicked. */ count: number }
+    | { problem: string; /** What could be clicked instead. */ names?: string[] };
 
 /** Runs in the view's frame before its bundle: collects errors, and measures on request. */
 export const PROBE = `(() => {
@@ -417,6 +424,51 @@ export const PROBE = `(() => {
         return stacked;
     };
 
+    // Clicks
+
+    const CONTROLS = [
+        "button, a, summary, label, select, input:not([type=hidden])",
+        "[role=button], [role=link], [role=tab], [role=switch], [role=checkbox], [role=radio], [role=menuitem], [role=option]",
+    ].join(", ");
+
+    const plain = (text) => (text ?? "").replace(/\\s+/g, " ").trim();
+
+    // By what people see or hear of it
+    const namesOf = (el) => {
+        const written = el.matches("input") ? [el.placeholder, el.type === "button" ? el.value : ""] : [el.innerText];
+        return [el.getAttribute("aria-label"), ...written, el.title].map(plain).filter(Boolean);
+    };
+
+    const isShown = (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden";
+
+    const click = (name) => {
+        const root = document.getElementById("root");
+        const wanted = plain(name).toLowerCase();
+        const isNamed = (el) => namesOf(el).some((own) => own.toLowerCase() === wanted);
+
+        const controls = [...root.querySelectorAll(CONTROLS)].filter(isShown);
+        let found = controls.filter(isNamed);
+        if (found.length === 0) {
+            // Anything can be made to react to a click. The innermost one passes it on
+            found = [...root.querySelectorAll("*")].filter((el) => {
+                return isShown(el) && isNamed(el) && ![...el.children].some(isNamed);
+            });
+        }
+        if (found.length === 0) {
+            const names = [...new Set(controls.map((el) => namesOf(el)[0]).filter(Boolean))];
+            return { problem: "Nothing shown has this name.", names: names.slice(0, 30) };
+        }
+
+        const [el] = found;
+        // The name can be that of a part of a button, and a label stands for its input
+        const control = el.closest(CONTROLS);
+        if ((control?.control ?? control)?.matches(":disabled")) {
+            return { problem: "It is disabled." };
+        }
+        el.click();
+        return { count: found.length };
+    };
+
     // Report
 
     const measure = () => {
@@ -429,6 +481,7 @@ export const PROBE = `(() => {
             other: count("canvas, img, input, button, progress, meter, select, textarea"),
             faint: findFaintText(root),
             errors: [...new Set(errors)],
+            height: Math.ceil(root.getBoundingClientRect().height),
             wide: document.documentElement.scrollWidth > innerWidth + 1,
             missingCharts: count(".recharts-responsive-container") - count(".recharts-surface"),
             stacked: findStacked(root),
@@ -438,8 +491,9 @@ export const PROBE = `(() => {
 
     addEventListener("message", (event) => {
         if (event.data && event.data.type === "wyco:probe") {
-            const reply = { type: "wyco:probed", id: event.data.id, result: measure() };
-            event.source.postMessage(reply, "*");
+            const { id, clickOn } = event.data;
+            const result = clickOn === undefined ? measure() : click(clickOn);
+            event.source.postMessage({ type: "wyco:probed", id, result }, "*");
         }
     });
 })();`;
@@ -490,13 +544,13 @@ export const HOST = `(({ doc, bundle, props, data, width }) => {
     // Calls from the view
 
     const { port1: port, port2: viewPort } = new MessageChannel();
-    const called = new Set();
+    const calls = [];
     const cancelled = new Set();
     const timesCalled = {};
 
     const answer = (request) => {
         const id = request.capability_id;
-        called.add(id);
+        calls.push({ id, input: request.input });
 
         const send = (message, delay) => {
             setTimeout(() => {
@@ -553,7 +607,7 @@ export const HOST = `(({ doc, bundle, props, data, width }) => {
 
     let probes = 0;
 
-    const probe = () => new Promise((resolve) => {
+    const probe = (request) => new Promise((resolve) => {
         const id = ++probes;
 
         addEventListener("message", function onReply(event) {
@@ -566,10 +620,10 @@ export const HOST = `(({ doc, bundle, props, data, width }) => {
             }
 
             removeEventListener("message", onReply);
-            resolve({ ...event.data.result, called: [...called] });
+            resolve({ ...event.data.result, calls });
         });
 
-        iframe.contentWindow.postMessage({ type: "wyco:probe", id }, "*");
+        iframe.contentWindow.postMessage({ type: "wyco:probe", id, ...request }, "*");
     });
 
     globalThis.wycoCheck = {
@@ -580,6 +634,8 @@ export const HOST = `(({ doc, bundle, props, data, width }) => {
             iframe.style.width = next + "px";
         },
         measure: () => Promise.race([left, probe()]),
+        click: (clickOn) => Promise.race([left, probe({ clickOn })]),
+        place: () => iframe.getBoundingClientRect().toJSON(),
     };
 
     return loaded;

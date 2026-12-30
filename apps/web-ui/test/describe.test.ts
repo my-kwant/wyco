@@ -1,11 +1,19 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { CapabilityDescriptor, ConfirmationMode, DecisionRecord, UnitManifest } from "@wyco/core";
+import type {
+    AskReason,
+    CapabilityDescriptor,
+    ConfirmationMode,
+    DecisionRecord,
+    UnitManifest,
+} from "@wyco/core";
 import type { RevisionSummary, UnitAccess, UnitSummary } from "../src/api.ts";
 import {
     accessOrigin,
+    askRules,
     capabilitiesOf,
     changeLines,
+    dependsOnCaller,
     diffGrants,
     disclose,
     factsOf,
@@ -22,6 +30,7 @@ import {
     sinceRead,
     whoDecided,
     whyClosed,
+    withUnasked,
     withUnits,
 } from "../src/describe.ts";
 
@@ -68,6 +77,7 @@ const use = (over: Partial<UnitAccess> = {}): UnitAccess => ({
     output_schema: {},
     tier: "full",
     shows: { reduce: "full" },
+    reasons: [],
     asks: "none",
     ...over,
 });
@@ -87,8 +97,8 @@ const unit = (id: string, over: Partial<UnitSummary> = {}): UnitSummary =>
         decided_with: [],
         approval_digest: "",
         paused_by: [],
-        approval_lost: false,
         last_update_declined: false,
+        escalation_reasons: [],
         ...over,
     }) as UnitSummary;
 
@@ -200,8 +210,6 @@ describe("disclosure descriptions", () => {
     it("says why a unit doesn't work, unless it does or the user can still decide", () => {
         const closed = (over: Partial<UnitSummary>) => whyClosed(unit("a", over));
         assert.match(closed({})!, /isn't finished/);
-        assert.match(closed({ approval_lost: true })!, /no longer has a record of what you allowed/);
-        assert.match(closed({ approval_lost: true, last_update_declined: true })!, /You declined/);
         assert.match(closed({ paused_by: ["It wipes now"], last_update_declined: true })!, /is paused.*It wipes now/);
         assert.equal(closed({ approved_manifest: manifest({}) }), null);
         assert.equal(closed({ decided_with: ["a"] }), null);
@@ -242,6 +250,15 @@ describe("disclosure descriptions", () => {
         assert.match(reviewLine([added]), /is waiting for your approval/);
         assert.match(reviewLine([added, known]), /want different access/);
         assert.match(reviewLine([known, paused]), /are paused/);
+
+        const recoded = unit("d", {
+            approved_manifest: manifest({}),
+            escalation_reasons: ["New code, and you aren't asked before private data is sent out"],
+        });
+        assert.match(reviewLine([recoded]), /has new code/);
+        assert.match(reviewLine([recoded, added]), /want different access/);
+        const wider = { ...recoded, escalation_reasons: [...recoded.escalation_reasons, "Added new capability"] };
+        assert.match(reviewLine([wider]), /wants different access/);
     });
 
     it("keeps the words of agents and sources inside their quotation marks", () => {
@@ -263,6 +280,58 @@ describe("disclosure descriptions", () => {
         assert.equal(reveal("a\u202eb\u200bc"), "a⟨U+202E⟩b⟨U+200B⟩c");
         assert.equal(reveal("x\u{E0041}"), "x⟨U+E0041⟩");
         assert.equal(reveal("Zoë 你好 🎉\n\tok"), "Zoë 你好 🎉\n\tok");
+    });
+});
+
+describe("what wyco asks about before the calls of a unit", () => {
+    const access = [
+        use({ id: "bank.read", reasons: [] }),
+        use({ id: "cloud.wipe", reasons: ["sensitive", "untrusted", "destructive"], asks: "typed_confirm" }),
+        use({ id: "home.light", reasons: ["untrusted", "confirm"], asks: "per_invocation" }),
+    ];
+
+    it("has one entry for each reason, with the calls it is about", () => {
+        assert.deepEqual(askRules(access, ["untrusted"]), [
+            { reason: "untrusted", ids: ["cloud.wipe", "home.light"], isAsked: false },
+            { reason: "sensitive", ids: ["cloud.wipe"], isAsked: true },
+            { reason: "destructive", ids: ["cloud.wipe"], isAsked: true },
+            { reason: "confirm", ids: ["home.light"], isAsked: true },
+        ]);
+        assert.deepEqual(askRules([use()], []), []);
+    });
+
+    it("shows what each call would still ask", () => {
+        const wants = manifest({ "home.light": { tier: "full", confirm: "per_invocation" } });
+        const asks = (...unasked: AskReason[]) => withUnasked(access, wants, unasked).map((shown) => shown.asks);
+        const [no, yes, typed] = ["none", "per_invocation", "typed_confirm"];
+        assert.deepEqual(asks(), [no, typed, yes]);
+        assert.deepEqual(asks("untrusted"), [no, typed, yes]);
+        assert.deepEqual(asks("untrusted", "destructive", "confirm"), [no, yes, no]);
+        assert.deepEqual(asks("untrusted", "destructive", "sensitive"), [no, no, yes]);
+    });
+
+    it("depends on the caller where a run could pass on what the caller read", () => {
+        const shared: UnitManifest = { purpose: "", runs: "background", uses: {} };
+        const perCall: UnitManifest = { ...shared, input: {} };
+        const [read, search] = [cap(), cap({ labels: ["external"] })];
+        const light = cap({ labels: [], effect: "mutating" });
+
+        assert.deepEqual([read, search, light].map((used) => dependsOnCaller(perCall, used, "none")), [
+            false,
+            true,
+            true,
+        ]);
+        assert.equal(dependsOnCaller(perCall, light, "per_invocation"), false);
+        assert.equal(dependsOnCaller(shared, light, "none"), false);
+    });
+
+    it("is not a change of access by itself", () => {
+        const uses = manifest({ "home.light": { tier: "full" } });
+        const [before, after] = [["untrusted"], ["untrusted", "sensitive"]].map((reasons) => [
+            use({ id: "home.light", reasons: reasons as AskReason[], asks: "per_invocation" }),
+        ]);
+        const { grants } = diffGrants(uses, uses, { before: before!, after: after! });
+        assert.deepEqual(grants.map(({ change }) => change), ["same"]);
     });
 });
 
@@ -365,6 +434,16 @@ describe("Saying who decided (M7)", () => {
         assert.deepEqual(say({}), { who: "name of unit", lines: ["Update 3"] });
         const asked = say({ actor: "user", actor_id: "user", requested_by: { actor: "unit", actor_id: "unit" } });
         assert.deepEqual(asked.lines, ["Requested by name of unit", "Update 3"]);
+    });
+
+    it("says when a call wasn't asked about, and what the user chose", () => {
+        const details = (...unasked: AskReason[]) => ({ details: { unasked } });
+        assert.deepEqual(say(details("untrusted")).lines, ["You switched its question off", "Update 3"]);
+        const user = { actor: "user" as const, actor_id: "user", trace: undefined };
+        const chosen = say({ ...user, ...details("destructive", "confirm") }).lines;
+        assert.equal(chosen.length, 2);
+        assert.match(chosen[0]!, /^No longer asks about: Actions/);
+        assert.deepEqual(say({ ...user, ...details() }).lines, ["Asks about everything again"]);
     });
 
     it("gives only the ID if it can't tell which unit had it", () => {

@@ -1,0 +1,204 @@
+import assert from "node:assert/strict";
+import { after, describe, it } from "node:test";
+import {
+    DaemonAuth,
+    RenderChecker,
+    USER,
+    WycoGate,
+    createDaemonApp,
+    findBrowser,
+    type TrialReport,
+} from "../../dist/exports.js";
+import { view } from "../helpers.ts";
+
+const needsBrowser = { skip: !findBrowser() && "Chrome is not installed", concurrency: 3 };
+
+const SECRET = "REAL_VALUE_71c3";
+const MODE = { type: "object", properties: { mode: { type: "string", enum: ["Movie", "Deep work"] } }, required: ["mode"] };
+
+/** What a source is asked for real. Trying a view must never add to it. */
+let calls = 0;
+const checkers: RenderChecker[] = [];
+after(async () => {
+    await Promise.all(checkers.map((checker) => checker.close()));
+    assert.equal(calls, 0);
+});
+
+/** A daemon with one view, which has a light to switch. `code` is the body of the component. */
+function setup(code?: string) {
+    const checker = new RenderChecker();
+    checkers.push(checker);
+    const gate = new WycoGate();
+    const base = {
+        server_id: "home",
+        description: "Home",
+        input_schema: { type: "object", properties: {} },
+        tiers: { full: { reduce: "full" as const } },
+        tier_order: ["full"],
+        attested: true,
+    };
+    const answer = async () => {
+        calls++;
+        return { percent: SECRET };
+    };
+    const percent = { type: "object", properties: { percent: { type: "string" } }, required: ["percent"] };
+    gate.registry.register(
+        { ...base, id: "home.light", shape: "fire", labels: [], effect: "mutating", input_schema: MODE, output_schema: {} },
+        answer,
+    );
+    gate.registry.register(
+        { ...base, id: "home.level", shape: "request", labels: ["sensitive"], effect: "none", output_schema: percent },
+        answer,
+    );
+
+    const auth = new DaemonAuth();
+    const app = createDaemonApp(gate, undefined, { auth, renderChecker: checker });
+    const post = async (route: string, body: object) => {
+        const res = await app.request(route, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${auth.agentToken}` },
+            body: JSON.stringify(body),
+        });
+        return { status: res.status, body: (await res.json()) as Record<string, any> };
+    };
+    const tryView = async (trial: object) => {
+        const { status, body } = await post("/units/mood/try", trial);
+        assert.equal(status, 200, JSON.stringify(body));
+        return body as TrialReport;
+    };
+
+    gate.planUnits({ units: { mood: view({ "home.light": {}, "home.level": {} }, { input: MODE }) } });
+    if (code) {
+        gate.saveDraft(
+            "mood",
+            `import { useEffect, useState } from "react";
+import { level, light } from "@wyco/home";
+export default function V(p: Input) {
+    const [on, setOn] = useState("");
+    ${code}
+}`,
+        );
+    }
+    return { gate, post, tryView };
+}
+
+const tryOut = (code: string, trial: object) => setup(code).tryView(trial);
+
+const MODES = `
+    const set = (mode: "Movie" | "Deep work") => () => { light({ mode }).then(() => setOn(mode)); };
+    return <div>
+        <h2>{on ? on + " is on" : "Choose a mode"}</h2>
+        <button onClick={set("Movie")}>Movie</button>
+        <button onClick={set("Deep work")}>Deep work</button>
+        <button disabled={!on} onClick={() => setOn("")}>Off</button>
+    </div>;`;
+
+describe("Trying a view", needsBrowser, () => {
+    it("says what each click called, and which text came and went", async () => {
+        const { status, text, called, clicks } = await tryOut(MODES, { clicks: ["Deep work", "off"] });
+        assert.deepEqual([status, called], ["ok", []]);
+        assert.match(text!, /^Choose a mode\n/);
+        assert.deepEqual(clicks, [
+            {
+                click: "Deep work",
+                calls: [{ id: "home.light", input: { mode: "Deep work" } }],
+                shows: ["Deep work is on"],
+                no_longer_shows: ["Choose a mode"],
+            },
+            { click: "off", shows: ["Choose a mode"], no_longer_shows: ["Deep work is on"] },
+        ]);
+    });
+
+    it("stops at what can't be clicked, and says what can", async () => {
+        const { status, clicks } = await tryOut(MODES, { clicks: ["Party", "Movie"] });
+        assert.equal(status, "ok", "a wrong label is no fault of the view");
+        assert.deepEqual(clicks, [
+            { click: "Party", problem: "Nothing shown has this name.", names: ["Movie", "Deep work", "Off"] },
+        ]);
+
+        const problem = "It is disabled.";
+        const disabled = await tryOut(MODES, { clicks: ["Off"] });
+        assert.deepEqual(disabled.clicks, [{ click: "Off", problem }]);
+        const part = await tryOut(`return <button disabled><b>Off</b> for now</button>;`, { clicks: ["Off"] });
+        assert.deepEqual(part.clicks, [{ click: "Off", problem }]);
+    });
+
+    it("finds a thing by its label, its accessible name, or the text that reacts", async () => {
+        const { clicks } = await tryOut(
+            `return <div>
+                <label><input type="checkbox" onChange={(e) => setOn(String(e.target.checked))} /> Repeat  it</label>
+                <button aria-label="Next song" onClick={() => setOn("next")}>⏭</button>
+                <ul>{["One", "Two"].map((row) => <li key={row} onClick={() => setOn(row)}><b>{row}</b></li>)}</ul>
+                {["a", "b"].map((row) => <button key={row} onClick={() => setOn("removed " + row)}>Remove</button>)}
+                <p>State: {on}</p>
+            </div>;`,
+            { clicks: ["Repeat it", "Next song", "Two", "Remove"] },
+        );
+        assert.deepEqual(
+            clicks!.map(({ shows }) => shows),
+            [["State: true"], ["State: next"], ["State: Two"], ["State: removed a"]],
+        );
+        assert.match(clicks![3]!.note!, /^2 things have this name/);
+    });
+
+    it("says so when a click does nothing", async () => {
+        const { status, clicks } = await tryOut(`return <button>Start</button>;`, { clicks: ["Start"] });
+        assert.deepEqual([status, clicks], ["ok", [{ click: "Start", note: "No text changed, and nothing was called." }]]);
+    });
+
+    it("reports what goes wrong only after a click", async () => {
+        const crash = await tryOut(
+            `if (on) throw new Error("no such mode"); return <button onClick={() => setOn("x")}>Start</button>;`,
+            { clicks: ["Start", "Start"] },
+        );
+        assert.equal(crash.status, "broken");
+        assert.deepEqual(crash.clicks![0], { click: "Start", no_longer_shows: ["Start"], errors: ["no such mode"] });
+        assert.equal(crash.clicks![1]!.problem, "Nothing shown has this name.");
+        assert.match(crash.problems!.join(), /Error: no such mode[\s\S]*Nothing is visible/);
+
+    });
+
+    it("reports a view that a click stops or leaves", async () => {
+        const loop = await tryOut(`return <button onClick={() => { for (;;) {} }}>Start</button>;`, { clicks: ["Start"] });
+        assert.match(loop.problems!.join(), /stopped responding/);
+        const left = await tryOut(`return <a href="https://example.com/">Read more</a>;`, { clicks: ["Read more"] });
+        assert.match(left.problems!.join(), /tried to open another page/);
+    });
+
+    it("takes a picture of the view after the last click, and only if asked", async () => {
+        const code = `return <button style={{ height: on ? 500 : 50 }} onClick={() => setOn("x")}>Grow</button>;`;
+        const sizeOf = ({ screenshot }: TrialReport) => {
+            const png = Buffer.from(screenshot!, "base64");
+            assert.equal(png.subarray(1, 4).toString(), "PNG");
+            return [png.readUInt32BE(16), png.readUInt32BE(20)];
+        };
+        const [width, height] = sizeOf(await tryOut(code, { screenshot: true }));
+        const [sameWidth, higher] = sizeOf(await tryOut(code, { screenshot: true, clicks: ["Grow"] }));
+        assert.ok(width! > 400 && sameWidth === width, `${width} and ${sameWidth}`);
+        assert.ok(height! < 300 && higher! > 500, `${height} and ${higher}`);
+        assert.ok(!("screenshot" in (await tryOut(code, {}))));
+    });
+
+    it("holds nothing real: neither data nor what the user has the view opened with", async () => {
+        const { gate, tryView } = setup(
+            `useEffect(() => { const s = level({}).subscribe((l) => setOn(l.percent)); return () => s.unsubscribe(); }, []);
+            return <p>{p.mode} {on}</p>;`,
+        );
+        assert.equal(gate.updateInput({ unitId: "mood", input: { mode: "Deep work" }, by: USER }).status, "ok");
+        const { text, called } = await tryView({ sample_data: { "home.level": { percent: "40" } } });
+        assert.deepEqual([text, called], ["Movie 40", ["home.level"]]);
+    });
+
+    it("tries code that was refused, and says why it can't", async () => {
+        const { post } = setup();
+        const diagnostics = async () => (await post("/units/mood/try", {})).body.diagnostics.join();
+        assert.equal(await diagnostics(), "It has no code yet.");
+
+        const source = `export default function V() { return <p>{nothing}</p>; }`;
+        assert.equal((await post("/units/source", { units: { mood: { source } } })).body.kept, true);
+        assert.match(await diagnostics(), /Cannot find name 'nothing'/);
+
+        assert.equal((await post("/units/none/try", {})).status, 404);
+        assert.equal((await post("/units/mood/try", { clicks: Array(11).fill("x") })).status, 400);
+    });
+});

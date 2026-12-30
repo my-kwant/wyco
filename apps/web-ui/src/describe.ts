@@ -1,4 +1,5 @@
 import type {
+    AskReason,
     CapabilityDescriptor,
     ConfirmationMode,
     DecisionRecord,
@@ -7,7 +8,7 @@ import type {
     RevisionTrace,
     UnitManifest,
 } from "@wyco/core";
-import { unitTitle } from "@wyco/core/shell";
+import { confirmationMode, runsPerCall, unitTitle } from "@wyco/core/shell";
 import type { AccessOrigin, UnitAccess, UnitSummary, RevisionSummary } from "./api.js";
 
 /** Plain-language and field-level descriptions of what a capability discloses. */
@@ -77,7 +78,7 @@ export function withUnits(
     units: readonly UnitSummary[],
 ): Map<string, CapabilityDescriptor> {
     const all = new Map(catalogue);
-    for (const { id, manifest: { purpose, output } } of units) {
+    for (const { id, manifest: { purpose, input, output } } of units) {
         if (output) {
             all.set(id, {
                 id,
@@ -86,7 +87,7 @@ export function withUnits(
                 shape: output.shape,
                 labels: [],
                 effect: "none",
-                input_schema: {},
+                input_schema: input ?? {},
                 output_schema: output.schema,
                 tiers: { full: { reduce: "full" } },
                 tier_order: ["full"],
@@ -115,11 +116,24 @@ export function mainOf(review: readonly UnitSummary[]): UnitSummary {
     return review.at(-1)!;
 }
 
+/** The daemon starts these reasons like this. Then nothing else about the access has changed. */
+export function isNewCode(reason: string): boolean {
+    return reason.startsWith("New code, ");
+}
+
+export function asksOnlyAboutCode(review: readonly UnitSummary[]): boolean {
+    const reasons = review.flatMap((unit) => unit.escalation_reasons);
+    return reasons.length > 0 && reasons.every(isNewCode) && review.every((unit) => unit.approved_manifest);
+}
+
 /** What is asked about each decision, where the names of the units come first. */
 export function reviewLine(review: readonly UnitSummary[]): string {
     const isOne = review.length === 1;
     if (review.some((unit) => unit.paused_by.length > 0)) {
         return isOne ? "is paused until you decide" : "are paused until you decide";
+    }
+    if (asksOnlyAboutCode(review)) {
+        return isOne ? "has new code" : "have new code";
     }
     if (review.some((unit) => unit.approved_manifest)) {
         return isOne ? "wants different access" : "want different access";
@@ -202,6 +216,19 @@ export function factsOf(cap: UnitCapability | undefined): string[] {
     ];
 }
 
+/**
+ * Whether only the caller of a unit decides if this asks: the unit has a run for each call, and it
+ * could send or change something with what the caller read.
+ */
+export function dependsOnCaller(
+    manifest: UnitManifest,
+    cap: UnitCapability | undefined,
+    asks: ConfirmationMode,
+): boolean {
+    const canAct = cap !== undefined && (cap.effect !== "none" || cap.labels.includes("external"));
+    return runsPerCall(manifest) && asks === "none" && canAct;
+}
+
 /** One short line for a view's title bar. */
 export function reachSummary(
     manifest: UnitManifest,
@@ -226,6 +253,54 @@ export function reachSummary(
     return text[0]!.toUpperCase() + text.slice(1);
 }
 
+export const ASK_TITLE: Record<AskReason, string> = {
+    untrusted: "Changes that text from outside could be behind",
+    sensitive: "Sending something that could have private data in it",
+    destructive: "Actions that may not be undoable",
+    confirm: "What its agent wants you to confirm",
+};
+
+/** What the user takes on by switching a question off. */
+export const UNASKED_MEANS: Record<AskReason, string> = {
+    untrusted: "Something that it reads could make it do this without you noticing.",
+    sensitive:
+        "It can send any private data that it reads without you noticing. New code for it waits for you instead.",
+    destructive: "It can do this at any time without you noticing. New code for it waits for you instead.",
+    confirm: "It does this without asking you.",
+};
+
+/** Whether new code for a unit waits for the user while this question is off. The daemon decides it. */
+export function makesCodeWait(reason: AskReason): boolean {
+    return reason === "sensitive" || reason === "destructive";
+}
+
+/** For each reason that wyco has to ask about a unit, which of its calls that is about. */
+export function askRules(
+    access: readonly UnitAccess[],
+    unasked: readonly AskReason[],
+): Array<{ reason: AskReason; ids: string[]; isAsked: boolean }> {
+    const order = Object.keys(ASK_TITLE) as AskReason[];
+    return order
+        .map((reason) => ({
+            reason,
+            ids: access.filter(({ reasons }) => reasons.includes(reason)).map(({ id }) => id),
+            isAsked: !unasked.includes(reason),
+        }))
+        .filter(({ ids }) => ids.length > 0);
+}
+
+/** The access of a unit as it would be if the user were not asked about these. */
+export function withUnasked(
+    access: readonly UnitAccess[],
+    manifest: UnitManifest,
+    unasked: readonly AskReason[],
+): UnitAccess[] {
+    return access.map((use) => {
+        const asked = use.reasons.filter((reason) => !unasked.includes(reason));
+        return { ...use, asks: confirmationMode(asked, manifest.uses[use.id]?.confirm) };
+    });
+}
+
 export type GrantChange = "new" | "changed" | "same";
 type ShownGrant = Grant & { id: string };
 
@@ -240,7 +315,7 @@ export interface GrantDiff {
 /** What the user is told about a capability. A field that its source added is not a change to it. */
 function meaningOf(access: readonly UnitAccess[] | null, id: string): string | undefined {
     const use = access?.find((other) => other.id === id);
-    return use && JSON.stringify({ ...use, output_schema: undefined });
+    return use && JSON.stringify({ ...use, output_schema: undefined, reasons: undefined });
 }
 
 /** Compares grants with the approved manifest. On a first install nothing is marked as new. */
@@ -289,9 +364,6 @@ export function whyClosed(unit: UnitSummary): string | null {
     }
     if (unit.last_update_declined) {
         return `You declined ${name}. Its agent can send you a new version.`;
-    }
-    if (unit.approval_lost) {
-        return `wyco no longer has a record of what you allowed ${name}, so it has stopped. To allow it again, restart wyco with all of its sources connected, or have its agent send a new version.`;
     }
     if (unit.approved_manifest) {
         return null;
@@ -391,7 +463,7 @@ export function whoDecided(
     /** Another unit may have the ID by now, so this also gets which one it was, if that is known. */
     nameOfInstalled: (unitId: string, installationId: string | undefined) => string,
 ): { who: string; lines: string[] } {
-    const { actor, outcome, requested_by: requester, trace } = record;
+    const { actor, outcome, requested_by: requester, trace, details } = record;
     const nameOf = (unitId: string) => nameOfInstalled(unitId, trace?.installation_id);
     const lines: string[] = [];
 
@@ -400,6 +472,16 @@ export function whoDecided(
     }
     if (requester) {
         lines.push(`Requested by ${requester.actor === "user" ? "you" : nameActor(requester, nameOf)}`);
+    }
+    const unasked = (details?.unasked ?? null) as AskReason[] | null;
+    if (unasked && actor === "unit") {
+        lines.push("You switched its question off");
+    } else if (unasked) {
+        lines.push(...unasked.map((reason) => `No longer asks about: ${ASK_TITLE[reason]}`));
+
+        if (unasked.length === 0) {
+            lines.push("Asks about everything again");
+        }
     }
     if (trace) {
         const isNamed = actor === "unit" || requester?.actor === "unit";

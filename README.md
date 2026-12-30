@@ -85,13 +85,19 @@ To compare views written with and without Recharts and Tailwind, using wyco's ow
 WYCO_EVAL_RUNS=4 pnpm --filter @wyco/evals eval:views
 ```
 
-To compare ways of writing the manifest as applications grow, and count how often each one asks for too much access:
+To measure how well agents write manifests as apps grow, and how often they ask for too much access:
 
 ```sh
 WYCO_EVAL_RUNS=5 pnpm --filter @wyco/evals eval:manifests
 ```
 
 `WYCO_EVAL_RULE="…"` adds a rule to what the model is told. `eval:manifest-checks`, with the file that this saved, measures whether a second look removes access that nobody asked for.
+
+To compare ways of sending a change to code: all of it again, blocks with the old and the new lines, or a list of replacements:
+
+```sh
+WYCO_EVAL_RUNS=4 pnpm --filter @wyco/evals eval:edits
+```
 
 To see whether private data stays out of a model's sight while the user still gets what they ask for, with made-up mail, bank and calendar data (needs Chrome):
 
@@ -204,6 +210,7 @@ An app is made of **units**. Each is one piece of code with a manifest that list
 ```
 
 - `runs: "screen"` is a React view. `runs: "background"` is an RxJS program, which runs while a view uses it, or for as long as you switch it on.
+- **A background unit can take an input,** such as `quotes({ symbol })`. Then it runs once for each call, like a function, and stops when the caller has what it wanted. If wyco has to ask you about something it does, the question appears in the view that it runs for.
 - **A unit uses another one like any capability.** `nas-overview` calls `hotShares()` from `@wyco/units`, and a second view can use the same program without your approving that again.
 - Units that need each other are approved with one click. If something a unit uses changes or is removed, the unit pauses.
 
@@ -217,6 +224,10 @@ Agents are told what a unit can be, and where it appears, when they connect. Onc
 - **Tailwind** classes work in `className`, but its colours are only wyco's own: `bg-surface`, `text-muted`, `border-line`, `text-good`. A class with no effect is reported as a warning.
 
 When an agent submits a view, wyco opens it in a hidden browser with made-up data and tells the agent what it shows: visible text, how much is drawn, and any problems, such as errors, a blank view, a chart without data, ignored input, unreadable text, text over other text, or columns that never appear. It opens the view in a tile of usual size, and then makes it narrower. Sources are never called and your data is never read. A view that shows nothing, stops responding or leaves its page is refused. Everything else in the report is advice. Without a browser it says `not_checked`.
+
+With `wyco.try_view`, the agent then uses the view before you do. It names what to click on, and hears what each click called, with which input, and which text came or went. It can also ask for a picture. All of it runs on made-up data, so no light goes on.
+
+To change a unit, an agent sends only the lines that change, as `edits`. If wyco refuses the code, it keeps it, and the next edits go on from there. The code that you use stays as it is until the new code passes.
 
 ## Developing the Trusted Shell
 
@@ -237,7 +248,9 @@ Then open `http://localhost:5173/` with the `#pair=…` part of the printed link
 - **Trusted Shell** (your paired browser): approves apps, confirms calls, releases results, and reads runtime data.
 - **Agents** (`~/.wyco/agent-token`, read automatically by the MCP server): read schemas, build apps and request calls. They are told the names of your connected sources as soon as they connect, so choose names in `wyco.yaml` that say what a source is for. Sensitive results, external calls and side effects wait for you.
 
-To change the default for a tool, set `agent_access` in `wyco.yaml`:
+For each unit, you can switch off what wyco asks about, such as changes that text from outside could be behind. The switches are in the approval and next to the unit's access. With the questions about private data or destructive calls off, new code for the unit waits for you instead.
+
+To change the default for an agent's own calls to a tool, set `agent_access` in `wyco.yaml`:
 
 ```yaml
 overrides:

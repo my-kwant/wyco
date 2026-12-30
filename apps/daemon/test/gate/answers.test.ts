@@ -39,8 +39,8 @@ function setup(over: Partial<CapabilityDescriptor>, shows: DisclosureTierSpec, i
     );
     install(gate, { board: view({ "t.call": { tier: "granted" } }) });
 
-    const params = { sessionId: gate.openSession("board").id, capabilityId: "t.call", input: {} };
-    const whyHeld = () => gate.listShellErrors().map(({ message }) => /answer[^ ]* is .*/.exec(message)?.[0]);
+    const params = { sessionId: gate.calls.openSession("board").id, capabilityId: "t.call", input: {} };
+    const whyHeld = () => gate.calls.listShellErrors().map(({ message }) => /answer[^ ]* is .*/.exec(message)?.[0]);
     return { gate, params, whyHeld };
 }
 
@@ -62,7 +62,7 @@ describe("an answer in another form than was approved", () => {
     for (const [name, output_schema, shows, answer, why] of cases) {
         it(`is held back: ${name}`, async () => {
             const { gate, params, whyHeld } = setup({ output_schema }, shows, async () => answer);
-            const result = await gate.invokeAsUnit(params);
+            const result = await gate.calls.invokeAsUnit(params);
 
             assert.deepEqual([result.status, result.code, result.signal], ["error", "ANSWER_HELD", undefined]);
             assert.doesNotMatch(String(result.message), /usedPct|owner|zoë/);
@@ -77,7 +77,7 @@ describe("an answer in another form than was approved", () => {
             return () => (isStopped = true);
         });
         const { gate, params } = setup({ shape: "stream", output_schema: NUMBER }, FULL, () => values$);
-        const call = gate.callAsUnit(params);
+        const call = gate.calls.callAsUnit(params);
         assert.ok(call.status === "ok");
 
         const got: unknown[] = [];
@@ -96,13 +96,13 @@ describe("an answer in another form than was approved", () => {
         const output_schema = object({ ok: { type: "boolean" } });
         const { gate, params } = setup({ effect: "destructive", output_schema }, FULL, act);
 
-        const { request_id: confirmationId } = await gate.invokeAsUnit(params);
+        const { request_id: confirmationId } = await gate.calls.invokeAsUnit(params);
         await gate.decideRequest(confirmationId!, "confirmation", "approve", "t.call");
-        const result = await gate.invokeAsUnit({ ...params, confirmationId });
+        const result = await gate.calls.invokeAsUnit({ ...params, confirmationId });
         assert.match(String(result.message), /did run/);
         assert.equal(runs, 1);
 
-        assert.equal((await gate.invokeAsUnit({ ...params, confirmationId })).status, "awaiting_approval");
+        assert.equal((await gate.calls.invokeAsUnit({ ...params, confirmationId })).status, "awaiting_approval");
         assert.equal(runs, 1);
     });
 
@@ -110,16 +110,16 @@ describe("an answer in another form than was approved", () => {
         // The list grows, so the fault is in another place each time
         const values: unknown[] = [];
         const { gate, params } = setup({ output_schema: listOf(NUMBER) }, FULL, async () => [...values, "x"]);
-        await gate.invokeAsUnit(params);
+        await gate.calls.invokeAsUnit(params);
         values.push(1);
-        await gate.invokeAsUnit(params);
-        assert.deepEqual(gate.listShellErrors().map(({ unit_id: id }) => id), ["board"]);
+        await gate.calls.invokeAsUnit(params);
+        assert.deepEqual(gate.calls.listShellErrors().map(({ unit_id: id }) => id), ["board"]);
     });
 
     it("still reaches an agent that calls the source itself", async () => {
         const { gate } = setup({ output_schema: NUMBER }, FULL, async () => "x");
         const call = { capabilityId: "t.call", channel: "agent" as const, input: {}, purpose: "" };
-        assert.equal((await gate.invokeAsAgent(call)).signal?.value, "x");
+        assert.equal((await gate.calls.invokeAsAgent(call)).signal?.value, "x");
     });
 });
 
@@ -146,8 +146,8 @@ describe("an answer that ordinary sources give", () => {
     for (const [name, output_schema, shows, answer, passedOn] of cases) {
         it(`is passed on if it ${name}`, async () => {
             const { gate, params } = setup({ output_schema }, shows, async () => answer);
-            assert.deepEqual((await gate.invokeAsUnit(params)).signal?.value, passedOn);
-            assert.deepEqual(gate.listShellErrors(), []);
+            assert.deepEqual((await gate.calls.invokeAsUnit(params)).signal?.value, passedOn);
+            assert.deepEqual(gate.calls.listShellErrors(), []);
         });
     }
 });

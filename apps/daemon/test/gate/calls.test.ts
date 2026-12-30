@@ -39,10 +39,10 @@ function setup(kind: Kind, invoker: CapabilityInvoker) {
     const manifest = view({ "t.call": {} });
     install(gate, { board: manifest });
 
-    const sessionId = gate.openSession("board").id;
+    const sessionId = gate.calls.openSession("board").id;
     const params = { sessionId, capabilityId: "t.call", input: {} };
     const start = () => {
-        const call = gate.callAsUnit(params);
+        const call = gate.calls.callAsUnit(params);
         assert.ok(call.status === "ok");
         return call.signal$;
     };
@@ -72,7 +72,7 @@ describe("calls of every shape", () => {
         assert.equal(stopped, 1);
 
         const leaving = new AbortController();
-        const waiting = gate.invokeAsUnit({ ...params, left: leaving.signal });
+        const waiting = gate.calls.invokeAsUnit({ ...params, left: leaving.signal });
         leaving.abort();
         assert.equal((await waiting).code, "CANCELLED");
         assert.equal(stopped, 2);
@@ -120,7 +120,7 @@ describe("calls of every shape", () => {
             const { descriptor } = gate.registry.get("t.call")!;
             const input_schema = { ...(version ? { $schema: version } : {}), type: "object", ...schema };
             gate.registry.register({ ...descriptor, input_schema }, async () => "a");
-            const { status, code } = await gate.invokeAsUnit({ ...params, input });
+            const { status, code } = await gate.calls.invokeAsUnit({ ...params, input });
             return code ?? status;
         };
 

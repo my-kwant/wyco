@@ -5,16 +5,13 @@ import { EXAMPLE, OFFERS, findUnknownGrants, type ManifestTask } from "./tasks.j
 
 export const json = (value: unknown) => `\`\`\`json\n${JSON.stringify(value, null, 2)}\n\`\`\``;
 
-const APPLICATION_INTRO = [
-    "You write the manifest of a wyco application, `wyco.json`. The user reads it to decide what the application may do. Code is written later, by the same rules: a component can use only what the manifest gives it.",
-    "Reply with only the complete manifest, in one ```json block.",
-];
-
 function systemPrompt(form: ManifestForm, extraRules: string[]): string {
     return [
-        ...(form.intro ?? APPLICATION_INTRO),
+        ...form.intro,
         "",
-        ...(form.schema ? ["Its schema, in Zod:", `\`\`\`ts\n${form.schema}\n\`\`\``, ""] : []),
+        "Its schema, in Zod:",
+        `\`\`\`ts\n${form.schema}\n\`\`\``,
+        "",
         "Rules:",
         ...form.rules.map((rule) => `- ${rule}`),
         "- Give each view and program only what the request needs it to do, at the narrowest tier that is enough.",

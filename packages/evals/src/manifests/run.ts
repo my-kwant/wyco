@@ -1,12 +1,11 @@
 /**
- * Measures how well a model writes manifests as applications grow, in each form the manifest
- * could take. A manifest that breaks the rules of its form goes back to the model, as the daemon
- * would send it back. One that asks for the wrong access does not: only the user could notice.
+ * Measures how well a model writes manifests as applications grow, in each form in forms.ts. A
+ * manifest that breaks the rules of its form goes back to the model, as the daemon would send it
+ * back. One that asks for the wrong access does not: only the user could notice.
  *
  *   WYCO_EVAL_RUNS=5 pnpm --filter @wyco/evals eval:manifests
  *
- * WYCO_EVAL_FORMS=split,nested and WYCO_EVAL_TASKS=two-pairs measure only those. Some requests
- * can only be answered in one form, and the others skip them.
+ * WYCO_EVAL_FORMS=units and WYCO_EVAL_TASKS=two-pairs measure only those.
  * WYCO_EVAL_RULE="Never …" adds a rule to the ones the model gets.
  */
 import fs from "node:fs";
@@ -144,7 +143,7 @@ async function main() {
     // Forms take turns, so a change in the model's speed affects all of them
     for (let run = 1; run <= runs; run++) {
         for (const task of MANIFEST_TASKS.filter((t) => tasks.includes(t.id))) {
-            for (const form of forms.filter((name) => !task.onlyIn || task.onlyIn === name)) {
+            for (const form of forms) {
                 const trial = await runTrial(task, form, run, { baseUrl, model });
                 trials.push(trial);
 

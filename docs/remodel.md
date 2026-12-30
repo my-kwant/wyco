@@ -1,6 +1,6 @@
 # Remodel: units, environments and runs
 
-> **Status:** proposal from discussions on 2026-12-28 and 29. Built so far are the [one rule](#labels-and-questions) for when a call asks, and [the switch](#the-switch-built) from apps to units. Where this document says "today", it means wyco before that, and line numbers are from commit `e8d7569`. [design.md](design.md) describes units in sections 1 to 6, and still plans M8 to M10 with apps.
+> **Status:** proposal from discussions on 2026-12-28 to 30. Built so far are the [one rule](#labels-and-questions) for when a call asks, [the switch](#the-switch-built) from apps to units, [inputs](#inputs-built) for background units, a choice for each unit of [what wyco asks about](#what-wyco-asks-about-built), and [edits and trying a view](#edits-and-trying-a-view-built) for agents. Where this document says "today", it means wyco before that, and line numbers are from commit `e8d7569`. [design.md](design.md) describes units in sections 1 to 6, and still plans M8 to M10 with apps.
 
 wyco ties programs to apps. A background program can't exist, be approved or be used without one, and a view and a program describe themselves in different ways. This document describes a smaller model that replaces both, and says what it would change.
 
@@ -12,6 +12,7 @@ wyco ties programs to apps. A background program can't exist, be approved or be 
 * [Labels and questions](#labels-and-questions)
 * [Approval](#approval)
 * [Files](#files)
+* [Things that apps share](#things-that-apps-share)
 * [Runs](#runs)
 * [Agents and disclosure](#agents-and-disclosure)
 * [Administrative mode](#administrative-mode)
@@ -25,6 +26,10 @@ wyco ties programs to apps. A background program can't exist, be approved or be 
 * [Before step 2, measured](#before-step-2-measured)
 * [Step 2, planned](#step-2-planned)
 * [The switch, built](#the-switch-built)
+* [What wyco asks about, built](#what-wyco-asks-about-built)
+* [Edits and trying a view, built](#edits-and-trying-a-view-built)
+* [Inputs, built](#inputs-built)
+* [Splitting the gate](#splitting-the-gate)
 * [After the switch: `asks_when` replaces `effect`](#after-the-switch-asks_when-replaces-effect)
 * [Where the ideas come from](#where-the-ideas-come-from)
 
@@ -65,7 +70,7 @@ The idea itself is as old as the design: callable programs with an input are ope
 
 ## The manifest
 
-This is the form that [step 1](#step-1-measured) measured. Its schema, with an explanation of each key, is in [forms.ts](../packages/evals/src/manifests/forms.ts).
+This is the form that [step 1](#step-1-measured) measured. Its schema, with an explanation of each key, is in [forms.ts](../packages/evals/src/manifests/forms.ts). The older forms that it was compared with are only in the history of the repository, up to commit `fb0b1bc`.
 
 ```json
 {
@@ -217,7 +222,7 @@ Phone alert                                      runs in the background
 * **The recipient has to be fixed** in the manifest. Otherwise the line says "to anyone".
 * **It appears where the path closes.** If Portfolio reads the user's holdings and gives them to Quotes, which asks Finnhub, the line belongs to Portfolio. Other callers of Quotes aren't affected.
 * **The label stays on the data.** Only this path is open, and the user can close it again.
-* **"Ask each time" is the default** for data from a private source. So every existing test of consent still holds unless the user chooses otherwise. Destructive calls never offer "Allow".
+* **"Ask each time" is the default** for data from a private source. So every existing test of consent still holds unless the user chooses otherwise. Destructive calls never offer "Allow". Since 2026-12-29 the user can switch these questions off too, for [a whole unit](#what-wyco-asks-about-built).
 * **The question shows what would be sent.** In the evaluation of `agent-capacitor`, 4 of 10 mails named who was paid, although only the total was asked for.
 
 ## Files
@@ -251,6 +256,51 @@ await tickers.write(["SPY"]);   // only at the level "write"
 * **The user's own files.** A unit asks for a name such as `document`, and the user chooses which real file is behind it. The unit never learns the file's name.
 * **Fonts.** The sandbox blocks the normal way to embed a font in CSS ([view.ts:115](../packages/core/src/view.ts#L115)). Loading one from bytes in the code works, and so do embedded images. **Tried** in Chrome.
 * **MCP resources.** MCP has addresses for things that can be listed and read, besides its tools. wyco asks sources only for their tools ([mcp-client.ts:204](../apps/daemon/src/sources/mcp-client.ts#L204)).
+
+## Things that apps share
+
+The user's idea, 2026-12-30. **Nothing here is built or tried.**
+
+A saved file, a light strip and a font pack have something in common: several apps use them, and they outlast any run. That is a **resource**. They differ in what happens if two apps use one at the same time:
+
+| Resource | At the same time |
+| --- | --- |
+| Fonts and icons | Everyone reads and nobody writes, so nothing can clash. |
+| A file | Several can write. The later one hears about it, and makes its change again on the newer value ([Files](#files)). |
+| A device, such as the light | One app is in control. |
+
+**It is a word for this document, and not for the manifest.** A file stays under `units` there, because agents did better with that form ([third measurement](#third-measurement)). A device is a source, as it is today.
+
+**One command after the other is the source's job.** Only the source knows what its device can take at once. The lighting source queues its commands. The one for the TV doesn't yet.
+
+### Control
+
+What is missing is control for a while, over many calls. Two apps that each send a pattern to the light overwrite each other every second, for as long as both run. The lighting source stops its own moving scenes when another command arrives, but it can't stop an app. It gets the name of the tool and the input, and never hears who calls. Only wyco knows both sides, so wyco has to keep track.
+
+```ts
+import { control } from "@wyco/lighting";
+
+control().pipe(switchMap((mine) => (mine ? pattern$ : NEVER)));
+```
+
+* **Being in control is a stream.** Listening asks for control, and leaving gives it back. A run that crashes, is closed or is updated ends, and its control with it. So nothing can stay locked.
+* **The manifest needs no new word.** `lighting.control` is one more entry in `uses`, and the approval says "Can take over the light".
+* **The source says that it has one holder,** or the user does in `wyco.yaml`, for a source that someone else made. wyco then adds `control` to what the source offers. A source with several lights takes which one as the input.
+* **The holder is the open view, or the program that all share.** A run that works for a view uses the view's control, as its questions appear there too.
+* **An app that loses control hears `false`.** Until it hears `true` again, its calls that change the device are refused, so a pattern that goes on by mistake does no harm.
+
+**The newest takes over.** Apps can't set a priority, because every agent would write "high".
+
+* **For a while.** An app that takes control and leaves gives it back to the one before. A red flash for a full disk interrupts the colors that follow the CPU, and then they go on.
+* **For good.** A single command from an app that never asked for control ends the control of the one that has it. If the user presses "warm", it stays warm. The lighting source treats its own scenes this way already.
+* **Nobody waits for control,** so two apps can't block each other over the light and the TV.
+* **The user has the last word.** The shell shows who is in control, and could let them say "never interrupt this one". Then a single command is refused as well.
+
+**To find out**
+
+* **Can private data leave through a device?** An app that reads the NAS could leave a trace in the color of the light, and an app with internet access could read it there. For a file, wyco knows everyone who may write to it. A device may need the same ([question 7](#still-open)).
+* **What does the light show after the flash, if nobody was in control before?** Someone has to set it back to what it was, and only the source knows all that this takes.
+* **Does the TV need control?** Its source only has single commands, and none that go on by themselves.
 
 ## Runs
 
@@ -386,6 +436,8 @@ The gate wasn't changed for any of these. It takes a capability as a description
 * **A declaration for what the user types.** wyco can work it out.
 * **Taking a label off the data,** instead of opening one path. The data may be in a file or another unit by the time the user changes their mind. It would pay off for one small result that goes to many places, so it can come back if the same line keeps appearing.
 * **Judging a run by what it has read so far.** The predecessor did. A question then comes up while the unit runs, when nobody may be there.
+* **A `resource` section in the manifest.** What apps share is a file or a source, and both have a place already.
+* **A priority that apps set themselves,** and a queue for control. The first would always say "high", and with the second, two apps could wait for each other forever.
 * **A clock as a capability.** The schedule would be part of the unit, and neither the user nor an agent could change it without changing the unit.
 
 ## Still open
@@ -399,9 +451,9 @@ The gate wasn't changed for any of these. It takes a capability as a description
 
 **Suggested 2026-12-29, to decide**
 
-5. **Does "Allow" end when the code changes?** Suggested for private data and for `for_agent`: yes, also if something that the unit uses changes. New code could send something else within the same access, and an agent could learn a value bit by bit by changing the unit again and again. The update waits for the user, and the old version goes on. That costs one click for each update of such a unit. For what the user types, it could end only when the access changes.
+5. **Does "Allow" end when the code changes?** Suggested for private data and for `for_agent`: yes, also if something that the unit uses changes. New code could send something else within the same access, and an agent could learn a value bit by bit by changing the unit again and again. The update waits for the user, and the old version goes on. That costs one click for each update of such a unit. For what the user types, it could end only when the access changes. **Built** for private data and destructive calls, [for a whole unit](#what-wyco-asks-about-built).
 6. **How does wyco know which input is the recipient?** A source could say so. Until then, the line can show every input that is fixed.
-7. **What about sources that store data?** Private data that one unit saves there can come back without its label ([tried](#what-was-tried)). Files close this only for what wyco keeps itself.
+7. **What about sources that store data?** Private data that one unit saves there can come back without its label ([tried](#what-was-tried)). Files close this only for what wyco keeps itself. A device stores something too, such as the color of a light ([Things that apps share](#things-that-apps-share)).
 8. **Click or type a name?** Decided 2026-12-29: a click, and typing only for destructive calls.
 
 **To find out by building**
@@ -416,7 +468,8 @@ The gate wasn't changed for any of these. It takes a capability as a description
 
 14. What becomes of saved copies (M9)? They might be the same unit with other files.
 15. Names: "unit" in what the user reads, and "administrative mode", which promises more than it gives. "Run" was twice taken for the thing that is described, which is the unit. So it stays a word for the code, and the shell says "Phone alert is running".
-16. What does the character look like, and what else does it show besides the hat? See the note below.
+16. When does [control](#control) of a device get built? It needs neither files nor the tree of access. Its check belongs beside those of the calls, which have [a file of their own](#splitting-the-gate) now, so it can come any time.
+17. What does the character look like, and what else does it show besides the hat? See the note below.
 
 **Existing apps are not converted** (decided 2026-12-28). They are throwaway until 1.0. The code that reads older manifests and approvals can go as well.
 
@@ -449,7 +502,7 @@ Build in steps that can each be judged alone. After each one, go on unless the a
 | --- | --- |
 | 1. Measure the new manifest with agents, before the daemon changes (`eval:manifests`). **[Passed](#step-1-measured) on 2026-12-29, at the third attempt.** | They write it at least as well as today's |
 | Before 2. Bring over the [privacy tasks](#where-the-ideas-come-from) of `agent-capacitor` (`eval:privacy`). **[Done](#before-step-2-measured) on 2026-12-29.** | They run against today's wyco and give a number to compare with |
-| 2. One kind of unit, with an input and an output, that others can use. One rule for every caller, with labels that name their source. [Planned](#step-2-planned), and [the first of three parts](#the-switch-built) is built. | The simplest app got simpler to write, and the old kinds and the second set of rules are deleted |
+| 2. One kind of unit, with an input and an output, that others can use. One rule for every caller, with labels that name their source. [Planned](#step-2-planned), and two of three parts are built: [the switch](#the-switch-built) and [inputs](#inputs-built). | The simplest app got simpler to write, and the old kinds and the second set of rules are deleted |
 | 3. The tree of access, views that show other views, approval by lines, allowing a path, and `for_agent`. Measure the manifest again with its two additions. | The user understands the approval of a real app without help |
 | 4. Files | An app like a market desk works without a question for every quote, and nothing private leaves unasked |
 | 5. Background runs, waiting questions, schedules and the hat | A warning reaches the user's phone while they are away, and they would leave the hat on for an hour |
@@ -575,7 +628,7 @@ Worked out against the code on 2026-12-29. The [one rule](#labels-and-questions)
 **In this order,** each with all tests passing:
 
 1. **The switch. [Done](#the-switch-built) on 2026-12-29.** Manifest, storage, approval, build, shell and the tools for agents change together, because they share one form. A view can use a background unit without an input. All of the old form is deleted, and so is the code that reads older manifests.
-2. **Inputs.** Each caller gets a run of its own, with its labels.
+2. **Inputs. [Done](#inputs-built) on 2026-12-30.** Each caller gets a run of its own, with its labels.
 3. **`notify` becomes a capability,** and agents can call units. Then `eval:privacy` runs again.
 
 **What came up**
@@ -601,7 +654,7 @@ Built on 2026-12-29, as [planned](#step-2-planned). A view and a program are two
 **None of the [reasons to stop](#when-to-stop-and-talk) came up.** Two came close:
 
 * **An app would have asked more often.** If a program was changed to read less, the view that uses it had to be approved again, because its answer had lost a label. When a source drops a label, asking is right, since a source could be wrong about itself. wyco works out a unit's labels itself, so for a unit it no longer asks.
-* **"Yet" is in the manifest's rules three times.** A program can't have an input, a view can't have an output, and a program can only send a stream. Each would need a run for each caller, which is the next part. They are limits of what is built and not of the model.
+* **"Yet" is in the manifest's rules three times.** A program can't have an input, a view can't have an output, and a program can only send a stream. Each would need a run for each caller, which is the next part. They are limits of what is built and not of the model. [Since then](#inputs-built), only the one about views is left.
 
 **What the plan didn't say**
 
@@ -647,8 +700,109 @@ So a source should list the values of a field if they are fixed, as an `enum`. I
 
 **For the next part**
 
-* **The first input asks twice.** If an agent sends a new view together with its input, and the view can reach something private, the user is asked about the input as well as the unit. It was like that before, but inputs are the subject of the next part, and the approval already shows the values.
+* **The first input asks twice.** If an agent sends a new view together with its input, and the view can reach something private, the user is asked about the input as well as the unit. It was like that before, but inputs are the subject of the next part, and the approval already shows the values. ([Since then](#inputs-built), private data alone is no reason to ask about an input.)
 * **Nobody but the test model has written units yet.** [Step 1](#third-measurement) asked for a look at what Claude and Codex make of the form. Now they can.
+
+## What wyco asks about, built
+
+Built on 2026-12-29. The user found that a unit should ask about what they care about, and that they should be free to care about nothing. The reasons to ask were in the code already. Now they are a table in the shell, for each unit, and the user can switch each row off:
+
+| wyco asks before | Why it would |
+| --- | --- |
+| Changes that text from outside could be behind | The unit can read `untrusted` data, and the call has an effect |
+| Sending something that could have private data in it | The unit can read `sensitive` data, and the call is `external` |
+| Actions that may not be undoable | The call is `destructive` |
+| What its agent wants you to confirm | `confirm` in the manifest |
+
+A call can have several reasons, and asks until all of them are off. The table shows only the rows that the unit has calls for. It is in the approval, behind the line about access in a view's title bar, and in the panel of a background unit.
+
+* **The choice is the user's.** It isn't part of the manifest, and agents can't set it. They aren't told either, but can guess it when new code has to wait. Removing the unit removes it.
+* **It says nothing about other units that run by themselves.** A program that all its users share goes by its own choice, also when a view uses it. A unit that runs for each call goes by the choice of the view that it runs for ([why](#inputs-built)).
+* **It holds for the access that the user saw.** If an update changes the calls of a row, or what they could be steered by or give away, that row asks again. The approval shows the table, so the user can switch it off there. The other rows stay as they are.
+* **New code waits, where it matters.** An update that needs no more access goes live without a question, because wyco asks before each risky call. With the second or third row off, nothing would be left. So new code for the unit, or for a unit that it uses, waits for the user, who can read it. The first row doesn't need this: a unit that reads nothing from outside makes changes without asking already.
+* **It lets programs act.** wyco can't ask a program anything, so a call that asks fails there. With the row off, it runs.
+* **History marks** each call that ran because its question was off.
+* **An open view stays open** when the choice changes. The labels stay on the data too.
+
+**Discussed, and not built**
+
+* **The same table for an agent,** with a time limit, in place of `agent_access: { allow_tiers }`. It has one row more: receiving private data. First, each connection needs an ID of its own, because all agents share one token today. It would be one switch with [administrative mode](#administrative-mode). `deny` and the approval of units would stay, because an approved unit keeps its access after the time is over.
+* **Groups that the user names,** such as Home and Money. An agent could then be trusted only in Home. That needs a rule for a unit that uses both.
+
+## Edits and trying a view, built
+
+Built on 2026-12-30, after an agent that made apps for real lights asked for both. The manifest and the questions stay as they were.
+
+**Edits.** An agent can send `edits` in place of `source`: blocks with whole lines as they are now, and the lines to put there.
+
+* **Each block has to fit exactly one place.** If one doesn't, none is made, and the agent hears why: which line isn't in the code, or at which lines the text is found several times.
+* **wyco keeps code that it refused.** Edits go on from that code, so a mistake in one line costs one line. `get_unit` shows it, with the accepted code beside it. What runs is always the accepted code. The refused code is gone after a restart.
+* **Errors quote the line,** since an agent that sends parts can't count lines.
+* **Blocks of text, not a list of replacements.** Nested code is what [broke 35 of 100 submissions](#the-switch-built) before. Whether models write blocks better than a list is not measured yet: `eval:edits` compares both with sending everything again.
+
+**Trying a view.** `wyco.try_view` opens the latest code of a view, also refused code if it compiles, and clicks on what the agent names, one after the other.
+
+* **It says what each click did:** what the view called, with which input, which lines of text came or went, and new errors. If nothing has the name, it lists what could be clicked.
+* **Nothing real is involved.** Data is made up or comes from the agent, as in the [render check](design.md#view-toolkit-m67). The input that the user gave the view isn't used either, because the agent may not know it.
+* **A picture only if asked for,** since not every model can see one. In the first try it showed at once that titles and hints ran together, which the text alone didn't make plain.
+* **Only clicks so far.** An agent can't type, choose from a list or drag a slider.
+
+## Inputs, built
+
+Built on 2026-12-30, as the second part of [step 2](#step-2-planned). A background unit can take an input, or give one answer, and then each call has a run of its own:
+
+```ts
+// quotes: { "runs": "background", "uses": { "market.price": {} }, "input": { "symbol": … }, "output": { "shape": "stream", … } }
+export default ({ symbol }: Input) =>
+    timer(0, 60_000).pipe(switchMap(() => price({ symbol })), map(({ price }) => ({ symbol, price })));
+
+// The view that uses it
+quotes({ symbol: "ACME" }).subscribe(show);
+```
+
+* **The manifest got no new word.** `input` and the shape `request` were there, and were refused for background units. A unit with either of them runs for each call. Any other background unit has one run for all, as before.
+* **Subscribing starts the run, and leaving ends it.** With `request`, the first value is the answer and ends it too. If the view closes, all its runs end.
+* **A background unit with an input needs an output.** Only another unit can give it the input, and that needs something to get back.
+* **At most 20 runs at once** for each open view or shared program. One more is refused, and the code hears why.
+* **An update** starts a stream again with the same input. A run that owes one answer fails instead, because it may have done its work already, such as sending a message.
+
+**Questions**
+
+* **Labels go down with the call.** What a run sends or changes is judged by what the unit can read and what everything above it can read. Using a unit still asks nothing by itself.
+* **The question appears in the open view that the run belongs to,** and says which unit asks and for whom. The run waits for the answer. A run that belongs to a program without a view still can't ask, so its call fails. That is left for step 5.
+* **The choice of the open view counts,** and not the stricter of two choices, as this document said before. The user sees one table in the place where the question appears, and it lists the calls that runs make for this view. With two choices, switching a question off would do nothing until the same is done for a second unit that the user never opened. So units that run for each call have no table.
+* **New code still waits** where a question is off, also if it is the code of a unit that the view only uses.
+
+**An agent's input to a view** asks only if the view, or a unit that it passes input to, could send or change something. If it can only read private data, the input goes in without a question, because nothing that an agent puts there could get the data out. This is a looser rule than before, and the user agreed to it on 2026-12-30.
+
+**Old requirements went out first.** The user asked whether the tests still fit the direction. About 24 of 493 held on to something that was dropped. The ones about building an app again whose record can't be read, about agents' input to any view with private data, and about the older manifest forms are gone together with their code. Some wait for the part that replaces what they test: `allow_tiers`, `notify` without permission and agents calling units for step 3, and questions that programs can't ask for step 5.
+
+| [Measure](#how-to-tell-that-it-worked) | Result |
+| --- | --- |
+| **Reuse** | One unit followed two symbols for one view, in two processes with an input each. **Tried** in the shell with a made-up market. |
+| **Questions** | No more than if the view made the call itself. An agent's input asks less often. |
+| **Protection** | A view with private data that gives a symbol to a unit without any asks before the unit looks it up. Only the call that was allowed reached the source. |
+| **Size** | **Missed.** The daemon has 11,535 lines and should have no more than 10,816. Inputs added about 300, and the rest came with the table and the edits. |
+| **Understanding** | Not looked at yet. That is for the user to say. |
+
+**None of the [reasons to stop](#when-to-stop-and-talk) came up.** One test of consent changed what it expects, which is the rule about agents' input above.
+
+**For later**
+
+* **A unit that asks a source again and again asks the user each time,** if it runs for a view with private data. A quote every minute is a question every minute, or none if the user switches them off. [Allowing a path](#allowing-a-path) in step 3 is the answer to that.
+* **A view still has no output.** Nobody can receive it before views can show other views.
+* **Not measured:** how well agents plan and write such units. The guide for them is new.
+
+## Splitting the gate
+
+Done on 2026-12-30, before the last part of step 2, which changes how calls work. `gate.ts` had 2,188 lines and did two jobs. Now `calls.ts` decides on every call, and `gate.ts` keeps the units and what the user allowed. The code moved word for word, apart from how the halves reach each other, and the same 497 tests pass.
+
+**It didn't make the daemon smaller.** That has 11,612 lines, 77 more than before, and the goal is still 10,816. Two more cuts were discussed that day:
+
+* **One way for calls by units and by agents.** They go through the same checks in two procedures, although there is only [one rule](#labels-and-questions). Agents calling units, in the last part of step 2, is the time to merge them.
+* **One way to run programs.** A run for each call is a stream: listening starts it, and leaving ends it. A shared program still has bookkeeping of its own for starting and stopping. It could be the same stream with several listeners, and "switched on" a listener that stays. An update must still never pass on values from the version before.
+
+**Building and previewing could be a process of its own.** They are 2,630 lines that decide nothing about access. **Measured:** while a small view is built, the daemon does nothing else for 0.4 to 1.0 seconds, so live data and the light wait. Four builds took the memory of a test process from 130 to about 480 MB. This moves lines and doesn't remove any, so it doesn't count towards the goal.
 
 ## After the switch: `asks_when` replaces `effect`
 

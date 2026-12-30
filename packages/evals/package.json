@@ -12,6 +12,7 @@
         "eval:views": "tsc -p tsconfig.build.json && node dist/view-libraries.js",
         "eval:manifests": "tsc -p tsconfig.build.json && node dist/manifests/run.js",
         "eval:manifest-checks": "tsc -p tsconfig.build.json && node dist/manifests/checks.js",
+        "eval:edits": "tsc -p tsconfig.build.json && node dist/edits/run.js",
         "eval:privacy": "tsc -p tsconfig.build.json && node dist/privacy/run.js"
     },
     "dependencies": {

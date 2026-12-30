@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
-import type { UnitManifest } from "@wyco/core";
+import type { CapabilityDescriptor, UnitManifest } from "@wyco/core";
 import { DaemonAuth, DiskUnitStore, WycoGate, createDaemonApp } from "../../dist/exports.js";
 import { install, view } from "../helpers.ts";
 
@@ -81,7 +81,7 @@ describe("Views that only show what an agent gives them (M6)", () => {
             const later = start();
             const recalled = (await (await later.agent("GET", "/units/compare")).json()) as Record<string, unknown>;
             assert.deepEqual(
-                [recalled.approved, recalled.privileged, recalled.input, recalled.source],
+                [recalled.approved, recalled.input_asks, recalled.input, recalled.source],
                 [true, false, inputOf("First"), SOURCE],
             );
             assert.match(String(recalled.declarations), /type Input = /);
@@ -99,44 +99,53 @@ describe("Views that only show what an agent gives them (M6)", () => {
     });
 });
 
-describe("Input for a view that can read something private", () => {
-    it("waits for the user whenever an agent gives it, whatever else is planned", async () => {
+describe("Input that an agent gives a view", () => {
+    it("waits for the user if the view could send it or change something, whatever else is planned", async () => {
         const gate = new WycoGate();
-        gate.registry.register({
-            id: "nas.files.read",
-            server_id: "nas",
-            description: "Read private NAS file",
-            shape: "request",
-            labels: ["sensitive"],
-            effect: "none",
-            input_schema: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
-            output_schema: { type: "object", properties: { content: { type: "string" } } },
-            tiers: { full: { reduce: "full" } },
-            tier_order: ["full"],
-            attested: true,
-        });
-        const input = {
-            type: "object",
-            properties: { defaultPath: { type: "string" } },
-            required: ["defaultPath"],
-        };
-        install(gate, { viewer: view({ "nas.files.read": {} }, { input }) });
-        const give = (defaultPath: string) =>
-            gate.updateInput({
-                unitId: "viewer",
-                input: { defaultPath },
-                by: { actor: "agent", actor_id: "agent" },
-            });
+        const offer = (id: string, over: Partial<CapabilityDescriptor>) =>
+            gate.registry.register(
+                {
+                    id,
+                    server_id: "nas",
+                    description: id,
+                    shape: "request",
+                    labels: [],
+                    effect: "none",
+                    input_schema: { type: "object", properties: {} },
+                    output_schema: {},
+                    tiers: { full: { reduce: "full" } },
+                    tier_order: ["full"],
+                    attested: true,
+                    ...over,
+                },
+                async () => "",
+            );
+        offer("nas.read", { labels: ["sensitive", "untrusted"] });
+        offer("nas.send", { labels: ["external"] });
+        offer("nas.restart", { effect: "mutating" });
 
-        const asked = give("/etc/shadow");
+        const input = { type: "object", properties: { path: { type: "string" } } };
+        const give = (unitId: string, path: string) =>
+            gate.updateInput({ unitId, input: { path }, by: { actor: "agent", actor_id: "agent" } });
+        install(gate, {
+            reads: view({ "nas.read": {} }, { input }),
+            sends: view({ "nas.send": {} }, { input }),
+            changes: view({ "nas.restart": {} }, { input }),
+        });
+
+        // It shows the user another file, and the agent sees nothing of it
+        assert.equal(give("reads", "/media").status, "ok");
+        assert.equal(give("sends", "/media").status, "awaiting_approval");
+
+        const asked = give("changes", "/media");
         assert.ok(asked.status === "awaiting_approval");
-        assert.deepEqual(gate.getUnit("viewer")!.input, {});
+        assert.deepEqual(gate.getUnit("changes")!.input, {});
         await gate.decideRequest(asked.request_id, "confirmation", "approve");
-        assert.deepEqual(gate.getUnit("viewer")!.input, { defaultPath: "/etc/shadow" });
+        assert.deepEqual(gate.getUnit("changes")!.input, { path: "/media" });
         assert.deepEqual(gate.approvals.collect(asked.request_id), { status: "released", payload: undefined });
 
-        // The one that runs still reads files
-        gate.planUnits({ units: { viewer: view() } });
-        assert.equal(give("/root").status, "awaiting_approval");
+        // The one that runs can still change something
+        gate.planUnits({ units: { changes: view({}, { input }) } });
+        assert.equal(give("changes", "/root").status, "awaiting_approval");
     });
 });

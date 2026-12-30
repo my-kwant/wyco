@@ -1,6 +1,6 @@
 # wyco as it is now
 
-> Written on 2026-12-26. Part 1 was written again on 2026-12-29, when units replaced apps ([remodel.md](remodel.md#step-2-planned)). In part 2, line numbers are from the day of each entry and will drift.
+> Written on 2026-12-26. Part 1 was written again on 2026-12-29, when units replaced apps ([remodel.md](remodel.md#step-2-planned)), and brought up to date on 2026-12-30 for inputs and the split of the gate. In part 2, line numbers are from the day of each entry and will drift.
 
 [design.md](design.md) says what wyco should be. This document says what it is, so that you can look for things to simplify or change.
 
@@ -62,7 +62,7 @@ A capability is an **action** if it is a `fire`, or a `request` with an effect. 
 | **Manifest** | `purpose`, `runs`, `uses`, and an `input` or an `output` ([core/manifest.ts:48](../packages/core/src/manifest.ts#L48)) |
 | **Runs** | On the `screen`, as a React view in the browser, or in the `background`, as an RxJS program in Deno. In this document, "view" and "program" mean the two kinds |
 | **Grant** | One entry in `uses`: a capability or another unit, at one tier. Optional limits: `confirm`, calls per minute, input |
-| **Input** | Data an agent gives a view, separately from the code. A program can't have one yet |
+| **Input** | Data that a unit is given, separately from the code. A view gets it from an agent, and a program from the unit that uses it |
 | **Output** | What a program sends to the units that use it. A view can't have one yet |
 | **Plan** | One or more units that an agent plans or submits together |
 | **Draft** | The latest manifest and source of a unit, possibly unfinished. Never runs |
@@ -111,40 +111,40 @@ A call depends on two chains, and they are fixed at different times. What the un
 
 ### An agent submits units
 
-1. **Plan.** `planUnits` checks the manifests, works out what each unit may use with the new versions of the others, and returns the types ([gate.ts:1144](../apps/daemon/src/gate/gate.ts#L1144)) ([unit-set.ts:94](../apps/daemon/src/gate/unit-set.ts#L94)).
+1. **Plan.** `planUnits` checks the manifests, works out what each unit may use with the new versions of the others, and returns the types ([gate.ts:1133](../apps/daemon/src/gate/gate.ts#L1133)) ([unit-set.ts:94](../apps/daemon/src/gate/unit-set.ts#L94)).
 2. **Submit.** `SubmissionQueue` type-checks and bundles every unit, each after those that it uses ([submissions.ts:54](../apps/daemon/src/units/submissions.ts#L54)). A view is then opened in a hidden browser with made-up data. If one unit doesn't build, or a view is broken, nothing changes for any of them.
 3. **Rebuild the users.** An approved unit that uses one of these, and would stop with the new version, is built again and gets a new version too.
-4. **Save.** Each draft is saved and becomes a revision ([gate.ts:704](../apps/daemon/src/gate/gate.ts#L704)).
+4. **Save.** Each draft is saved and becomes a revision ([gate.ts:798](../apps/daemon/src/gate/gate.ts#L798)).
 5. **Compare.** `escalationReasons` lists what widened since the active revision, and what its sources mean differently since ([escalation.ts:99](../apps/daemon/src/gate/escalation.ts#L99)). A first install always waits.
-6. **Decide.** Nothing widened: it goes live. Otherwise it waits for you. One decision covers all waiting units that need each other ([gate.ts:614](../apps/daemon/src/gate/gate.ts#L614)), and your answer must carry the digest of what you were shown ([gate.ts:1203](../apps/daemon/src/gate/gate.ts#L1203)).
+6. **Decide.** Nothing widened: it goes live. Otherwise it waits for you. One decision covers all waiting units that need each other ([gate.ts:640](../apps/daemon/src/gate/gate.ts#L640)), and your answer must carry the digest of what you were shown ([gate.ts:1325](../apps/daemon/src/gate/gate.ts#L1325)).
 7. **Follow.** The slots change. Programs restart, and open views reload or offer to.
 
 ### A unit calls a capability
 
-`callAsUnit` ([gate.ts:1572](../apps/daemon/src/gate/gate.ts#L1572)) checks, in this order ([gate.ts:1470](../apps/daemon/src/gate/gate.ts#L1470)):
+`callAsUnit` ([calls.ts:213](../apps/daemon/src/gate/calls.ts#L213)) checks, in this order ([calls.ts:266](../apps/daemon/src/gate/calls.ts#L266)):
 
 1. The session is still current. While the unit is paused, none is.
 2. The unit may use the capability.
 3. The capability is available.
 4. The input fits what you approved, and what the source accepts now.
-5. You have confirmed, if that is needed. Only a view can wait for you.
+5. You have confirmed, if that is needed. What everything above a run can read counts too. Only an open view, and what runs for it, can wait for you.
 6. The rate limit.
 
-It records the decision, then runs the call. If the answer isn't in the form you approved, the unit doesn't get it ([gate.ts:1593](../apps/daemon/src/gate/gate.ts#L1593)). `run` cuts the value down to the tier and wraps it in a signal ([gate.ts:1651](../apps/daemon/src/gate/gate.ts#L1651)). It is the only place that runs a capability.
+It records the decision, then runs the call. If the answer isn't in the form you approved, the unit doesn't get it ([calls.ts:433](../apps/daemon/src/gate/calls.ts#L433)). `run` cuts the value down to the tier and wraps it in a signal ([calls.ts:459](../apps/daemon/src/gate/calls.ts#L459)). It is the only place that runs a capability.
 
 ### A unit uses another one
 
-That is a call like any other, with the ID of the unit and no input. `ProgramRunner` starts the program with its first follower and stops it a few seconds after the last one leaves ([programs.ts:16](../apps/daemon/src/units/programs.ts#L16)). All followers share one run. You can switch a program on, and then it runs without any.
+That is a call like any other, with the ID of the unit. If the program takes an input or gives one answer, each call has a run of its own, which ends with the call. Any other program has one run for all. `ProgramRunner` starts the program with its first follower and stops it a few seconds after the last one leaves ([programs.ts:16](../apps/daemon/src/units/programs.ts#L16)). You can switch a program on, and then it runs without any.
 
 Each value that a program sends is checked against its output schema, wrapped in a signal, and kept (the last 100) for units that follow later ([supervisor.ts:123](../apps/daemon/src/units/supervisor.ts#L123)).
 
 ### An agent calls a capability itself
 
-`invokeAsAgent` ([gate.ts:1728](../apps/daemon/src/gate/gate.ts#L1728)) asks by the same rule as a unit's call ([difc.ts:29](../apps/daemon/src/gate/difc.ts#L29)), as if the agent could read everything. It may ask before running, hold the result until you release it, or both. The agent gets a request ID and collects the outcome later, once. It can't call units yet.
+`invokeAsAgent` ([calls.ts:489](../apps/daemon/src/gate/calls.ts#L489)) asks by the same rule as a unit's call ([difc.ts:29](../apps/daemon/src/gate/difc.ts#L29)), as if the agent could read everything. It may ask before running, hold the result until you release it, or both. The agent gets a request ID and collects the outcome later, once. It can't call units yet.
 
 ### An agent gives a view another input
 
-`updateInput` ([gate.ts:1000](../apps/daemon/src/gate/gate.ts#L1000)) checks it against the schema in the manifest. If the unit can reach something `sensitive` or `external`, or change something, you see the new values first. For a new unit that is a second question, besides its approval.
+`updateInput` ([gate.ts:998](../apps/daemon/src/gate/gate.ts#L998)) checks it against the schema in the manifest. If the unit, or one that it passes input to, can send or change something, you see the new values first. For a new unit that is a second question, besides its approval.
 
 ### You remove a unit
 
@@ -158,9 +158,9 @@ Each value that a program sends is checked against its output schema, wrapped in
 | Does this update need you? | ([escalation.ts:99](../apps/daemon/src/gate/escalation.ts#L99)) | Two manifests, and the saved environments of both |
 | Does this call need you? | ([difc.ts:29](../apps/daemon/src/gate/difc.ts#L29)) | Its labels and effect, `confirm`, and the labels of all that the caller can read. For a unit the approved ones ([access.ts:54](../apps/daemon/src/gate/access.ts#L54)), and for an agent all of them |
 | May an agent call this at all, and get the result? | ([difc.ts:64](../apps/daemon/src/gate/difc.ts#L64)) | Labels, effect, `agent_access` in `wyco.yaml` |
-| Does a new input need you? | ([gate.ts:596](../apps/daemon/src/gate/gate.ts#L596)) | Whether the unit is privileged: anything sensitive, external or with an effect |
+| Does a new input need you? | ([gate.ts:618](../apps/daemon/src/gate/gate.ts#L618)) | Whether the unit, or one that it passes input to, has anything external or with an effect |
 | How much of the output is passed on? | ([projector.ts:68](../apps/daemon/src/gate/projector.ts#L68)) | The tier, as it was approved |
-| Is the input allowed? | ([gate.ts:1470](../apps/daemon/src/gate/gate.ts#L1470)) | The approved schema, your limits, the unit's own limits, and the source's schema now |
+| Is the input allowed? | ([calls.ts:266](../apps/daemon/src/gate/calls.ts#L266)) | The approved schema, your limits, the unit's own limits, and the source's schema now |
 | Is a capability offered to agents as a tool of its own? | ([mcp/index.ts:151](../apps/mcp-server/src/index.ts#L151)) | Labels and effect |
 
 ## 5. What is kept
@@ -193,15 +193,15 @@ No file imports another in a circle. The tests are sorted the same way.
 
 | Folder | Holds | Files | Lines |
 | --- | --- | --- | --- |
-| `src` | What you run, and what others import | `index` (starts the daemon), `pair`, `secret`, `exports` | 229 |
-| `http` | Who is calling, the routes, the shell's page | `app`, `auth`, `context`, `answers`, `unit-routes`, `call-routes`, `shell-routes`, `shell-page` | 991 |
-| `gate` | The gate and its rules | `gate`, `unit-set`, `difc`, `escalation`, `tiers`, `approvals`, `audit`, `ratelimit`, `validator`, `projector`, `environments`, `access` | 3,856 |
-| `units` | Installed units, their updates and their programs | `storage`, `revisions`, `environment-store`, `slots`, `sessions`, `submissions`, `code`, `programs`, `supervisor`, `turns` | 1,868 |
-| `sources` | `wyco.yaml`, MCP servers and their keys | `registry`, `mcp-client`, `secrets` | 1,261 |
-| `build` | Types for agents, and compiling what they write | `codegen`, `compiler`, `tailwind` | 976 |
-| `preview` | Opening a view with made-up data | `render-check`, `render-scripts`, `browser`, `sample` | 1,435 |
+| `src` | What you run, and what others import | `index` (starts the daemon), `pair`, `secret`, `exports` | 231 |
+| `http` | Who is calling, the routes, the shell's page | `app`, `auth`, `context`, `answers`, `unit-routes`, `call-routes`, `shell-routes`, `shell-page` | 1,063 |
+| `gate` | What units may do, and every call | `gate`, `calls`, `unit-set`, `difc`, `escalation`, `tiers`, `approvals`, `audit`, `ratelimit`, `validator`, `projector`, `environments`, `access` | 4,221 |
+| `units` | Installed units, their updates and their programs | `storage`, `revisions`, `environment-store`, `slots`, `sessions`, `caller`, `submissions`, `edits`, `code`, `programs`, `supervisor`, `turns` | 2,205 |
+| `sources` | `wyco.yaml`, MCP servers and their keys | `registry`, `mcp-client`, `secrets` | 1,262 |
+| `build` | Types for agents, and compiling what they write | `codegen`, `compiler`, `tailwind` | 991 |
+| `preview` | Opening a view with made-up data | `render-check`, `render-scripts`, `browser`, `sample` | 1,639 |
 
-`gate.ts` is still the largest by far. Its 2,000 lines do nine jobs: drafts, updates and decisions, slots and sessions, the trace, inputs, lists for agents, unit calls, agent calls, and program output (T9).
+The gate has two halves. `calls.ts` (808 lines) decides on every call by a unit or an agent, and is the only place that runs a capability. `gate.ts` (1,450 lines) keeps the units: drafts, updates and your decisions, slots, inputs, the trace and past updates. Calls read what units may do and never change it. `gate.ts` is still the largest file (T9).
 
 ## 7. Where the code and design.md differ
 
@@ -429,7 +429,7 @@ It is more a matter of size than of tangle. The rules already sit in small files
 
 The gate also works without a store, through separate branches that invent an installation ([gate.ts:643](../apps/daemon/src/gate/gate.ts#L643)). The real daemon always has a store, so only tests use them.
 
-The files are in folders now, and `index.ts` only starts the daemon. **I would** split the gate next, along the table above.
+The files are in folders now, and `index.ts` only starts the daemon. **Calls have a file of their own** since 2026-12-30 ([remodel.md](remodel.md#splitting-the-gate)). Units and history are still together, and since the gate now only keeps units, its name no longer says what it does.
 
 ### T10. Two ways of announcing a change
 
@@ -502,7 +502,7 @@ Also worth knowing: the evals judge code with their own type-checker and hand-wr
 The first four are now planned as M7.5 in [design.md](design.md).
 
 1. ~~**F1 to F5.** Small, and each one is a promise wyco makes today.~~ Done. In §8, the smaller faults found on 2026-12-28 are left.
-2. ~~**T9, moving files only.** Everything after it is easier to review.~~ Done. Splitting `gate.ts` is left.
+2. ~~**T9, moving files only.** Everything after it is easier to review.~~ Done. The calls are out of `gate.ts` too, and the history is left.
 3. ~~**T3.** One list of access.~~ Done, and T2 with the units of the [remodel](remodel.md).
 4. ~~**T1.** It shapes what M8 has to store.~~ Done.
 5. ~~**T11 and T12.**~~ Done.

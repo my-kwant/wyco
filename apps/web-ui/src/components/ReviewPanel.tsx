@@ -1,8 +1,19 @@
-import type { CapabilityDescriptor } from "@wyco/core";
-import { unitTitle } from "@wyco/core/shell";
-import { useState } from "react";
-import { approveUnits, declineUpdates, startUnit, type UnitSummary } from "../api.js";
-import { mainOf, namesOf, quoted, reveal, sinceRead } from "../describe.js";
+import type { AskReason, CapabilityDescriptor } from "@wyco/core";
+import { runsPerCall, unitTitle } from "@wyco/core/shell";
+import { useEffect, useState } from "react";
+import { approveUnits, declineUpdates, fetchWaitingCode, startUnit, type UnitSummary } from "../api.js";
+import {
+    asksOnlyAboutCode,
+    isNewCode,
+    mainOf,
+    makesCodeWait,
+    namesOf,
+    quoted,
+    reveal,
+    sinceRead,
+    withUnasked,
+} from "../describe.js";
+import { AskTable } from "./AskTable.js";
 import { Access } from "./Disclosure.js";
 import { Panel } from "./Panel.js";
 import { Value } from "./Value.js";
@@ -14,20 +25,46 @@ function titleOf(review: UnitSummary[]): string {
     if (review.some((unit) => unit.paused_by.length > 0)) {
         return `Let ${names} go on?`;
     }
+    if (asksOnlyAboutCode(review)) {
+        return `Let ${names} run new code?`;
+    }
     if (review.some((unit) => unit.approved_manifest)) {
         return `${names} ${review.length > 1 ? "want" : "wants"} different access`;
     }
     return `Allow ${names}?`;
 }
 
+/** Whether the user can choose to keep a unit running that doesn't yet. */
+function canBeSwitchedOn({ manifest, switched_on: isOn }: UnitSummary): boolean {
+    return manifest.runs === "background" && !runsPerCall(manifest) && !isOn;
+}
+
+/** What an agent wrote, for the user to read before it runs. */
+function NewCode({ unitId }: { unitId: string }) {
+    const [source, setSource] = useState<string | null>(null);
+    useEffect(() => {
+        fetchWaitingCode(unitId).then(setSource, () => {});
+    }, [unitId]);
+    return (
+        <details>
+            <summary>The new code</summary>
+            <pre>{source === null ? "Loading…" : reveal(source)}</pre>
+        </details>
+    );
+}
+
 /** What one of the units would be able to do. */
 function ReviewedUnit({
     unit,
+    unasked,
+    onUnasked,
     catalogue,
     keepsRunning,
     onKeepRunning,
 }: {
     unit: UnitSummary;
+    unasked: AskReason[];
+    onUnasked: (unasked: AskReason[]) => void;
     catalogue: ReadonlyMap<string, CapabilityDescriptor>;
     keepsRunning: boolean;
     onKeepRunning: (isOn: boolean) => void;
@@ -41,12 +78,6 @@ function ReviewedUnit({
     return (
         <>
             <p className="quote">The agent says: {quoted(manifest.purpose)}</p>
-            {unit.approval_lost && (
-                <p>
-                    You allowed this before, but wyco no longer has a record of what that covered. It has
-                    stopped until you allow it again.
-                </p>
-            )}
             {!approved && <p>If you allow it, it can:</p>}
             {approved && unit.paused_by.length > 0 && (
                 <p>
@@ -55,7 +86,11 @@ function ReviewedUnit({
                 </p>
             )}
             {approved && unit.paused_by.length === 0 && (
-                <p>Changes are marked. It keeps its current access until you decide.</p>
+                <p>
+                    {asksOnlyAboutCode([unit])
+                        ? "Its access stays the same. The code in use goes on until you decide."
+                        : "Changes are marked. It keeps its current access until you decide."}
+                </p>
             )}
             {otherReasons.length > 0 && (
                 <ul className="reasons">
@@ -64,14 +99,22 @@ function ReviewedUnit({
                     ))}
                 </ul>
             )}
+            {unit.escalation_reasons.some(isNewCode) && <NewCode unitId={unit.id} />}
             <Access
                 manifest={manifest}
                 approved={approved}
-                access={unit.access}
+                access={withUnasked(unit.access, manifest, unasked)}
                 approvedAccess={unit.approved_access}
                 catalogue={catalogue}
             />
-            {manifest.runs === "background" && !unit.switched_on && (
+            <AskTable
+                manifest={manifest}
+                access={unit.access}
+                unasked={unasked}
+                catalogue={catalogue}
+                onChange={onUnasked}
+            />
+            {canBeSwitchedOn(unit) && (
                 <label className="switch">
                     <input
                         type="checkbox"
@@ -125,12 +168,15 @@ export function ReviewPanel({
     const [error, setError] = useState<string | null>(null);
     /** What the user said about each program. Nothing runs one that no other unit uses, so it starts on. */
     const [keep, setKeep] = useState<Record<string, boolean>>({});
+    /** What they don't want to be asked about, where that isn't what they chose before. */
+    const [chosen, setChosen] = useState<Record<string, AskReason[]>>({});
 
     const since = sinceRead(read, latest);
     const review = since === "same" && latest ? latest : read;
     const main = mainOf(review);
     const keepsRunning = ({ id }: UnitSummary) =>
         keep[id] ?? !review.some(({ manifest }) => id in manifest.uses);
+    const unaskedIn = ({ id, unasked }: UnitSummary) => chosen[id] ?? unasked;
     const view = main.manifest.runs === "screen" ? main : null;
 
     const decide = async (work: () => Promise<UnitSummary | null>) => {
@@ -145,9 +191,10 @@ export function ReviewPanel({
     };
     const approve = () =>
         decide(async () => {
-            await approveUnits(main.id, main.approval_digest);
+            const unasked = Object.fromEntries(review.map((unit) => [unit.id, unaskedIn(unit)]));
+            await approveUnits(main.id, main.approval_digest, unasked);
             for (const unit of review) {
-                if (unit.manifest.runs === "background" && !unit.switched_on && keepsRunning(unit)) {
+                if (canBeSwitchedOn(unit) && keepsRunning(unit)) {
                     await startUnit(unit.id);
                 }
             }
@@ -206,6 +253,7 @@ export function ReviewPanel({
                                 type="button"
                                 onClick={() => {
                                     setRead(latest);
+                                    setChosen({});
                                     setError(null);
                                 }}
                             >
@@ -224,6 +272,8 @@ export function ReviewPanel({
                         {review.length > 1 && <h3>{unitTitle(unit.id)}</h3>}
                         <ReviewedUnit
                             unit={unit}
+                            unasked={unaskedIn(unit)}
+                            onUnasked={(unasked) => setChosen((all) => ({ ...all, [unit.id]: unasked }))}
                             catalogue={catalogue}
                             keepsRunning={keepsRunning(unit)}
                             onKeepRunning={(isOn) => setKeep((all) => ({ ...all, [unit.id]: isOn }))}
@@ -232,8 +282,10 @@ export function ReviewPanel({
                 ))}
                 <p className="faint">
                     What stands in “quotation marks” was written by the agent or a source, and wyco hasn't
-                    checked it. You are allowing this access, not one version of the code. An agent can change
-                    the code later without asking, as long as it stays within this access.
+                    checked it. You are allowing this access, not one version of the code.{" "}
+                    {review.some((unit) => unaskedIn(unit).some(makesCodeWait))
+                        ? "With what you switched off above, new code waits for you even if it stays within this access."
+                        : "An agent can change the code later without asking, as long as it stays within this access."}
                 </p>
             </div>
         </Panel>

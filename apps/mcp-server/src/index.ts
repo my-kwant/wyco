@@ -37,7 +37,18 @@ const COLLECT_WAIT_MS = 20_000;
 const SUBMISSION_PROPERTIES = {
     source: {
         type: "string",
-        description: "Vanilla React TSX for a view, or vanilla RxJS TypeScript",
+        description: "All of the code: vanilla React TSX for a view, or vanilla RxJS TypeScript",
+    },
+    edits: {
+        type: "string",
+        description: [
+            "In place of source, to change code that the unit has. One or more blocks, each with whole lines that are in the code exactly once:",
+            "<<<<<<< SEARCH",
+            "lines as they are now",
+            "=======",
+            "lines to put there",
+            ">>>>>>> REPLACE",
+        ].join("\n"),
     },
     input: {
         type: "object",
@@ -66,7 +77,7 @@ const CORE_MCP_TOOLS = [
     {
         name: "wyco.get_unit",
         description:
-            "Recall a unit's manifest, source code, generated type declarations, the `guide` for writing it, and the input that a view was opened with, so you can iterate on or repair it. Never returns what it sent, nor its error log.",
+            "Recall a unit's manifest, source code, generated type declarations, the `guide` for writing it, and the input that a view was opened with, so you can iterate on or repair it. If wyco refused the last code it was sent, `source` is that code, and `accepted_source` the one before it. Never returns what it sent, nor its error log.",
         inputSchema: {
             type: "object",
             properties: {
@@ -101,15 +112,35 @@ const CORE_MCP_TOOLS = [
                 with: {
                     type: "object",
                     description:
-                        "Other units to change in the same step, by ID, each with its source, input and sample_data",
-                    additionalProperties: {
-                        type: "object",
-                        properties: SUBMISSION_PROPERTIES,
-                        required: ["source"],
-                    },
+                        "Other units to change in the same step, by ID, each with its source or edits, input and sample_data",
+                    additionalProperties: { type: "object", properties: SUBMISSION_PROPERTIES },
                 },
             },
-            required: ["unit_id", "source"],
+            required: ["unit_id"],
+        },
+    },
+    {
+        name: "wyco.try_view",
+        description:
+            "Open the latest code of a view with made-up data and click through it, before the user does. Says for each click what the view called, with which input, and which text came or went. Nothing real is called or changed, and the user sees none of it. Also shows how an existing view looks before you change it.",
+        inputSchema: {
+            type: "object",
+            properties: {
+                unit_id: { type: "string" },
+                clicks: {
+                    type: "array",
+                    items: { type: "string" },
+                    maxItems: 10,
+                    description: "Labels of what to click on, one after the other, such as [\"Start\", \"Stop\"]",
+                },
+                screenshot: {
+                    type: "boolean",
+                    description: "Adds a picture of the view after the last click. Only if you can see images.",
+                },
+                input: SUBMISSION_PROPERTIES.input,
+                sample_data: SUBMISSION_PROPERTIES.sample_data,
+            },
+            required: ["unit_id"],
         },
     },
     {
@@ -186,6 +217,9 @@ function withGuide(body: Record<string, unknown>): Record<string, unknown> {
 }
 
 type ByUnit = Record<string, Record<string, unknown>>;
+
+const KEPT =
+    "wyco kept the refused code, so send only edits to it. If the code is right as it is, leave out source and edits, and send what was missing, such as sample_data or another unit.";
 
 /** What the agent should do after submitting source, by what became of the updates. */
 function nextStepFor(units: ByUnit, daemonUrl: string): string {
@@ -330,12 +364,14 @@ export class WycoMcpFrontend {
                     await this.ensureDaemonRunning();
                     const name = String(msg.params?.name ?? "");
                     const args = (msg.params?.arguments ?? {}) as Record<string, unknown>;
-                    const payload = await this.dispatchTool(name, args);
+                    // Models see a picture only as an image, and would read it as text otherwise
+                    const { screenshot, ...payload } = await this.dispatchTool(name, args);
+                    const picture = screenshot ? [{ type: "image", data: screenshot, mimeType: "image/png" }] : [];
                     return {
                         jsonrpc: "2.0",
                         id,
                         result: {
-                            content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
+                            content: [{ type: "text", text: JSON.stringify(payload, null, 2) }, ...picture],
                             structuredContent: payload,
                         },
                     };
@@ -424,7 +460,7 @@ export class WycoMcpFrontend {
         return direct;
     }
 
-    private async dispatchTool(name: string, args: Record<string, unknown>): Promise<unknown> {
+    private async dispatchTool(name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
         const shellUrl = { trusted_shell_url: `${this.daemonUrl}/` };
         const json = async (res: Response) => (await res.json()) as Record<string, unknown>;
         const unitRoute = (suffix = "") =>
@@ -467,16 +503,24 @@ export class WycoMcpFrontend {
             }
 
             case "wyco.submit_source": {
-                const { unit_id: unitId, source, input, sample_data, with: others } = args;
-                const units = { ...(others as ByUnit), [String(unitId ?? "")]: { source, input, sample_data } };
+                const { unit_id: unitId, source, edits, input, sample_data, with: others } = args;
+                const own = { source, edits, input, sample_data };
+                const units = { ...(others as ByUnit), [String(unitId ?? "")]: own };
                 const body = { units, session_id: this.sessionId };
                 const res = await this.request("/units/source", body);
                 const answer = await json(res);
                 if (!res.ok) {
-                    return answer;
+                    return answer.kept
+                        ? { ...answer, next_step: KEPT }
+                        : answer;
                 }
                 const nextStep = nextStepFor(answer.units as ByUnit, this.daemonUrl);
                 return { ...answer, ...shellUrl, next_step: nextStep };
+            }
+
+            case "wyco.try_view": {
+                const { unit_id: _, ...trial } = args;
+                return json(await this.request(unitRoute("/try"), trial));
             }
 
             case "wyco.open_unit":

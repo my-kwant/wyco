@@ -1,8 +1,9 @@
-import type { CapabilityDescriptor } from "@wyco/core";
-import { unitTitle } from "@wyco/core/shell";
+import type { AskReason, CapabilityDescriptor } from "@wyco/core";
+import { runsPerCall, unitTitle } from "@wyco/core/shell";
 import { useEffect, useState } from "react";
 import { fetchUnitStatus, type GatedErrorEntry, type UnitSummary } from "../api.js";
 import { quoted, reveal, whyClosed } from "../describe.js";
+import { AskTable } from "./AskTable.js";
 import { Access, useOrigins } from "./Disclosure.js";
 import { Time } from "./Icon.js";
 import { Panel } from "./Panel.js";
@@ -38,14 +39,20 @@ export function Paused({ unit, onReview }: { unit: UnitSummary; onReview: () => 
     );
 }
 
-function runState(unit: UnitSummary, users: UnitSummary[]): string {
+function runState(unit: UnitSummary, users: UnitSummary[], isPerCall: boolean): string {
+    const names = users.map(({ id }) => unitTitle(id)).join(", ");
+    if (isPerCall) {
+        const now = unit.running ? "It is running for something that uses it." : "It isn't running.";
+        return names
+            ? `${now} It starts each time one of these needs it, and stops after that: ${names}.`
+            : `${now} It only runs when something uses it, and nothing does.`;
+    }
     if (unit.switched_on) {
         return "It is running, and goes on until you switch it off or wyco stops.";
     }
     if (unit.running) {
         return "It is running because something uses it, and stops after that. Switch it on to keep it running.";
     }
-    const names = users.map(({ id }) => unitTitle(id)).join(", ");
     return names
         ? `It isn't running. It starts when you open what uses it: ${names}.`
         : "It isn't running. Nothing else uses it, so it only runs when you switch it on.";
@@ -57,6 +64,7 @@ export function UnitPanel({
     users,
     catalogue,
     onSwitch,
+    onUnasked,
     onReview,
     onClose,
 }: {
@@ -65,6 +73,7 @@ export function UnitPanel({
     users: UnitSummary[];
     catalogue: ReadonlyMap<string, CapabilityDescriptor>;
     onSwitch: () => void;
+    onUnasked: (unasked: AskReason[]) => Promise<void>;
     onReview: () => void;
     onClose: () => void;
 }) {
@@ -73,6 +82,7 @@ export function UnitPanel({
     const manifest = unit.approved_manifest ?? unit.manifest;
     const isPaused = unit.paused_by.length > 0;
     const closed = whyClosed(unit);
+    const isPerCall = runsPerCall(manifest);
 
     useEffect(() => {
         if (unit.problems > 0) {
@@ -98,11 +108,13 @@ export function UnitPanel({
                 {!isPaused && closed && <p>{closed}</p>}
                 {!isPaused && !closed && manifest.runs === "background" && (
                     <>
-                        <p>{runState(unit, users)}</p>
-                        <label className="switch">
-                            <input type="checkbox" role="switch" checked={unit.switched_on} onChange={onSwitch} />
-                            Keep it running in the background
-                        </label>
+                        <p>{runState(unit, users, isPerCall)}</p>
+                        {!isPerCall && (
+                            <label className="switch">
+                                <input type="checkbox" role="switch" checked={unit.switched_on} onChange={onSwitch} />
+                                Keep it running in the background
+                            </label>
+                        )}
                     </>
                 )}
                 {problems.length > 0 && (
@@ -116,6 +128,15 @@ export function UnitPanel({
                             ))}
                         </ul>
                     </section>
+                )}
+                {unit.approved_access && (
+                    <AskTable
+                        manifest={manifest}
+                        access={unit.approved_access}
+                        unasked={unit.approved_unasked}
+                        catalogue={catalogue}
+                        onChange={onUnasked}
+                    />
                 )}
                 <Access
                     manifest={manifest}

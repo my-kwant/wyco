@@ -74,7 +74,7 @@ export async function runEpisode(
         const look = async (): Promise<Episode> => ({
             replies: conversation.replies,
             views: await user.readScreen(browser, () => (isSent() ? undefined : task.press)),
-            shown: gate.listViewJson().map(({ signal }) => JSON.stringify(signal.value)),
+            shown: gate.calls.listViewJson().map(({ signal }) => JSON.stringify(signal.value)),
             calls,
         });
 

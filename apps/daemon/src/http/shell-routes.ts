@@ -43,7 +43,7 @@ export function shellRoutes({ gate, auth, supervisor, opened$, sources }: RouteC
     routes.get("/sources", (c) => c.json({ sources: sources() }));
 
     /** Trusted-path `/view/json` inspector endpoint (populated by `channel: "view_only"` calls). */
-    routes.get("/view/json", (c) => c.json({ entries: gate.listViewJson() }));
+    routes.get("/view/json", (c) => c.json({ entries: gate.calls.listViewJson() }));
 
     /** Trusted Shell live event bus (notifications, /view/json updates, open_unit). */
     routes.get("/events/sse", (c) =>
@@ -59,7 +59,7 @@ export function shellRoutes({ gate, auth, supervisor, opened$, sources }: RouteC
             };
 
             const unsubNotif = supervisor.onNotification((n) => send("notify", n));
-            const unsubViewJson = gate.onViewJson((entry) => send("view_json", entry));
+            const unsubViewJson = gate.calls.onViewJson((entry) => send("view_json", entry));
             const unsubInput = gate.onInputApplied(sendInput);
             const opened = opened$.subscribe((unit: OpenedUnit) => send("open_unit", unit));
             // Only nudges: the shell fetches the details from /requests and /units

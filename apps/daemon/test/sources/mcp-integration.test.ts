@@ -52,11 +52,11 @@ servers:
             assert.doesNotMatch(planned.alerts!.declarations, /mountPath/);
 
             install(gate, units);
-            const board = gate.openSession("board").id;
-            const alerts = gate.openSession("alerts").id;
+            const board = gate.calls.openSession("board").id;
+            const alerts = gate.calls.openSession("alerts").id;
 
             // 1. Live stdio invoke of shares.list projected to metadata_only (no mountPath/quotaBytes!)
-            const sharesRes = await gate.invokeAsUnit({
+            const sharesRes = await gate.calls.invokeAsUnit({
                 sessionId: alerts,
                 capabilityId: "nas.shares.list",
                 input: {},
@@ -70,7 +70,7 @@ servers:
             assert.equal(sharesRes.signal?.sources[0].disclosure_tier_id, "metadata_only");
 
             // 2. Daemon rejects targetTempC=95 at the gate (from Zod .max(80) transferred via MCP!)
-            const hotRes = await gate.invokeAsUnit({
+            const hotRes = await gate.calls.invokeAsUnit({
                 sessionId: board,
                 capabilityId: "nas.fan.setTargetTemp",
                 input: { targetTempC: 95 },
@@ -78,7 +78,7 @@ servers:
             assert.equal(hotRes.status, "error");
             assert.equal(hotRes.code, "INVALID_INPUT");
 
-            const safeRes = await gate.invokeAsUnit({
+            const safeRes = await gate.calls.invokeAsUnit({
                 sessionId: board,
                 capabilityId: "nas.fan.setTargetTemp",
                 input: { targetTempC: 65 },
@@ -87,7 +87,7 @@ servers:
             assert.deepEqual(safeRes.signal?.value, { ok: true, appliedTempC: 65 });
 
             // 3. Destructive service.restart requires confirmation, then executes over stdio
-            const needConfirm = await gate.invokeAsUnit({
+            const needConfirm = await gate.calls.invokeAsUnit({
                 sessionId: board,
                 capabilityId: "nas.service.restart",
                 input: { name: "smb" },
@@ -95,7 +95,7 @@ servers:
             assert.equal(needConfirm.status, "awaiting_approval");
             await gate.decideRequest(needConfirm.request_id!, "confirmation", "approve", "nas.service.restart");
 
-            const restarted = await gate.invokeAsUnit({
+            const restarted = await gate.calls.invokeAsUnit({
                 sessionId: board,
                 capabilityId: "nas.service.restart",
                 input: { name: "smb" },
@@ -105,7 +105,7 @@ servers:
             assert.equal((restarted.signal?.value as { service: string }).service, "smb");
 
             // 4. Live streaming of metrics.watch over stdio MCP -> Signal<T> frames, then clean cancel
-            const streamRes = gate.callAsUnit({
+            const streamRes = gate.calls.callAsUnit({
                 sessionId: alerts,
                 capabilityId: "nas.metrics.watch",
                 input: { intervalMs: 25 },

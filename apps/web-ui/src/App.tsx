@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { ConfirmationMode } from "@wyco/core";
-import { unitTitle } from "@wyco/core/shell";
+import type { AskReason, ConfirmationMode } from "@wyco/core";
+import { runsPerCall, unitTitle } from "@wyco/core/shell";
 import {
     NotPairedError,
     decideRequest,
@@ -9,6 +9,7 @@ import {
     fetchViewBundle,
     pairShell,
     planUnits,
+    setUnasked,
     startUnit,
     stopUnit,
     submitSources,
@@ -251,7 +252,7 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
             setMaximized((m) => (m === id ? null : m));
             // Nothing is left to receive the answer
             for (const r of waiting) {
-                if (r.kind !== "unit_call" || r.actor_id !== id) continue;
+                if (r.kind !== "unit_call" || r.view_id !== id) continue;
                 void decideRequest(r.id, "confirmation", "decline").then(refresh, () => {});
                 settle(r.id, false);
             }
@@ -424,6 +425,15 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
         }
         await refresh();
     };
+    const changeQuestions = async (unit: UnitSummary, unasked: AskReason[]) => {
+        setError(null);
+        try {
+            await setUnasked(unit, unasked);
+        } catch (err) {
+            setError(message(err));
+        }
+        await refresh();
+    };
     const addDemo = async (demo: Demo) => {
         setError(null);
         const ids = Object.keys(demo);
@@ -458,7 +468,10 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
                         const needsReview = unit.decided_with.length > 0 && !isPaused;
                         const count = unread.filter((n) => n.unit_id === unit.id).length;
                         const hasSwitch =
-                            unit.approved_manifest?.runs === "background" && !isPaused && !needsReview;
+                            unit.approved_manifest?.runs === "background" &&
+                            !runsPerCall(unit.approved_manifest) &&
+                            !isPaused &&
+                            !needsReview;
                         return (
                             <li key={unit.id}>
                                 <button
@@ -591,7 +604,7 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
                                     input={view.input}
                                     catalogue={catalogue}
                                     frame={frameFor(id)}
-                                    asks={waiting.filter((r) => r.kind === "unit_call" && r.actor_id === id)}
+                                    asks={waiting.filter((r) => r.kind === "unit_call" && r.view_id === id)}
                                     onDecided={(requestId, ok) => {
                                         settle(requestId, ok);
                                         void refresh();
@@ -599,6 +612,7 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
                                     onRequestConfirmation={onRequestConfirmation}
                                     onNotify={daemon.addViewNote}
                                     onReload={() => loadView(id)}
+                                    onUnasked={(unasked) => changeQuestions(unit, unasked)}
                                     onReview={() => openReview(id)}
                                 />
                             );
@@ -677,6 +691,7 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
                     users={usersOf(panel.unitId)}
                     catalogue={catalogue}
                     onSwitch={() => void switchUnit(unitMap.get(panel.unitId)!)}
+                    onUnasked={(unasked) => changeQuestions(unitMap.get(panel.unitId)!, unasked)}
                     onReview={() => openReview(panel.unitId)}
                     onClose={() => closePanel(panel.unitId)}
                 />

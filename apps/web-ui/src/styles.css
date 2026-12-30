@@ -139,6 +139,11 @@ summary { cursor: pointer; }
 .grant strong { font-weight: 600; }
 .change { font-size: 13px; font-weight: 600; background: var(--ink); color: var(--card, var(--panel)); border-radius: 5px; padding: 1px 7px; height: fit-content; flex: none; }
 .access details .access { margin-top: 14px; }
+.ask-table { display: grid; gap: 8px; }
+.ask-table li { display: grid; gap: 3px; padding: 10px 0; border-top: 1px solid var(--line); }
+.ask-table .switch { font-size: 15px; }
+.ask-table li p { padding-inline-start: 38px; overflow-wrap: anywhere; }
+.unasked { font-size: 14px; color: var(--bad); }
 .removed { text-decoration: line-through; color: var(--muted); }
 
 /* Workspace */
@@ -224,6 +229,7 @@ summary { cursor: pointer; }
 .update time { color: var(--muted); font-size: 13px; }
 .history { width: 100%; border-collapse: collapse; background: var(--panel); border-radius: 12px; font-size: 14px; }
 .history th, .history td { padding: 8px 14px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.history .faint { min-width: 14rem; white-space: normal; }
 
 @media (max-width: 1100px) {
     .shell[data-inbox="true"] { grid-template-columns: 232px minmax(0, 1fr); }

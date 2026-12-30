@@ -37,7 +37,7 @@ export type Grant = z.infer<typeof GrantSchema>;
 
 export const UnitOutputSchema = z
     .object({
-        /** `request` returns one value for each call, and `stream` goes on. */
+        /** `request` gives one value for each call, and `stream` goes on. */
         shape: z.enum(["request", "stream"]),
         schema: JsonSchemaSchema,
     })
@@ -52,6 +52,7 @@ export const UnitManifestSchema = z
         runs: z.enum(["screen", "background"]),
         /** All that its code can call, by ID: capabilities of the sources, and other units. */
         uses: z.record(z.string().min(1), GrantSchema).default({}),
+        /** What a view is opened with, or what a unit gives this one when it uses it. */
         input: JsonSchemaSchema.optional(),
         /** Only a unit with an output can be used by others. */
         output: UnitOutputSchema.optional(),
@@ -64,12 +65,8 @@ export const UnitManifestSchema = z
         if (runs === "screen" && output) {
             refuse("output", "A unit that runs on the screen can't have an output yet");
         }
-        // Either would need a run of its own for each caller
-        if (runs === "background" && input) {
-            refuse("input", "A unit that runs in the background can't have an input yet");
-        }
-        if (runs === "background" && output?.shape === "request") {
-            refuse("output", 'A unit that runs in the background can only have an output of shape "stream" yet');
+        if (runs === "background" && input && !output) {
+            refuse("output", "Its input comes from the units that use it, and they can only use one with an output");
         }
     });
 export type UnitManifest = z.infer<typeof UnitManifestSchema>;

@@ -2,6 +2,7 @@ import type {
     ApprovalDecision,
     ApprovalRequest,
     ApprovalStage,
+    AskReason,
     BoundaryAttestation,
     CapabilityDescriptor,
     ConfirmationMode,
@@ -94,7 +95,9 @@ export interface UnitAccess
     extends Pick<CapabilityDescriptor, "id" | "shape" | "labels" | "effect" | "output_schema"> {
     tier: string;
     shows: DisclosureTierSpec;
-    /** The decision it needs before every call. */
+    /** Why wyco would ask before every call. */
+    reasons: AskReason[];
+    /** The decision it needs before every call, after what the user switched off. */
     asks: ConfirmationMode;
 }
 
@@ -109,8 +112,9 @@ export interface UnitSummary {
     /** Of the shown version. Empty while that is only a plan. */
     access: UnitAccess[];
     approved_access: UnitAccess[] | null;
-    /** The user approved it, but wyco no longer has a record of what for, so it can't run. */
-    approval_lost: boolean;
+    /** What the user doesn't want to be asked about, for the shown version and for the one in force. */
+    unasked: AskReason[];
+    approved_unasked: AskReason[];
     /** What its sources say now that the user never agreed to. It is paused if there is any. */
     paused_by: string[];
     /**
@@ -265,10 +269,29 @@ export async function submitSources(units: Record<string, { source: string }>): 
     if (!res.ok) throw new Error(await res.text());
 }
 
-/** Allows the waiting update of a unit, and those that belong to it. */
-export async function approveUnits(unitId: string, digest: string): Promise<void> {
-    const res = await postJson(`/units/${encodeURIComponent(unitId)}/approve`, { digest });
+/**
+ * Allows the waiting update of a unit, and those that belong to it. `unasked` is what the user doesn't
+ * want to be asked about in each of them.
+ */
+export async function approveUnits(
+    unitId: string,
+    digest: string,
+    unasked: Record<string, AskReason[]>,
+): Promise<void> {
+    const res = await postJson(`/units/${encodeURIComponent(unitId)}/approve`, { digest, unasked });
     if (!res.ok) throw new Error(await res.text());
+}
+
+/** Says what the user doesn't want to be asked about before the calls of a unit. */
+export async function setUnasked(
+    { id, installation_id }: UnitSummary,
+    unasked: AskReason[],
+): Promise<void> {
+    const res = await postJson(`/units/${encodeURIComponent(id)}/questions`, { unasked, installation_id });
+    if (!res.ok) {
+        const answer = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(answer.error ?? `Couldn't change the questions: ${res.status}`);
+    }
 }
 
 export async function declineUpdates(unitId: string, digest: string): Promise<void> {
@@ -286,6 +309,10 @@ export async function removeUnit({ id, installation_id }: UnitSummary): Promise<
     }
     return answer.files_deleted;
 }
+
+/** The code of the update that waits, or null if none does any more. */
+export const fetchWaitingCode = async (unitId: string): Promise<string | null> =>
+    (await getJson<{ source: string | null }>(`/units/${encodeURIComponent(unitId)}/waiting-code`)).source;
 
 /** The latest updates of a unit, newest first. */
 export const fetchRevisions = async (unitId: string) => {

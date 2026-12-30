@@ -215,8 +215,8 @@ describe("Removing a unit", () => {
     it("ends its view and its questions at once", async (t) => {
         const { gate, install, remove, shell, agent, inFolder } = setup(t);
         await install(viewOf("notes", ["nas.shares", "nas.metrics", "web.search"]));
-        const { id: sessionId } = gate.openSession("notes");
-        const stream = gate.callAsUnit({ sessionId, capabilityId: "nas.metrics", input: {} });
+        const { id: sessionId } = gate.calls.openSession("notes");
+        const stream = gate.calls.callAsUnit({ sessionId, capabilityId: "nas.metrics", input: {} });
         assert.ok(stream.status === "ok");
         let hasEnded = false;
         stream.signal$.subscribe({ complete: () => (hasEnded = true) });
@@ -227,7 +227,7 @@ describe("Removing a unit", () => {
         const removal = remove();
         await until(() => gate.getUnit("notes") === undefined);
         assert.equal(hasEnded, true);
-        assert.deepEqual(await gate.invokeAsUnit({ sessionId, capabilityId: "nas.shares", input: {} }), {
+        assert.deepEqual(await gate.calls.invokeAsUnit({ sessionId, capabilityId: "nas.shares", input: {} }), {
             status: "error",
             code: "SESSION_ENDED",
             message: "This version of the unit is no longer in use",
@@ -259,7 +259,7 @@ describe("Removing a unit", () => {
 
         await remove("watch");
         assert.deepEqual(await pausedBy(), ['"watch" is not available']);
-        assert.throws(() => gate.openSession("notes"), /is paused/);
+        assert.throws(() => gate.calls.openSession("notes"), /is paused/);
         await install(watch);
         assert.deepEqual(await pausedBy(), []);
     });
@@ -280,33 +280,33 @@ describe("Removing a unit", () => {
         const { stateDir } = setup(t);
         const { gate, install, remove } = start(stateDir, ["nas"], { output_schema: { type: "object" } });
         await install(viewOf("notes"));
-        const { id: sessionId } = gate.openSession("notes");
-        await gate.invokeAsUnit({ sessionId, capabilityId: "nas.shares", input: {} });
-        assert.equal(gate.listShellErrors().length, 1);
+        const { id: sessionId } = gate.calls.openSession("notes");
+        await gate.calls.invokeAsUnit({ sessionId, capabilityId: "nas.shares", input: {} });
+        assert.equal(gate.calls.listShellErrors().length, 1);
 
         await remove();
-        assert.deepEqual(gate.listShellErrors(), []);
+        assert.deepEqual(gate.calls.listShellErrors(), []);
     });
 
     it("doesn't put an answer on that list that was held back later", async (t) => {
         const { stateDir } = setup(t);
         const { gate, install, remove, fan$ } = start(stateDir, ["nas"], { output_schema: { type: "object" } });
         await install(viewOf("notes", ["nas.fan"]));
-        const { id: sessionId } = gate.openSession("notes");
-        const call = gate.invokeAsUnit({ sessionId, capabilityId: "nas.fan", input: {} });
+        const { id: sessionId } = gate.calls.openSession("notes");
+        const call = gate.calls.invokeAsUnit({ sessionId, capabilityId: "nas.fan", input: {} });
 
         await remove();
         await install(viewOf("notes", ["nas.fan"]));
         fan$.next("done");
         assert.equal((await call).code, "ANSWER_HELD");
-        assert.deepEqual(gate.listShellErrors(), []);
+        assert.deepEqual(gate.calls.listShellErrors(), []);
     });
 
     it("lets an action finish that has begun", async (t) => {
         const { gate, install, remove, fan$ } = setup(t);
         await install(viewOf("notes", ["nas.fan"]));
-        const { id: sessionId } = gate.openSession("notes");
-        const call = gate.invokeAsUnit({ sessionId, capabilityId: "nas.fan", input: {} });
+        const { id: sessionId } = gate.calls.openSession("notes");
+        const call = gate.calls.invokeAsUnit({ sessionId, capabilityId: "nas.fan", input: {} });
 
         await remove();
         assert.equal(fan$.observed, true);
@@ -328,12 +328,11 @@ describe("Removing a unit", () => {
         change("nas");
         await submit(programOf("notes"));
 
-        const { active, waiting, input, declined, lost, lifecycle } = gate.getUnit("notes")!;
-        assert.deepEqual({ active, input, declined, lost, lifecycle }, {
+        const { active, waiting, input, declined, lifecycle } = gate.getUnit("notes")!;
+        assert.deepEqual({ active, input, declined, lifecycle }, {
             active: null,
             input: {},
             declined: null,
-            lost: null,
             lifecycle: "planned",
         });
         assert.equal(waiting?.revision.number, 1);
@@ -353,9 +352,9 @@ describe("Removing a unit", () => {
         const call = async () => {
             await submit(viewOf("notes", undefined, 1));
             gate.approveUnit("notes");
-            const { id: sessionId } = gate.openSession("notes");
+            const { id: sessionId } = gate.calls.openSession("notes");
             const params = { sessionId, capabilityId: "nas.shares", input: {} };
-            return [await gate.invokeAsUnit(params), await gate.invokeAsUnit(params)].map(({ status }) => status);
+            return [await gate.calls.invokeAsUnit(params), await gate.calls.invokeAsUnit(params)].map(({ status }) => status);
         };
         assert.deepEqual(await call(), ["ok", "rate_limited"]);
         await remove();
@@ -392,24 +391,6 @@ describe("Removing a unit", () => {
         assert.deepEqual(inFolder("units/notes"), ["unit.json"]);
     });
 
-    it("isn't undone by wyco building it again after its approval was lost", async (t) => {
-        const { stateDir, install } = setup(t);
-        await install(viewOf("notes"));
-        fs.rmSync(path.join(stateDir, "environments"), { recursive: true });
-
-        // Starts to build it at once, for the user to allow again
-        const { gate, remove, agent } = start(stateDir, ["nas"], { labels: ["untrusted"] });
-        assert.ok(gate.getUnit("notes")?.lost);
-        await new Promise((resolve) => setTimeout(resolve, 5));
-        const logged = t.mock.method(console, "error", () => {});
-        await remove();
-        await agent("POST", "/units/plan", { units: { notes: view({}, { purpose: "Something else" }) } });
-        // Goes after it
-        await agent("POST", "/units/source", { units: {} });
-        assert.equal(gate.getUnit("notes")?.waiting, null);
-        assert.deepEqual(logged.mock.calls, []);
-    });
-
     it("doesn't start its program again if an update was just replacing it", async (t) => {
         const { gate, supervisor, install, remove, shell, agent } = setup(t);
         await install(programOf("notes"));
@@ -440,7 +421,7 @@ describe("Removing a unit", () => {
         const { gate, stateDir, supervisor, install, remove, shell } = setup(t);
         await install(programOf("notes"));
         await shell("POST", "/units/notes/start");
-        const { id: sessionId } = gate.openSession("notes");
+        const { id: sessionId } = gate.calls.openSession("notes");
 
         for (const mode of [0o555, 0o000]) {
             fs.chmodSync(path.join(stateDir, "units"), mode);
@@ -449,7 +430,7 @@ describe("Removing a unit", () => {
             assert.equal(status, 500);
             assert.match(body.error, /^Could not remove "notes": EACCES: permission denied, rename /);
         }
-        assert.ok(gate.callerOf(sessionId));
+        assert.ok(gate.calls.callerOf(sessionId));
         assert.equal(supervisor.isRunning("notes"), true);
         assert.ok(!gate.audit.list().some(({ action }) => action === "remove_unit:notes"));
 

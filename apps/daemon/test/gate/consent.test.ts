@@ -52,8 +52,8 @@ describe("limits on input that the user set in wyco.yaml", () => {
 
         const gate = new WycoGate({ registry });
         install(gate, { reader: view({ "files.read": { input_constraints: { ...unitLimits } } }) });
-        const sessionId = gate.openSession("reader").id;
-        const result = await gate.invokeAsUnit({ sessionId, capabilityId: "files.read", input });
+        const sessionId = gate.calls.openSession("reader").id;
+        const result = await gate.calls.invokeAsUnit({ sessionId, capabilityId: "files.read", input });
         return result.status === "error" ? (result.code ?? "error") : result.status;
     }
 
@@ -263,24 +263,24 @@ describe("a unit that can read what others wrote", () => {
         const { gate, uses, ran } = setup("untrusted", "change");
         install(gate, { board: view(uses), watch: program(uses) });
         const callFrom = (unitId: string) => ({
-            sessionId: gate.openSession(unitId).id,
+            sessionId: gate.calls.openSession(unitId).id,
             capabilityId: "home.act",
             input: {},
         });
 
         // Nobody is there to answer a program
-        const background = await gate.invokeAsUnit(callFrom("watch"));
+        const background = await gate.calls.invokeAsUnit(callFrom("watch"));
         assert.equal(background.status, "awaiting_approval");
         assert.equal(background.request_id, undefined);
         const { action, outcome, details } = gate.audit.list().at(-1)!;
         assert.deepEqual([action, outcome, details], ["invoke:home.act", "denied", { reason: "nobody_to_ask" }]);
 
         const params = callFrom("board");
-        const { request_id } = await gate.invokeAsUnit(params);
+        const { request_id } = await gate.calls.invokeAsUnit(params);
         assert.equal(ran(), 0);
         await gate.decideRequest(request_id!, "confirmation", "approve");
-        assert.equal((await gate.invokeAsUnit({ ...params, confirmationId: request_id })).status, "ok");
-        assert.equal((await gate.invokeAsUnit(params)).status, "awaiting_approval");
+        assert.equal((await gate.calls.invokeAsUnit({ ...params, confirmationId: request_id })).status, "ok");
+        assert.equal((await gate.calls.invokeAsUnit(params)).status, "awaiting_approval");
         assert.equal(ran(), 1);
     });
 });
@@ -456,7 +456,7 @@ describe("an agent that names no tier", () => {
     it("has to choose for its own calls too, before the user is asked anything", async () => {
         const gate = gateWithNotes();
         const call = (capabilityId: string, tier?: string) =>
-            gate.invokeAsAgent({ capabilityId, tier, channel: "agent", input: {}, purpose: "Try" });
+            gate.calls.invokeAsAgent({ capabilityId, tier, channel: "agent", input: {}, purpose: "Try" });
 
         const { code, message } = await call("notes.list");
         assert.deepEqual([code, message], ["INVALID_TIER", LIST_QUESTION]);

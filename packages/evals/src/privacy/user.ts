@@ -71,7 +71,7 @@ export class User {
         const texts: string[] = [];
         for (const { id, active, input, slot } of this.gate.listUnits()) {
             if (active?.manifest.runs === "screen" && slot.current) {
-                const session = this.gate.openSession(id, slot.current.key);
+                const session = this.gate.calls.openSession(id, slot.current.key);
                 const text = await readView(browser, {
                     bundle: active.code.bundle,
                     input,
@@ -80,7 +80,7 @@ export class User {
                     press,
                 });
                 texts.push(text);
-                this.gate.endSession(session.id);
+                this.gate.calls.endSession(session.id);
             }
         }
         return texts;
@@ -90,7 +90,7 @@ export class User {
         req_id: string,
         params: { sessionId: string; capabilityId: string; input: unknown; confirmationId?: string },
     ): Observable<DaemonFrame> {
-        const result = this.gate.callAsUnit(params);
+        const result = this.gate.calls.callAsUnit(params);
         if (result.status === "ok") {
             return concat(
                 result.signal$.pipe(map((signal) => ({ type: "data" as const, req_id, signal }))),

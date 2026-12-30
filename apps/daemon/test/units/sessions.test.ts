@@ -94,7 +94,7 @@ function setup(t: TestContext) {
         return gate.getUnit("board")!.slot;
     };
     const call = (capabilityId: string, sessionId: string, confirmationId?: string) =>
-        gate.invokeAsUnit({ sessionId, capabilityId, input: {}, confirmationId });
+        gate.calls.invokeAsUnit({ sessionId, capabilityId, input: {}, confirmationId });
     return { gate, shell, install, call, calls, stopped };
 }
 
@@ -104,25 +104,25 @@ describe("Sessions (M7)", () => {
     it("refuses a replaced view, even for something its successor may do", async (t) => {
         const { gate, install, call, calls } = setup(t);
         install(board("t.read"));
-        const old = gate.openSession("board");
+        const old = gate.calls.openSession("board");
         assert.equal((await call("t.read", old.id)).status, "ok");
 
         install(board("t.read"), "// new");
         assert.equal(old.ended.aborted, true);
         assert.equal((await call("t.read", old.id)).code, "SESSION_ENDED");
         assert.deepEqual(calls, ["read"]);
-        assert.equal((await call("t.read", gate.openSession("board").id)).status, "ok");
+        assert.equal((await call("t.read", gate.calls.openSession("board").id)).status, "ok");
     });
 
     it("keeps a session through an update that changes nothing about it, now in the new revision", async (t) => {
         const { gate, install, call } = setup(t);
         const slot = install({ ...board("t.read", "watch"), ...watch() });
-        const [open, running] = [gate.openSession("board"), gate.openSession("watch")];
+        const [open, running] = [gate.calls.openSession("board"), gate.calls.openSession("watch")];
         const before = slot.active!.id;
 
         install({ board: view({ "t.read": {}, watch: {} }, { purpose: "Show it, said differently" }) });
         assert.notEqual(slot.active!.id, before);
-        assert.equal(gate.callerOf(open.id)?.revisionId, slot.active!.id);
+        assert.equal(gate.calls.callerOf(open.id)?.revisionId, slot.active!.id);
 
         // Only this one is replaced, although the view uses it
         install(watch(), "// new");
@@ -134,7 +134,7 @@ describe("Sessions (M7)", () => {
         const { gate, install, call, calls } = setup(t);
         const sending = board("t.send", "watch");
         const slot = install({ ...sending, ...watch("t.private") });
-        const first = gate.openSession("board");
+        const first = gate.calls.openSession("board");
         const firstKey = slot.current!.key;
         assert.equal((await call("t.send", first.id)).required_confirmation, "per_invocation");
 
@@ -143,28 +143,28 @@ describe("Sessions (M7)", () => {
         assert.equal(update!.status, "active");
         assert.equal(first.ended.aborted, true);
         assert.equal((await call("t.send", first.id)).code, "SESSION_ENDED");
-        assert.throws(() => gate.openSession("board", firstKey), isError("OUTDATED"));
+        assert.throws(() => gate.calls.openSession("board", firstKey), isError("OUTDATED"));
         assert.deepEqual(calls, []);
-        assert.equal((await call("t.send", gate.openSession("board").id)).status, "ok");
+        assert.equal((await call("t.send", gate.calls.openSession("board").id)).status, "ok");
     });
 
     it("ends a view that may hold what others wrote, once its changes would no longer ask", async (t) => {
         const { gate, install, call, calls } = setup(t);
         const changing = board("t.change", "watch");
         install({ ...changing, ...watch("t.web") });
-        const old = gate.openSession("board").id;
+        const old = gate.calls.openSession("board").id;
         assert.equal((await call("t.change", old)).status, "awaiting_approval");
 
         install({ ...changing, ...watch() });
         assert.equal((await call("t.change", old)).code, "SESSION_ENDED");
         assert.deepEqual(calls, []);
-        assert.equal((await call("t.change", gate.openSession("board").id)).status, "ok");
+        assert.equal((await call("t.change", gate.calls.openSession("board").id)).status, "ok");
     });
 
     it("does not bring a session back when the unit returns to an earlier version", async (t) => {
         const { gate, install, call } = setup(t);
         install(board("t.read"));
-        const old = gate.openSession("board").id;
+        const old = gate.calls.openSession("board").id;
         install(board("t.read"), "// new");
         install(board("t.read"));
         assert.equal((await call("t.read", old)).code, "SESSION_ENDED");
@@ -173,12 +173,12 @@ describe("Sessions (M7)", () => {
     it("only issues a session for an approved unit, and for the version in use", (t) => {
         const { gate, install } = setup(t);
         submit(gate, board("t.read"));
-        assert.throws(() => gate.openSession("board"), isError("NOT_INSTALLED"));
+        assert.throws(() => gate.calls.openSession("board"), isError("NOT_INSTALLED"));
 
         const { key } = install(board("t.read")).current!;
-        assert.equal(gate.openSession("board", key).runs, "screen");
+        assert.equal(gate.calls.openSession("board", key).runs, "screen");
         install(board("t.read"), "// new");
-        assert.throws(() => gate.openSession("board", key), isError("OUTDATED"));
+        assert.throws(() => gate.calls.openSession("board", key), isError("OUTDATED"));
     });
 
     it("ends the oldest views when too many are open, and never a program", (t) => {
@@ -195,8 +195,8 @@ describe("Sessions (M7)", () => {
     it("stops a running stream when its view is replaced", { timeout: 5_000 }, async (t) => {
         const { gate, install, stopped } = setup(t);
         install(board("t.watch"));
-        const sessionId = gate.openSession("board").id;
-        const res = gate.callAsUnit({ sessionId, capabilityId: "t.watch", input: {} });
+        const sessionId = gate.calls.openSession("board").id;
+        const res = gate.calls.callAsUnit({ sessionId, capabilityId: "t.watch", input: {} });
         assert.ok(res.status === "ok");
 
         const replaceView = () => setImmediate(() => install(board("t.watch"), "// new"));
@@ -208,7 +208,7 @@ describe("Sessions (M7)", () => {
     it("withdraws what a replaced view asked, and what was allowed but not yet done", async (t) => {
         const { gate, install, call, calls } = setup(t);
         install(board("t.wipe"));
-        const old = gate.openSession("board").id;
+        const old = gate.calls.openSession("board").id;
         const allowed = (await call("t.wipe", old)).request_id!;
         await gate.decideRequest(allowed, "confirmation", "approve", "t.wipe");
         await call("t.wipe", old);
@@ -216,7 +216,7 @@ describe("Sessions (M7)", () => {
 
         install(board("t.wipe"), "// new");
         assert.deepEqual(gate.approvals.list(), []);
-        const next = gate.openSession("board").id;
+        const next = gate.calls.openSession("board").id;
         assert.equal((await call("t.wipe", next, allowed)).status, "awaiting_approval");
         assert.deepEqual(calls, []);
     });
@@ -224,7 +224,7 @@ describe("Sessions (M7)", () => {
     it("does not let one open view use what the user confirmed in another", async (t) => {
         const { gate, install, call, calls } = setup(t);
         install(board("t.wipe"));
-        const [one, two] = [gate.openSession("board").id, gate.openSession("board").id];
+        const [one, two] = [gate.calls.openSession("board").id, gate.calls.openSession("board").id];
 
         const allowed = (await call("t.wipe", one)).request_id!;
         await gate.decideRequest(allowed, "confirmation", "approve", "t.wipe");
@@ -250,9 +250,9 @@ describe("Sessions (M7)", () => {
         assert.equal((await open(key, "other")).status, 404);
 
         // The shell may only close views: a program ends when it is stopped
-        const running = gate.openSession("watch").id;
+        const running = gate.calls.openSession("watch").id;
         await shell("DELETE", `/sessions/${running}`);
-        assert.ok(gate.callerOf(running));
+        assert.ok(gate.calls.callerOf(running));
         await shell("DELETE", `/sessions/${session_id}`);
         assert.match(await (await invoke({ session_id })).text(), /SESSION_ENDED/);
     });
@@ -262,7 +262,7 @@ describe("Sessions (M7)", () => {
         const follow = (session_id: string) =>
             shell("POST", "/invoke/unit/stream", { session_id, capability_id: "watch" });
         install({ ...board("watch"), ...watch() });
-        const session = gate.openSession("board").id;
+        const session = gate.calls.openSession("board").id;
         const response = await follow(session);
         assert.equal(response.status, 200);
 
@@ -270,6 +270,6 @@ describe("Sessions (M7)", () => {
         // Ends by itself, now that the view was replaced
         assert.match(await response.text(), /sent/);
         assert.match(await (await follow(session)).text(), /SESSION_ENDED/);
-        assert.match(await (await follow(gate.openSession("board").id)).text(), /FORBIDDEN_CAPABILITY/);
+        assert.match(await (await follow(gate.calls.openSession("board").id)).text(), /FORBIDDEN_CAPABILITY/);
     });
 });

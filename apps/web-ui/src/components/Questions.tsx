@@ -38,13 +38,19 @@ export function RequestCard({
     req,
     caps,
     unitName,
+    usedBy,
     onDecided,
+    onTune,
 }: {
     req: ApprovalRequest;
     caps: Caps;
     unitName?: string;
+    /** The view that a unit runs for, if it isn't the view itself. */
+    usedBy?: string;
     /** Called after the daemon accepted the decision. */
     onDecided: (approved: boolean) => void;
+    /** Shows where the user can say what a unit asks about. */
+    onTune?: () => void;
 }) {
     const [typed, setTyped] = useState("");
     const [busy, setBusy] = useState(false);
@@ -83,6 +89,7 @@ export function RequestCard({
                     {cap?.description ?? "wyco has no description for this."} <code>{req.target}</code>
                 </p>
             )}
+            {usedBy && <p>It runs for {usedBy}, and may have this from there.</p>}
             {!empty && <Value value={shown} />}
             {release && cap && req.disclosure_tier_id && req.disclosure_tier_id !== "full" && (
                 <details>
@@ -114,6 +121,11 @@ export function RequestCard({
                 </label>
             )}
             {error && <p role="alert">{error}</p>}
+            {onTune && (
+                <button type="button" className="link" onClick={onTune}>
+                    Choose what it asks about
+                </button>
+            )}
             <div className="ask-actions">
                 <button type="button" className="secondary" disabled={busy} onClick={() => void decide("decline")}>
                     {text.no}

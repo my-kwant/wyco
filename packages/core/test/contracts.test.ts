@@ -104,11 +104,10 @@ describe("UnitManifestSchema", () => {
         assert.throws(() => UnitManifestSchema.parse({ ...view, uses }));
     });
 
-    it("rejects an input or output that nothing could give or receive yet", () => {
+    it("rejects an input or output that nothing could give or receive", () => {
+        assert.deepEqual(problemsOf({ ...program, input: view.input }), []);
+        assert.deepEqual(problemsOf({ ...program, input: view.input, output: undefined }), ["output"]);
         assert.deepEqual(problemsOf({ ...view, output: program.output }), ["output"]);
-        assert.deepEqual(problemsOf({ ...program, input: view.input }), ["input"]);
-        const once = { ...program, output: { ...program.output, shape: "request" } };
-        assert.deepEqual(problemsOf(once), ["output"]);
     });
 
     it("takes several units by ID, and no ID that could be a capability", () => {

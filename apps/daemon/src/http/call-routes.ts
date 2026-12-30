@@ -2,7 +2,7 @@ import { ApprovalDecisionSchema, ApprovalStageSchema, CallerChannelSchema } from
 import { streamSSE } from "hono/streaming";
 import { concatMap, lastValueFrom, Subject, takeUntil } from "rxjs";
 import { z } from "zod";
-import { HeldAnswerError } from "../gate/gate.js";
+import { UnitCallError } from "../gate/calls.js";
 import { callStatus } from "./answers.js";
 import { newRoutes, type DaemonRoutes, type RouteContext } from "./context.js";
 
@@ -51,7 +51,7 @@ export function callRoutes({ gate }: RouteContext): DaemonRoutes {
     routes.get("/requests", (c) =>
         c.json({
             requests: gate.approvals.list(),
-            errors: gate.listShellErrors(),
+            errors: gate.calls.listShellErrors(),
             agent_access: gate.registry.agentAccess(),
         }),
     );
@@ -96,14 +96,14 @@ export function callRoutes({ gate }: RouteContext): DaemonRoutes {
             return c.json({ error: `"${unitId}" does not run on the screen` }, 400);
         }
 
-        const session = gate.openSession(unitId, parsed.data.view_key);
+        const session = gate.calls.openSession(unitId, parsed.data.view_key);
         return c.json({ session_id: session.id });
     });
 
     routes.delete("/sessions/:session_id", (c) => {
         const sessionId = c.req.param("session_id");
-        if (gate.callerOf(sessionId)?.runs === "screen") {
-            gate.endSession(sessionId);
+        if (gate.calls.callerOf(sessionId)?.runs === "screen") {
+            gate.calls.endSession(sessionId);
         }
         return c.json({ ok: true });
     });
@@ -115,7 +115,7 @@ export function callRoutes({ gate }: RouteContext): DaemonRoutes {
             return c.json({ error: parsed.error.message }, 400);
         }
         const b = parsed.data;
-        const res = gate.callAsUnit({
+        const res = gate.calls.callAsUnit({
             sessionId: b.session_id,
             capabilityId: b.capability_id,
             input: b.input,
@@ -139,7 +139,7 @@ export function callRoutes({ gate }: RouteContext): DaemonRoutes {
                     return;
                 }
 
-                if (!gate.callerOf(b.session_id)) {
+                if (!gate.calls.callerOf(b.session_id)) {
                     const message = "This version of the unit is no longer in use";
                     await sse.writeSSE({
                         event: "error",
@@ -152,7 +152,7 @@ export function callRoutes({ gate }: RouteContext): DaemonRoutes {
                 await sse.writeSSE({
                     event: "error",
                     data: JSON.stringify({
-                        code: err instanceof HeldAnswerError ? err.code : "STREAM_ERROR",
+                        code: err instanceof UnitCallError ? err.code : "STREAM_ERROR",
                         message: err instanceof Error ? err.message : String(err),
                     }),
                 });
@@ -166,7 +166,7 @@ export function callRoutes({ gate }: RouteContext): DaemonRoutes {
             return c.json({ error: parsed.error.message }, 400);
         }
         const b = parsed.data;
-        const result = await gate.invokeAsAgent({
+        const result = await gate.calls.invokeAsAgent({
             actorId: b.session_id,
             capabilityId: b.capability_id,
             tier: b.tier,
@@ -183,7 +183,7 @@ export function callRoutes({ gate }: RouteContext): DaemonRoutes {
             return c.json({ error: parsed.error.message }, 400);
         }
         const b = parsed.data;
-        const result = await gate.invokeAsUnit({
+        const result = await gate.calls.invokeAsUnit({
             sessionId: b.session_id,
             capabilityId: b.capability_id,
             input: b.input,

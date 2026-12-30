@@ -120,6 +120,7 @@ const AGENT_ROUTES: ReadonlyArray<readonly [method: string, pattern: RegExp]> = 
     ["POST", /^\/units\/plan$/],
     ["POST", /^\/units\/source$/],
     ["POST", /^\/units\/[^/]+\/open$/],
+    ["POST", /^\/units\/[^/]+\/try$/],
     ["POST", /^\/invoke\/agent$/],
     ["POST", /^\/requests\/[^/]+\/collect$/],
 ];

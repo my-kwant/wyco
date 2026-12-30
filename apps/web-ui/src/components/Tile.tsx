@@ -1,4 +1,4 @@
-import type { ApprovalRequest, CapabilityDescriptor, ConfirmationMode } from "@wyco/core";
+import type { ApprovalRequest, AskReason, CapabilityDescriptor, ConfirmationMode } from "@wyco/core";
 import {
     DEFAULT_TILE_SPAN,
     MAX_AUTO_TILE_HEIGHT,
@@ -13,6 +13,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { UnitSummary, ViewBundle, ViewJsonEntry } from "../api.js";
 import { capabilitiesOf, reachSummary, reveal } from "../describe.js";
 import { useViewUpdates } from "../useViewUpdates.js";
+import { AskTable } from "./AskTable.js";
 import { Access, useOrigins } from "./Disclosure.js";
 import { Icon, Time } from "./Icon.js";
 import { RequestCard } from "./Questions.js";
@@ -212,6 +213,7 @@ export function UnitTile({
     onRequestConfirmation,
     onNotify,
     onReload,
+    onUnasked,
     onReview,
 }: {
     unit: UnitSummary;
@@ -231,6 +233,7 @@ export function UnitTile({
     onNotify: (unitId: string, level: string, message: string) => void;
     /** Replaces the view with the one now in use. */
     onReload: () => Promise<void>;
+    onUnasked: (unasked: AskReason[]) => Promise<void>;
     onReview: () => void;
 }) {
     const [showsAccess, setShowsAccess] = useState(false);
@@ -266,6 +269,7 @@ export function UnitTile({
                     onClick={() => setShowsAccess(!showsAccess)}
                 >
                     {isPaused ? "Paused" : reachSummary(manifest, caps)}
+                    {!isPaused && unit.approved_unasked.length > 0 && ", asks less"}
                 </button>
             }
             above={
@@ -274,9 +278,12 @@ export function UnitTile({
                         <RequestCard
                             key={r.id}
                             req={r}
-                            caps={caps}
-                            unitName={title}
+                            // Another unit may use what this one can't
+                            caps={r.actor_id === unit.id ? caps : catalogue}
+                            unitName={unitTitle(r.actor_id)}
+                            usedBy={r.actor_id === unit.id ? undefined : title}
                             onDecided={(ok) => onDecided(r.id, ok)}
+                            onTune={() => setShowsAccess(true)}
                         />
                     ))}
                     {updates.isWaitingForUser && (
@@ -290,7 +297,16 @@ export function UnitTile({
                         </p>
                     )}
                     {showsAccess && (
-                        <div className="tile-panel">
+                        <div className="tile-panel review">
+                            {unit.approved_access && (
+                                <AskTable
+                                    manifest={manifest}
+                                    access={unit.approved_access}
+                                    unasked={unit.approved_unasked}
+                                    catalogue={catalogue}
+                                    onChange={onUnasked}
+                                />
+                            )}
                             <Access
                                 manifest={manifest}
                                 approved={null}

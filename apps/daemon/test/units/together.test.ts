@@ -104,7 +104,7 @@ describe("Units that belong together are decided on together", () => {
             ["feed", "watch", "board"].map((id) => ["approve_manifest", USER.actor_id, id]),
         );
         assert.deepEqual(waiting(), ["other"]);
-        assert.ok(gate.openSession("board"));
+        assert.ok(gate.calls.openSession("board"));
     });
 
     it("takes no answer once one of them was replaced", () => {
@@ -122,7 +122,7 @@ describe("Units that belong together are decided on together", () => {
         submit(gate, { board: view({ watch: {} }), watch: program() });
         assert.equal(gate.declineUpdate("watch").length, 2);
         assert.deepEqual(waiting(), []);
-        assert.throws(() => gate.openSession("board"), /no approved version/);
+        assert.throws(() => gate.calls.openSession("board"), /no approved version/);
     });
 
     it("holds an update back that needs another one, also if it asks for nothing itself", () => {
@@ -156,10 +156,10 @@ describe("Units that belong together are decided on together", () => {
 describe("A unit that others use is changed", () => {
     it("leaves them alone if they get the same from it", async () => {
         const { gate, send } = await installed();
-        const session = gate.openSession("board").id;
+        const session = gate.calls.openSession("board").id;
         const { units, rebuilt } = await send({ watch: sends("text") }, { watch: sending({ text: "two" }) });
         assert.deepEqual([units.watch!.update, rebuilt], ["active", undefined]);
-        assert.ok(gate.callerOf(session));
+        assert.ok(gate.calls.callerOf(session));
     });
 
     it("builds them again if they still fit, and asks about all at once", async () => {
@@ -171,7 +171,7 @@ describe("A unit that others use is changed", () => {
         assert.deepEqual([ok, units.watch!.update, rebuilt], [true, "awaiting_approval", ["board"]]);
         assert.deepEqual(waiting().sort(), ["board", "watch"]);
         // Until then, both go on as they are
-        assert.ok(gate.openSession("board"));
+        assert.ok(gate.calls.openSession("board"));
 
         assert.equal(gate.approveUnit("watch").length, 2);
         assert.deepEqual(gate.getUnit("board")!.slot.pausedBy, []);
@@ -202,7 +202,7 @@ describe("A unit that others use is changed", () => {
         );
         assert.equal(ok, false);
         assert.match(diagnostics!.board!.join(), /no longer fits/);
-        assert.ok(gate.openSession("board"));
+        assert.ok(gate.calls.openSession("board"));
     });
 
     it("does not wait for one that is paused already", async () => {

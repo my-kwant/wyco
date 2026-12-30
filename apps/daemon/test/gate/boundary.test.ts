@@ -52,6 +52,7 @@ function setup(opts: { stateDir?: string; now?: () => number } = {}) {
             },
         );
     let n = 0;
+    register("t.plain", [], "none", () => ({ ok: true }));
     register("t.read", ["sensitive"], "none", () => ({ secret: `PRIVATE_${++n}` }));
     register("t.broken", ["sensitive"], "none", () => {
         throw new Error("cannot open PRIVATE_PATH");
@@ -120,6 +121,8 @@ describe("M6.5 forged approval", () => {
             ["GET", "/audit"],
             ["GET", "/units/board/access"],
             ["POST", "/units/board/decline"],
+            ["POST", "/units/board/questions"],
+            ["GET", "/units/board/waiting-code"],
             ["DELETE", "/units/board"],
             ["POST", "/shell/pair-code"],
             ["GET", "/some/future/route"],
@@ -224,7 +227,7 @@ describe("M6.5 self-asserted confirmation", () => {
     it("binds a view confirmation to one exact call", async () => {
         const { shell, gate, calls } = setup();
         install(gate, unitUsing("t.wipe"));
-        const session_id = gate.openSession("board").id;
+        const session_id = gate.calls.openSession("board").id;
         const invoke = (input: unknown, confirmation_id?: string) =>
             shell("POST", "/invoke/unit", {
                 session_id,
@@ -332,27 +335,29 @@ describe("M6.5 release requests", () => {
     });
 });
 
-describe("M6.5 no history dependence", () => {
-    it("decides the same way for any session label, after reads and after a restart", async () => {
-        const first = setup();
-        const second = setup();
-        for (const { agent } of [first, second]) {
-            for (const session_id of ["a", "b", undefined]) {
-                for (const capability_id of ["t.read", "t.send", "t.read"]) {
-                    const res = await agent("POST", "/invoke/agent", { capability_id, session_id });
-                    assert.equal(res.json.status, "awaiting_approval");
-                }
-            }
-        }
+describe("What an agent did before", () => {
+    it("changes nothing about what its next call asks", async () => {
+        const { agent, shell } = setup();
+        const call = async (capability_id: string) =>
+            (await agent("POST", "/invoke/agent", { capability_id })).json;
+        const before = await Promise.all(["t.plain", "t.read", "t.send"].map(call));
+
+        const { request_id } = before[1]!;
+        await shell("POST", `/requests/${request_id}/decide`, { stage: "release", decision: "approve" });
+        assert.match((await agent("POST", `/requests/${request_id}/collect`, {})).text, /PRIVATE/);
+        const after = await Promise.all(["t.plain", "t.read", "t.send"].map(call));
+        const statuses = (answers: Array<Record<string, unknown>>) => answers.map(({ status }) => status);
+        assert.deepEqual(statuses(before), ["ok", "awaiting_approval", "awaiting_approval"]);
+        assert.deepEqual(statuses(after), statuses(before));
     });
 });
 
 describe("M6.5 input steering and audit contents", () => {
-    it("holds input for privileged units and keeps every value out of audit.jsonl", async () => {
+    it("holds input that could leave, and keeps every value out of audit.jsonl", async () => {
         const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "wyco-audit-"));
         try {
             const { agent, shell, gate } = setup({ stateDir });
-            install(gate, unitUsing("t.read"));
+            install(gate, unitUsing("t.lookup"));
 
             const res = await agent("POST", "/units/board/open", { input: { q: "PRIVATE_INPUT" } });
             assert.equal(res.status, 202);
@@ -370,7 +375,7 @@ describe("M6.5 input steering and audit contents", () => {
             });
             await agent("POST", `/requests/${read.json.request_id}/collect`, {});
             await agent("POST", "/invoke/agent", { capability_id: "t.broken" });
-            gate.checkNotify("board", "alert");
+            gate.calls.checkNotify("board", "alert");
 
             const audit = fs.readFileSync(path.join(stateDir, "audit.jsonl"), "utf8");
             assert.match(audit, /release:t\.read/);

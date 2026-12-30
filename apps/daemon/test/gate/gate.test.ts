@@ -347,9 +347,9 @@ describe("WycoGate runtime enforcement, rate limits, output, and wyco.yaml", () 
             ),
         };
         install(gate, units);
-        const [board, alerts] = ["board", "alerts"].map((id) => gate.openSession(id).id);
+        const [board, alerts] = ["board", "alerts"].map((id) => gate.calls.openSession(id).id);
         const setFan = (targetTempC: number, nowMs: number) =>
-            gate.invokeAsUnit({
+            gate.calls.invokeAsUnit({
                 sessionId: board!,
                 capabilityId: "nas.fan.setTargetTemp",
                 input: { targetTempC },
@@ -362,14 +362,14 @@ describe("WycoGate runtime enforcement, rate limits, output, and wyco.yaml", () 
 
         // The view gets private data through the other unit, so what it sends asks
         const post = { capabilityId: "webhook.post", input: { body: "ping" } };
-        const sent = await gate.invokeAsUnit({ sessionId: board!, ...post });
+        const sent = await gate.calls.invokeAsUnit({ sessionId: board!, ...post });
         assert.deepEqual([sent.status, sent.required_confirmation], ["awaiting_approval", "per_invocation"]);
-        assert.equal((await gate.invokeAsUnit({ sessionId: alerts!, ...post })).code, "FORBIDDEN_CAPABILITY");
+        assert.equal((await gate.calls.invokeAsUnit({ sessionId: alerts!, ...post })).code, "FORBIDDEN_CAPABILITY");
 
         // More than it said it would return
         const message = { kind: "temp", message: "80C" };
-        assert.equal(gate.checkOutput("alerts", { ...message, leakedMount: "/mnt/secret" }).ok, false);
-        assert.equal(gate.checkOutput("alerts", message).ok, true);
+        assert.equal(gate.calls.checkOutput("alerts", { ...message, leakedMount: "/mnt/secret" }).ok, false);
+        assert.equal(gate.calls.checkOutput("alerts", message).ok, true);
 
         const wider = program({ "nas.shares.list": {} }, { output: units.alerts.output });
         const { alerts: replan } = gate.planUnits({ units: { alerts: wider } });
@@ -384,8 +384,8 @@ describe("WycoGate runtime enforcement, rate limits, output, and wyco.yaml", () 
         gate.runUnitsWith(() => values);
         install(gate, { board: view({ alerts: {} }), alerts: program({ "nas.shares.list": { tier: "count" } }) });
 
-        const sessionId = gate.openSession("board").id;
-        const call = gate.callAsUnit({ sessionId, capabilityId: "alerts", input: {} });
+        const sessionId = gate.calls.openSession("board").id;
+        const call = gate.calls.callAsUnit({ sessionId, capabilityId: "alerts", input: {} });
         assert.ok(call.status === "ok");
         call.signal$.subscribe(({ value, sources }) => signals.push([value, sources]));
         values.next({ text: "full" });
@@ -447,7 +447,7 @@ servers:
         const again = await app.request("/catalogue", { headers });
         assert.deepEqual(((await again.json()) as { capabilities: unknown[] }).capabilities, capabilities);
         const direct = { capabilityId: "alerts", channel: "agent" as const, input: {}, purpose: "" };
-        assert.equal((await gate.invokeAsAgent(direct)).code, "UNIT_NOT_CALLABLE");
+        assert.equal((await gate.calls.invokeAsAgent(direct)).code, "UNIT_NOT_CALLABLE");
 
         const res = await app.request("/invoke/agent", {
             method: "POST",
@@ -461,7 +461,7 @@ servers:
         });
         assert.equal(res.status, 200);
         assert.doesNotMatch(await res.text(), /backups/);
-        assert.deepEqual(gate.listViewJson()[0].signal.value, [
+        assert.deepEqual(gate.calls.listViewJson()[0].signal.value, [
             { name: "media", usedPct: 45 },
             { name: "backups", usedPct: 94 },
         ]);

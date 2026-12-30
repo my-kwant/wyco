@@ -1,3 +1,6 @@
+import type { AskReason } from "./consent.js";
+import type { ConfirmationMode, UnitManifest } from "./manifest.js";
+
 /**
  * How the shell shows views. The shell lays out its tiles with these numbers, agents are told
  * about them, and the render check opens views at the widths that follow from them.
@@ -41,4 +44,27 @@ export function unitTitle(id: string): string {
     const words = id.replace(/([a-z0-9])([A-Z])/g, "$1 $2").split(/[-_\s]+/).filter(Boolean);
     const text = words.join(" ");
     return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/**
+ * Whether each call to a unit starts a run that belongs to the caller, because it takes an input or gives
+ * one answer. Any other unit in the background has one run for all who use it.
+ */
+export function runsPerCall({ runs, input, output }: UnitManifest): boolean {
+    return runs === "background" && (input !== undefined || output?.shape === "request");
+}
+
+/** What the user has to do before a call that is asked about for these reasons. */
+export function confirmationMode(
+    reasons: readonly AskReason[],
+    wanted: ConfirmationMode = "none",
+): ConfirmationMode {
+    if (reasons.includes("destructive")) {
+        return "typed_confirm";
+    }
+    if (reasons.includes("confirm")) {
+        // Or a unit that it gives an input to wants it
+        return wanted === "none" ? "per_invocation" : wanted;
+    }
+    return reasons.length > 0 ? "per_invocation" : "none";
 }

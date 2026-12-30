@@ -1,11 +1,11 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import type { JsonSchema } from "@wyco/core";
-import { NARROWEST_TILE_WIDTH, USUAL_TILE_WIDTHS } from "@wyco/core/shell";
+import { MAX_AUTO_TILE_HEIGHT, MIN_TILE_HEIGHT, NARROWEST_TILE_WIDTH, USUAL_TILE_WIDTHS } from "@wyco/core/shell";
 import { VIEW_SRCDOC } from "@wyco/core/view";
 import type { Environment } from "../gate/environments.js";
 import { SchemaValidator } from "../gate/validator.js";
 import { Browser, findBrowser, type Page } from "./browser.js";
-import { HOST, PROBE, type Measured } from "./render-scripts.js";
+import { HOST, PROBE, type Clicked, type Measured } from "./render-scripts.js";
 import { sampleFor } from "./sample.js";
 
 export interface RenderReport {
@@ -26,6 +26,42 @@ export interface RenderReport {
     called?: string[];
 }
 
+interface ViewCall {
+    /** What the view uses. */
+    id: string;
+    input: unknown;
+}
+
+/** What came of a click on something in the view. */
+export interface ClickReport {
+    click: string;
+    /** Why nothing was clicked. The clicks after this one were not made either. */
+    problem?: string;
+    /** What could be clicked instead. */
+    names?: string[];
+    /** Said if several things have the name, or if the click did nothing that can be told. */
+    note?: string;
+    /** What the view called or subscribed to since. */
+    calls?: ViewCall[];
+    /** Lines of text that are new, and those that are gone. */
+    shows?: string[];
+    no_longer_shows?: string[];
+    errors?: string[];
+}
+
+/** What a view does when it is used, with made-up data. */
+export interface TrialReport extends Pick<RenderReport, "status" | "reason" | "problems" | "text" | "called"> {
+    clicks?: ClickReport[];
+    /** A PNG in base64, taken after the last click. */
+    screenshot?: string;
+}
+
+export interface TrialInput extends RenderInput {
+    /** What to click on, one after the other, by its label. */
+    clicks?: readonly string[];
+    screenshot?: boolean;
+}
+
 export interface RenderInput {
     /** What the view may use. */
     environment: Environment;
@@ -43,6 +79,9 @@ const IDLE_MS = 60_000;
 const SETTLE_MS = 600;
 const RESIZE_MS = 150;
 const MAX_TEXT = 1500;
+/** For each click. */
+const MAX_CALLS = 10;
+const MAX_LINES = 30;
 
 /** Tiles narrower than the one a view is opened in. */
 const NARROWER_WIDTHS = [USUAL_TILE_WIDTHS.from, NARROWEST_TILE_WIDTH];
@@ -62,7 +101,8 @@ interface Source {
     schema: JsonSchema;
 }
 
-type Snapshot = Measured & { called: string[] };
+/** The calls are all that were made so far. */
+type Snapshot = Measured & { calls: ViewCall[] };
 
 interface Observations {
     light: Snapshot;
@@ -139,12 +179,31 @@ class OpenView {
         await sleep(SETTLE_MS);
     }
 
-    async measure(): Promise<Snapshot> {
-        const result = await this.page.evaluate<Snapshot | { left: true }>("wycoCheck.measure()");
+    private async ask<T extends object>(expression: string): Promise<T> {
+        const result = await this.page.evaluate<T | { left: true }>(`wycoCheck.${expression}`);
         if ("left" in result) {
             throw new LeftError();
         }
         return result;
+    }
+
+    measure(): Promise<Snapshot> {
+        return this.ask("measure()");
+    }
+
+    async click(name: string): Promise<Clicked> {
+        const clicked = await this.ask<Clicked>(`click(${JSON.stringify(name)})`);
+        await sleep(SETTLE_MS);
+        return clicked;
+    }
+
+    /** As high as the shell would make the tile. */
+    async takePicture(height: number): Promise<string> {
+        const { x, y, width } = await this.page.evaluate<{ x: number; y: number; width: number }>(
+            "wycoCheck.place()",
+        );
+        const shown = Math.min(Math.max(height, MIN_TILE_HEIGHT), MAX_AUTO_TILE_HEIGHT);
+        return this.page.takePicture({ x, y, width, height: shown });
     }
 
     async measureInDark(): Promise<Snapshot> {
@@ -167,6 +226,32 @@ class OpenView {
     close(): Promise<void> {
         return this.page.close();
     }
+}
+
+const calledIn = ({ calls }: Snapshot) => [...new Set(calls.map(({ id }) => id))];
+
+/** The lines of one text that the other doesn't have, or not as often. */
+function linesOnlyIn(text: string, other: string): string[] {
+    const rest = other.split("\n");
+    return text.split("\n").filter((line) => {
+        const at = rest.indexOf(line);
+        if (at >= 0) {
+            rest.splice(at, 1);
+        }
+        return at < 0 && line !== "";
+    });
+}
+
+/** Leaves out what has nothing to say. */
+function whatChanged(before: Snapshot, after: Snapshot): Omit<ClickReport, "click"> {
+    const calls = after.calls.slice(before.calls.length);
+    const changes = {
+        calls: [...new Map(calls.map((call) => [JSON.stringify(call), call])).values()].slice(0, MAX_CALLS),
+        shows: linesOnlyIn(after.text, before.text).slice(0, MAX_LINES),
+        no_longer_shows: linesOnlyIn(before.text, after.text).slice(0, MAX_LINES),
+        errors: after.errors.filter((error) => !before.errors.includes(error)),
+    };
+    return Object.fromEntries(Object.entries(changes).filter(([, found]) => found.length > 0));
 }
 
 function isBlank({ text, other, shapes, lines }: Measured): boolean {
@@ -318,14 +403,24 @@ export class RenderChecker {
         );
     }
 
-    /** Checks run one at a time, so a slow view cannot make another look slow. */
     check(input: RenderInput): Promise<RenderReport> {
-        const run = this.queue.then(() => this.run(input));
+        return this.next((browser) => this.inspect(browser, input), RUN_TIMEOUT_MS);
+    }
+
+    /** Uses the view as a person would: clicks through it, and says what each click did. */
+    tryOut(input: TrialInput): Promise<TrialReport> {
+        const forClicks = (input.clicks?.length ?? 0) * SETTLE_MS;
+        return this.next((browser) => this.use(browser, input), RUN_TIMEOUT_MS + forClicks);
+    }
+
+    /** One at a time, so a slow view cannot make another look slow. */
+    private next<T>(work: (browser: Browser) => Promise<T>, timeoutMs: number): Promise<T | RenderReport> {
+        const run = this.queue.then(() => this.run(work, timeoutMs));
         this.queue = run.catch(() => {});
         return run;
     }
 
-    private async run(input: RenderInput): Promise<RenderReport> {
+    private async run<T>(work: (browser: Browser) => Promise<T>, timeoutMs: number): Promise<T | RenderReport> {
         const executable = this.findExecutable();
         if (!executable) {
             return { status: "not_checked", reason: "No Chrome or Chromium is installed" };
@@ -345,7 +440,7 @@ export class RenderChecker {
         }
 
         try {
-            return await withTimeout(this.inspect(browser, input), RUN_TIMEOUT_MS);
+            return await withTimeout(work(browser), timeoutMs);
         } catch (err) {
             void browser.kill();
             this.browser = null;
@@ -404,13 +499,13 @@ export class RenderChecker {
     private async inspect(browser: Browser, input: RenderInput): Promise<RenderReport> {
         const observations = await this.observe(browser, input);
         const problems = findProblems(observations);
-        const { text, lines, shapes, called } = observations.light;
+        const { text, lines, shapes } = observations.light;
 
         const report: RenderReport = {
             status: "ok",
             text: text.slice(0, MAX_TEXT),
             drawn: { lines, shapes },
-            called,
+            called: calledIn(observations.light),
         };
         if (problems.length > 0) {
             report.status = "problems";
@@ -428,7 +523,48 @@ export class RenderChecker {
         return report;
     }
 
-    private async observe(browser: Browser, input: RenderInput): Promise<Observations> {
+    private async use(browser: Browser, input: TrialInput): Promise<TrialReport> {
+        const view = await OpenView.open(browser, { bundle: input.bundle, ...this.madeUpFor(input) });
+        const opened = await view.measure();
+
+        let seen = opened;
+        const clicks: ClickReport[] = [];
+        for (const name of input.clicks ?? []) {
+            const clicked = await view.click(name);
+            if ("problem" in clicked) {
+                const { problem, names } = clicked;
+                clicks.push({ click: name, problem, ...(names ? { names } : {}) });
+                break;
+            }
+
+            const before = seen;
+            seen = await view.measure();
+            const changes = whatChanged(before, seen);
+            const notes = [
+                ...(clicked.count > 1 ? [`${clicked.count} things have this name, and the first was clicked.`] : []),
+                ...(Object.keys(changes).length === 0 ? ["No text changed, and nothing was called."] : []),
+            ];
+            clicks.push({ click: name, ...(notes.length > 0 ? { note: notes.join(" ") } : {}), ...changes });
+        }
+
+        const report: TrialReport = {
+            status: "ok",
+            text: opened.text.slice(0, MAX_TEXT),
+            called: calledIn(opened),
+            ...(input.clicks ? { clicks } : {}),
+            ...(input.screenshot ? { screenshot: await view.takePicture(seen.height) } : {}),
+        };
+        await view.close();
+
+        const problems = seen.errors.map((error) => `Error: ${error}`);
+        if (isBlank(seen)) {
+            problems.push("Nothing is visible.");
+        }
+        return problems.length > 0 ? { ...report, status: isBlank(seen) ? "broken" : "problems", problems } : report;
+    }
+
+    /** What the view is opened with, and what it is answered. */
+    private madeUpFor(input: RenderInput): Pick<ViewSetup, "props" | "data"> {
         const data: ViewSetup["data"] = {};
         for (const [id, source] of this.sourcesOf(input.environment)) {
             data[id] = {
@@ -442,6 +578,11 @@ export class RenderChecker {
         if (!input.input && inputSchema) {
             props = sampleFor(inputSchema) as Record<string, unknown>;
         }
+        return { props, data };
+    }
+
+    private async observe(browser: Browser, input: RenderInput): Promise<Observations> {
+        const { props, data } = this.madeUpFor(input);
 
         const openWith = (firstProps: Record<string, unknown>) =>
             OpenView.open(browser, { bundle: input.bundle, props: firstProps, data });
@@ -471,7 +612,7 @@ export class RenderChecker {
 
         const [normal, lateProps] = await Promise.all([
             observeNormally(),
-            inputSchema ? observeLateProps() : null,
+            input.environment.input ? observeLateProps() : null,
         ]);
         return { ...normal, lateProps };
     }

@@ -205,9 +205,10 @@ export function notify(level: "info" | "warn" | "alert", message: string): void;
 
 ### Code of a Unit & Output Validation
 
-* **Every unit default-exports a function.** A view's is a React component that is given the unit's input. A background unit's takes nothing yet and returns an `Observable<Output>`, built with standard RxJS (`timer()`, `merge()`, `filter()`, `map()`, `switchMap()`, `throttleTime()`, `tap()`). `Input` and `Output` are types in the declarations.
+* **Every unit default-exports a function.** A view's is a React component that is given the unit's input. A background unit's returns an `Observable<Output>`, built with standard RxJS (`timer()`, `merge()`, `filter()`, `map()`, `switchMap()`, `throttleTime()`, `tap()`). `Input` and `Output` are types in the declarations.
 * **Host-owned subscription:** The Deno worker host calls the function, subscribes to the result, forwards emitted values to the daemon, and cleanly unsubscribes on kill.
-* **One run for all.** A background unit starts when the first unit follows it and ends shortly after the last one leaves. All of them share the run. The user can switch it on, and then it goes on without any.
+* **One run for all, without an input.** Such a background unit starts when the first unit follows it and ends shortly after the last one leaves. All of them share the run. The user can switch it on, and then it goes on without any.
+* **One run for each call, with an input** or an output of shape `request`. Subscribing starts it and leaving ends it, so the input of one caller can't reach another. It gets the input over `stdin`. An open view or a shared program can have 20 such runs at once. The user can't switch such a unit on, because nobody would give it an input.
 * **Compile-time output verification:** The daemon checks the default export against the output schema in the manifest before approval.
 * **Runtime output validation:** The daemon validates every value a unit sends against that schema before wrapping it into `Signal<Output>` and passing it on.
 
@@ -299,12 +300,14 @@ Release is final. Once an agent has a payload, wyco cannot recall it or govern w
   * **Integrity.** If the caller can read `untrusted` data, every `mutating` or `destructive` call asks. Others may have steered what it does.
   * **Confidentiality.** If the caller can read `sensitive` data, every `external` call asks, reads included. Private data may be in what it sends.
   * A `destructive` call always needs `typed_confirm`. For the others a click is enough (since 2026-12-29). The manifest can ask for more, never for less.
+  * The user can switch each of these reasons off for one unit, in the shell. [remodel.md](remodel.md#what-wyco-asks-about-built) says what ends that choice, and when new code has to wait because of it.
   * An agent's direct call goes by the same rule, as if the agent could read both: it may have read anything before.
   * **Labels go along.** What a unit gets from another one has the labels of everything that the other can read. So a view that uses a private program is private too, and two views side by side don't affect each other.
   * **"Can read", not "has read".** wyco cannot follow a value inside a unit, so it goes by what the unit may read. The approval screen can then say in advance which calls will ask. A unit that may still hold such data after an update counts too: an open view and a program's output are dropped when an update changes what asks, and saved data keeps its labels (M8).
-  * **A background unit cannot ask.** Nobody is there to answer, so such a call fails and is recorded as denied. The approval screen says so beforehand, and so do the instructions for agents.
+  * **Labels also go down, to a run with an input.** Its calls count what the unit can read and what every unit above it can read. The question appears in the open view that it runs for, and the user's choices for that view count.
+  * **A background unit that runs for no view cannot ask.** Nobody is there to answer, so such a call fails and is recorded as denied, unless the user switched the question off. The approval screen says so beforehand, and so do the instructions for agents.
 * **No Declassification:** Users cannot clear a unit's `sensitive` or `untrusted` labels. From M8, a user decides whether what they enter themselves is private. That choice never clears a label inherited from a source.
-* **Inputs:** An agent may freely change the `input` of a view that holds no privileged capability. If the view holds a `sensitive`, `external`, `mutating` or `destructive` one, that always requires `per_invocation` approval showing the new values, so an injected agent cannot silently steer privileged calls.
+* **Inputs:** An agent may freely change the `input` of a view that can only read, private data included. If the view holds an `external`, `mutating` or `destructive` capability, or passes input to a unit that does, that always requires `per_invocation` approval showing the new values, so an injected agent cannot silently steer what is sent or changed.
 * **Purpose:** A human-readable reason shown at approval and recorded in the audit log. It is the agent's claim, not a security boundary.
 * **Iframe Isolation:** `sandbox="allow-scripts"` (no `allow-same-origin`, `allow-popups`, `allow-top-navigation`) + CSP `default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline'; img-src data: blob:; form-action 'none';` + dedicated `MessageChannel`.
 * **Keyboard:** Only a press or the Tab key moves the focus into a view. The sandbox does not ensure this, and neither does a modal dialog, so the shell does (F6 in [current-state.md](current-state.md)).
@@ -412,7 +415,7 @@ M1 and M2 record what was built, including the agent-session exposure model that
 
 ### Harness-First Ergonomics, Agent-Seeded Data & Cross-Agent Recall (M6)
 
-* **Agent-Seeded Data Views (`props_schema` + `props`):** `components.view` may declare an optional JSON Schema `props_schema` so agents can separate data from code (e.g., comparison tables, calculators, trip planners) and render pure zero-capability views (`capabilities: []`) inside the same strict-CSP iframe. Updating `props` on zero-capability views is frictionless; updating `props` on apps holding `sensitive`, `external`, `mutating`, or `destructive` capabilities requires approval showing the new values (§4) so prompt injections cannot silently steer privileged inputs.
+* **Agent-Seeded Data Views (`props_schema` + `props`):** `components.view` may declare an optional JSON Schema `props_schema` so agents can separate data from code (e.g., comparison tables, calculators, trip planners) and render pure zero-capability views (`capabilities: []`) inside the same strict-CSP iframe. Updating `props` on zero-capability views is frictionless; updating `props` on apps holding `sensitive`, `external`, `mutating`, or `destructive` capabilities requires approval showing the new values (§4) so prompt injections cannot silently steer privileged inputs. (Since 2026-12-30, `sensitive` alone doesn't ask, see §4.)
 * **Persistent App Store & Cross-Agent Recall (`~/.wyco/apps/<id>/`):** Approved manifests, source files (`watcher.ts`, `view.tsx`), agent-authored `props.json`, and `audit.jsonl` persist on disk across daemon restarts. `@wyco/mcp-server` exposes `wyco.list_apps`, `wyco.get_app` (static manifest/code/generated `.d.ts`/agent `props` only—never private runtime emissions or gated logs), and `wyco.open_app` so any agent harness can recall, focus, or iterate on existing apps.
 * **Auto-Exposed Read-Only Non-Sensitive Tools:** `@wyco/mcp-server` automatically surfaces governed capabilities with `effect === "none"` and neither a `sensitive` nor an `external` label directly in MCP `tools/list` (still routed through the daemon gate so results carry their labels and calls are audited), while keeping `sensitive`, `external`, `mutating`, and `destructive` capabilities behind `wyco.catalogue` → `wyco.plan_app` / explicit `wyco.invoke`.
 * **Daemon Auto-Start:** When an external harness spawns `@wyco/mcp-server`, it probes the daemon's `/health` endpoint and auto-starts the local daemon if not already running.
@@ -597,7 +600,7 @@ servers:
 **To decide**
 
 * **Decided (2026-12-27):** reading counts as sending, with no exception. An application over private mail asks before every search. Letting a source's own reads through was considered, but wyco cannot check where a tool sends its input: one that opens links can send it anywhere. The user can say so for a tool they know, with `effect: none` and labels without `external` in `overrides`. Connect should offer that as a simple choice.
-* **[OPEN]** Whether an agent may reopen an application with new props without asking. Any application that uses such a tool counts as privileged today, so "show me the issues of that other repository" is a question every time.
+* **[OPEN]** Whether an agent may reopen an application with new props without asking. An input to a view that could send or change something always asks, so "show me the issues of that other repository" is a question every time.
 
 #### 2. Approvals that hold
 
@@ -679,6 +682,7 @@ There is no "allow everything" mode. When an agent's own harness has stopped ask
 * **Render check.** After a view compiles, the daemon opens it in a headless browser under the same document, sandbox and CSP as the shell. It returns the visible text, the number of lines and shapes drawn, what the view called, and problems: errors, a blank view, a chart without data, text that is hard to read in light or dark, text drawn over other text, sideways scrolling, an attempt to open another page, and props that are ignored when they arrive late.
     * Every capability, stream and prop value is made up from its schema at the granted tier, or supplied by the agent as `sample_data`. The check never calls a source and never reads runtime data or saved props, so its report holds nothing private.
     * The report is mostly advice, because made-up data can look wrong where real data would not. Since M7, one result refuses a submission: a view that shows nothing, stops responding or leaves its page is `broken`. An agent whose view only shows something for particular values supplies them as `sample_data`. Before calling a view broken for being blank or not responding, the check opens a plain view: if the computer is too busy to show even that, the result is `not_checked`, and the submission goes ahead.
+    * An agent can also use the view, with `wyco.try_view`. See [Edits and trying a view](remodel.md#edits-and-trying-a-view-built).
     * wyco uses an installed Chrome or Chromium and never downloads one. Without one, the report says `not_checked`, never a pass.
 * **Tailwind.** The classes a view uses are compiled into its bundle. The theme contains only the shared CSS variables, such as `bg-surface` and `text-muted`, and no default palette, so every view follows light, dark and later user styling (§8). A class name that produces no style is reported as a warning.
 * **One source for the rules.** The base styles, the sandbox document and the guide agents receive are all in `@wyco/core/view`.
@@ -835,11 +839,10 @@ The three smaller faults listed there are fixed too: a lost capability reported 
 
 **An update adopts what the source says now,** so it asks if that changes what the user approved: another source or shape, another effect or label in either direction, a tier that shows more, or other input for a capability with an effect. Otherwise an agent that restyles an application would drop a protection for the user without a word.
 
-**An application without a readable record doesn't run.** That is one from before there were records, or one whose record was lost or damaged.
+**An application without a readable record doesn't run.** Its record was lost or damaged.
 
 * If the source still says the same, working the record out again gives the same ID, which proves that it is the same record. It is saved again and nothing is asked.
-* Otherwise wyco builds the application again from its own source, and it waits for the user like a new one. Nothing is inferred and no earlier approval is made up. The shell says that the user allowed it before. After a refusal it is not offered again.
-* If a source it needs is not connected, it can't be built. wyco tries again at the next start, and an agent can send a new revision.
+* Otherwise nothing is inferred and no earlier approval is made up. It waits until an agent sends it again and the user allows it. (Until 2026-12-30, wyco also built it again by itself. That was for applications from before there were records.)
 
 **Each decision names where the access came from.** When an update goes live, `installation.json` gets a list with its decision. For each component and capability it names the update that gave the access: this one if it widened it, and otherwise the one that the last decision named.
 
@@ -962,7 +965,7 @@ The risk is often in a combination: reading private files is fine, and so is sen
 | --- | --- |
 | The user's limits | With `pattern: ^/media/` in `wyco.yaml`, no manifest gets another path through. |
 | Background program | A program cannot call a capability that only the view uses, by declaration or by a forged request. |
-| Existing apps | An app from before there were records doesn't run. It is built again and waits for the user, who is told that they allowed it before. |
+| Damaged record | An app whose record can't be read runs only if the source still says the same. Otherwise it waits for a new version and the user. |
 | Worse meaning | After a source connects and says that a capability is now `destructive`, every app that uses it is paused before its next call. Others are not. |
 | Redefined tier | A source adds a field to a tier with fields. Apps approved before do not receive it, and are not paused. |
 | Dropped label | A source stops calling a capability `sensitive`. External calls of an app that uses it still ask. |

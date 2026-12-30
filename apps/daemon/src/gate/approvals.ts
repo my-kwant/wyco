@@ -10,6 +10,7 @@ import type {
     ConfirmationMode,
     RevisionTrace,
 } from "@wyco/core";
+import { Observable, asapScheduler, observeOn } from "rxjs";
 
 const DEFAULT_REQUEST_TTL_MS = 10 * 60 * 1000;
 const MAX_OPEN_REQUESTS = 50;
@@ -49,13 +50,25 @@ interface StoredRequest {
     shellError?: string;
     /** For `unit_call`: identifies the one call a confirmation is good for. */
     binding?: string;
-    /** For `unit_call`: the open view that asked. */
+    /** For `unit_call`: the open view or the run that asked. */
     sessionId?: string;
+    /** For `unit_call`: the open view that it is for. */
+    viewId?: string;
     /** The version of the unit that asked, or whose input would change. */
     trace?: RevisionTrace;
     createdAt: number;
     expiresAt: number;
 }
+
+/** A request that the user has just answered. */
+export type DecidedRequest = Readonly<
+    Pick<
+        StoredRequest,
+        "id" | "kind" | "status" | "target" | "tierId" | "channel" | "actorId" | "purpose" | "trace"
+    >
+> & {
+    input: unknown;
+};
 
 export interface CreateRequestInput {
     kind: ApprovalKind;
@@ -71,6 +84,7 @@ export interface CreateRequestInput {
     payload?: unknown;
     binding?: string;
     sessionId?: string;
+    viewId?: string;
     trace?: RevisionTrace;
 }
 
@@ -127,6 +141,7 @@ export class ApprovalBroker {
             payloadJson: input.payload === undefined ? undefined : JSON.stringify(input.payload),
             binding: input.binding,
             sessionId: input.sessionId,
+            viewId: input.viewId,
             trace: input.trace,
             createdAt,
             expiresAt: createdAt + this.ttlMs,
@@ -156,6 +171,7 @@ export class ApprovalBroker {
                 ...(r.channel ? { channel: r.channel } : {}),
                 labels: [...r.labels],
                 actor_id: r.actorId,
+                ...(r.viewId ? { view_id: r.viewId } : {}),
                 purpose: r.purpose,
                 input: JSON.parse(r.inputJson) as unknown,
                 ...(r.payloadJson !== undefined
@@ -176,14 +192,7 @@ export class ApprovalBroker {
         stage: ApprovalStage,
         decision: ApprovalDecision,
         typed?: string,
-    ): Readonly<
-        Pick<
-            StoredRequest,
-            "id" | "kind" | "status" | "target" | "tierId" | "channel" | "actorId" | "purpose" | "trace"
-        >
-    > & {
-        input: unknown;
-    } {
+    ): DecidedRequest {
         const req = this.mustGet(id);
         const expected = stage === "confirmation" ? "awaiting_confirmation" : "awaiting_release";
         if (req.status !== expected) {
@@ -241,6 +250,24 @@ export class ApprovalBroker {
         return { status: "released", payload };
     }
 
+    /**
+     * Whether the user allows the call of a unit, once they have answered. Also no if the question is
+     * taken back or expires. Not at once, so that their answer is on record before the call.
+     */
+    answer$(id: string): Observable<boolean> {
+        return new Observable<boolean>((subscriber) => {
+            const check = () => {
+                const status = this.requests.get(id)?.status;
+                if (status !== "awaiting_confirmation") {
+                    subscriber.next(status === "running");
+                    subscriber.complete();
+                }
+            };
+            subscriber.add(this.onChange(check));
+            check();
+        }).pipe(observeOn(asapScheduler));
+    }
+
     /** Uses up a confirmed unit call. True at most once, and only for the exact call confirmed. */
     consumeUnitConfirmation(id: string | undefined, binding: string): boolean {
         this.sweep();
@@ -263,7 +290,7 @@ export class ApprovalBroker {
      * allowed that was not done yet.
      */
     withdraw(
-        isOver: (req: Readonly<Pick<StoredRequest, "kind" | "status" | "target" | "sessionId">>) => boolean,
+        isOver: (req: Readonly<Pick<StoredRequest, "id" | "kind" | "status" | "target" | "sessionId">>) => boolean,
     ): void {
         for (const req of this.requests.values()) {
             if (OPEN_STATUSES.has(req.status) && isOver(req)) {

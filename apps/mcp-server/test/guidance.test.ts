@@ -86,6 +86,7 @@ describe("What agents are told", () => {
             panel: { manifest: { runs: "screen", uses: {} } },
             follower: { manifest: { runs: "screen", uses: { "hot-shares": { tier: "full" } } } },
             "hot-shares": { manifest: { runs: "background", uses: { "nas.shares": { tier: "full" } } } },
+            quote: { manifest: { runs: "background", uses: {}, input: {}, output: { shape: "request", schema: {} } } },
         };
         const planned = await call(frontendAnswering({ units }), "wyco.plan_units", {});
         const guideOf = (id: string) => planned.units[id].guide.join("\n");
@@ -95,7 +96,9 @@ describe("What agents are told", () => {
         assert.match(guideOf("follower"), /usually 396 to 636px wide/);
         assert.match(guideOf("follower"), /@wyco\/units/);
         assert.match(guideOf("hot-shares"), /returns an RxJS Observable/);
-        assert.doesNotMatch(guideOf("hot-shares"), /@wyco\/units|px wide/);
+        assert.doesNotMatch(guideOf("hot-shares"), /@wyco\/units|px wide|: Input/);
+        assert.match(guideOf("quote"), /: Input[\s\S]*The first value is the answer/);
+        assert.doesNotMatch(guideOf("quote"), /last 100 values|switch it on/);
     });
 
     it("names the units that the user has to approve", async () => {
@@ -126,6 +129,13 @@ describe("What agents are told", () => {
         await call(frontend, "wyco.submit_source", { unit_id: "panel", ...panel, with: { "hot-shares": shares } });
 
         assert.deepEqual(bodies.map(({ units }) => units), [{ panel }, { panel, "hot-shares": shares }]);
+    });
+
+    it("says how to go on once code was refused, unless none was kept", async () => {
+        const submit = (answer: object) =>
+            call(frontendAnswering({ ok: false, ...answer }, 400), "wyco.submit_source", { unit_id: "a", edits: "" });
+        assert.match((await submit({ kept: true })).next_step, /send only edits/);
+        assert.equal((await submit({})).next_step, undefined);
     });
 
     it("sends the guide with an existing unit too, and none with an error", async () => {

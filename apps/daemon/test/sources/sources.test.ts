@@ -384,17 +384,17 @@ describe("ordinary MCP servers", () => {
         const { registry, call, log } = await connect(t, CHANGES);
         const gate = new WycoGate({ registry });
         install(gate, { board: view({ "s.get": {}, "s.wipe": {} }) });
-        const sessionId = gate.openSession("board").id;
+        const sessionId = gate.calls.openSession("board").id;
         await assert.rejects(call("crash"));
 
-        const { request_id: confirmationId } = await gate.invokeAsUnit({ sessionId, capabilityId: "s.get", input: {} });
+        const { request_id: confirmationId } = await gate.calls.invokeAsUnit({ sessionId, capabilityId: "s.get", input: {} });
         assert.ok(confirmationId, "it asks, because wyco knows nothing about the source");
         await gate.decideRequest(confirmationId, "confirmation", "approve", "s.get");
         const get = { sessionId, capabilityId: "s.get", input: {}, confirmationId };
-        await gate.invokeAsUnit(get).catch(() => {});
+        await gate.calls.invokeAsUnit(get).catch(() => {});
 
         assert.match(gate.getUnit("board")!.slot.pausedBy.join(), /"s.wipe" is "destructive" now/);
-        assert.equal((await gate.invokeAsUnit(get)).code, "SESSION_ENDED");
+        assert.equal((await gate.calls.invokeAsUnit(get)).code, "SESSION_ENDED");
         assert.deepEqual(log().slice(-1), ["start"]);
     });
 

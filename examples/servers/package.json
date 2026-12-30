@@ -9,6 +9,7 @@
     },
     "dependencies": {
         "@wyco/sdk": "workspace:*",
+        "fast-xml-parser": "^5.12.2",
         "zod": "^3.24.0"
     },
     "devDependencies": {

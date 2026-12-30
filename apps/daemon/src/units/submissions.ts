@@ -2,21 +2,36 @@ import type { Requester } from "@wyco/core";
 import { environmentId, environmentToSave, type DescribedEnvironment } from "../gate/environments.js";
 import type { SubmitUpdateResult, UnitRecord, UnitVersion, WycoGate } from "../gate/gate.js";
 import { UnitError, type UnitSet } from "../gate/unit-set.js";
-import type { RenderChecker, RenderReport } from "../preview/render-check.js";
+import type { RenderChecker, RenderReport, TrialReport } from "../preview/render-check.js";
 import { buildUnit } from "./code.js";
+import { applyEdits } from "./edits.js";
 import { RevisionError, type RevisionProposal } from "./revisions.js";
 import { TurnQueue } from "./turns.js";
 
 type ViewCheck = NonNullable<RevisionProposal["viewCheck"]>;
 
-/** What an agent sends once it has written the code of a unit. */
+/**
+ * What an agent sends once it has written the code of a unit, or changed it. Without `source` and
+ * `edits`, it is the code that was refused last, such as with other sample data.
+ */
 export interface Submission {
-    source: string;
+    /** All of the code. */
+    source?: string;
+    /** Only what changes in the code that the unit has. */
+    edits?: string;
     /** What to open a view with. */
     input?: Record<string, unknown>;
     /** Made-up values for the check of a view, by the ID of what it uses. */
     sample_data?: Record<string, unknown>;
 }
+
+/** How an agent wants to use its view, to see what that does. */
+export interface Trial extends Pick<Submission, "input" | "sample_data"> {
+    clicks?: string[];
+    screenshot?: boolean;
+}
+
+export type TrialAnswer = { ok: false; diagnostics: string[] } | ({ ok: true } & TrialReport);
 
 /** What the agent is told about one unit that it submitted. */
 interface UnitAnswer {
@@ -36,6 +51,8 @@ export interface SubmissionAnswer {
         units: Record<string, UnitAnswer>;
         /** Why a unit was not accepted. Then none of them was. */
         diagnostics?: Record<string, string[]>;
+        /** The refused code is kept, and the next edits go on from it. */
+        kept?: true;
         /** Units that use the submitted ones, and were built again to fit them. */
         rebuilt?: string[];
     };
@@ -80,25 +97,52 @@ export class SubmissionQueue {
         }
     }
 
+    private codeOf(unitId: string, { source, edits }: Submission): { source: string } | { problems: string[] } {
+        if (source !== undefined) {
+            return edits === undefined ? { source } : { problems: ["Give either source or edits, not both."] };
+        }
+        const { refused, source: accepted } = this.gate.getUnit(unitId)!;
+        if (edits === undefined) {
+            return refused === undefined
+                ? { problems: ["Give its source, or edits to the code that it has."] }
+                : { source: refused };
+        }
+        const current = refused ?? accepted;
+        return current === undefined
+            ? { problems: ["It has no code yet that edits could change. Give all of it as source."] }
+            : applyEdits(current, edits);
+    }
+
     private async submitNow(
         by: Requester,
         submissions: Readonly<Record<string, Submission>>,
         slots: ReturnType<SubmissionQueue["slotsOf"]>,
     ): Promise<SubmissionAnswer> {
         this.mustStillHave(slots);
-        const submitted = new Map(
-            Object.entries(submissions).map(([id, { source }]): [string, UnitVersion] => {
-                const { plannedManifest: manifest } = this.gate.getUnit(id)!;
-                return [id, { manifest, source, submittedBy: by }];
-            }),
-        );
+        const submitted = new Map<string, UnitVersion>();
+        const unclear: Record<string, string[]> = {};
+        for (const [id, submission] of Object.entries(submissions)) {
+            const code = this.codeOf(id, submission);
+            if ("problems" in code) {
+                unclear[id] = code.problems;
+            } else {
+                submitted.set(id, { manifest: this.gate.getUnit(id)!.plannedManifest, submittedBy: by, ...code });
+            }
+        }
+        if (Object.keys(unclear).length > 0) {
+            return { status: 400, response: { ok: false, diagnostics: unclear, units: {} } };
+        }
 
         const answers: Record<string, UnitAnswer> = {};
         const refuse = (diagnostics: Record<string, string[]>): SubmissionAnswer => {
             for (const id of Object.keys(diagnostics).filter((failed) => !submitted.has(failed))) {
                 diagnostics[id].unshift("It uses what you changed, and no longer fits. Submit both together.");
             }
-            return { status: 400, response: { ok: false, diagnostics, units: answers } };
+            this.mustStillHave(slots);
+            for (const [id, { source }] of submitted) {
+                this.gate.keepRefused(id, source);
+            }
+            return { status: 400, response: { ok: false, diagnostics, kept: true, units: answers } };
         };
 
         // Read before building, as the user may decide on something meanwhile
@@ -185,6 +229,40 @@ export class SubmissionQueue {
         };
     }
 
+    /** Opens a view with made-up data and clicks on it. It is the code that edits would go on from. */
+    tryView(unitId: string, trial: Trial): Promise<TrialAnswer> {
+        return this.turns.run("", async () => {
+            const refuse = (...diagnostics: string[]): TrialAnswer => ({ ok: false, diagnostics });
+            const { plannedManifest: manifest, refused, source = refused } = this.gate.getUnit(unitId)!;
+            if (manifest.runs !== "screen") {
+                return refuse("It runs in the background and shows nothing.");
+            }
+            if (source === undefined || !this.renderChecker) {
+                return refuse(source === undefined ? "It has no code yet." : "Views can't be opened here.");
+            }
+
+            let environment: DescribedEnvironment;
+            try {
+                environment = this.gate.unitSet(new Map([[unitId, manifest]])).environments.get(unitId)!;
+            } catch (err) {
+                if (err instanceof UnitError) {
+                    return refuse(err.reason);
+                }
+                throw err;
+            }
+            const built = await buildUnit(environment, refused ?? source);
+            const { sample_data: sampleData, ...use } = trial;
+            const problems = [...built.diagnostics, ...this.renderChecker.sampleProblems(environment, sampleData)];
+            if (!built.code || problems.length > 0) {
+                return refuse(...problems);
+            }
+
+            // Never with the saved input, which can come from the user
+            const report = await this.renderChecker.tryOut({ environment, bundle: built.code, sampleData, ...use });
+            return { ok: true, ...report };
+        });
+    }
+
     /** The source was accepted either way, so a problem with the input is reported beside it. */
     private applyInput(unitId: string, by: Requester, input: Record<string, unknown>): UnitAnswer {
         const result = this.gate.updateInput({ unitId, input, by });
@@ -200,8 +278,7 @@ export class SubmissionQueue {
 
     /**
      * Builds units again from their own source, if they can't run or be decided on because something
-     * they use changed, or because the record of what the user allowed is lost. Each then waits for
-     * the user. If its code no longer fits, only an agent can help.
+     * they use changed. Each then waits for the user. If its code no longer fits, only an agent can help.
      */
     renewAll(): Promise<void> {
         return this.turns.run("", async () => {

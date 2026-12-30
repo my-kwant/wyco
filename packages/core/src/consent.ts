@@ -5,6 +5,21 @@ import { CapabilityLabelSchema } from "./capability.js";
 export const CallerChannelSchema = z.enum(["agent", "view_only"]);
 export type CallerChannel = z.infer<typeof CallerChannelSchema>;
 
+/**
+ * Why the user is asked before a call. They can switch each of these off for one unit, and nobody else
+ * can: it is never part of a manifest.
+ */
+export const AskReasonSchema = z.enum([
+    /** Private data that the caller can read could leave the computer. */
+    "sensitive",
+    /** Text from outside that the caller can read could cause a change. */
+    "untrusted",
+    "destructive",
+    /** Whoever wrote the unit wants it: `confirm` in its manifest. */
+    "confirm",
+]);
+export type AskReason = z.infer<typeof AskReasonSchema>;
+
 /** What a caller is asking the user to decide. */
 export const ApprovalKindSchema = z.enum(["agent_call", "unit_call", "input"]);
 export type ApprovalKind = z.infer<typeof ApprovalKindSchema>;
@@ -49,6 +64,8 @@ export const ApprovalRequestSchema = z
         channel: CallerChannelSchema.optional(),
         labels: z.array(CapabilityLabelSchema),
         actor_id: z.string().min(1),
+        /** For a call by a unit: the open view that it is for, which can be the unit itself. */
+        view_id: z.string().min(1).optional(),
         purpose: z.string(),
         input: z.unknown(),
         payload: z.unknown().optional(),

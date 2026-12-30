@@ -144,8 +144,8 @@ export function Inbox({
                 ))}
                 {requests.map((r) =>
                     r.kind === "unit_call" ? (
-                        <button type="button" key={r.id} className="ask ask-row" onClick={() => onShowUnit(r.actor_id)}>
-                            <strong>{unitTitle(r.actor_id)}</strong> is waiting for your answer
+                        <button type="button" key={r.id} className="ask ask-row" onClick={() => onShowUnit(r.view_id!)}>
+                            <strong>{unitTitle(r.view_id!)}</strong> is waiting for your answer
                         </button>
                     ) : (
                         // The stage is in the key, so typed text never carries over to the next decision

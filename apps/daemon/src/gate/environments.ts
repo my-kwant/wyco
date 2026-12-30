@@ -298,7 +298,7 @@ export function resolveEnvironment(
  */
 export function offerOf(
     id: string,
-    { purpose, output }: UnitManifest,
+    { purpose, input, output }: UnitManifest,
     uses: readonly Pick<CapabilityUse, "labels">[],
 ): CapabilityDescriptor | null {
     if (!output) {
@@ -309,10 +309,10 @@ export function offerOf(
         server_id: UNITS,
         description: purpose,
         shape: output.shape,
-        // Not `external`: nothing goes into it, and wyco asks before its own calls
+        // Not `external`, and without an effect: wyco asks before its own calls, and nothing asks twice
         labels: sortedSet(uses.flatMap(({ labels }) => labels)).filter((label) => label !== "external"),
         effect: "none",
-        input_schema: { type: "object", properties: {} },
+        input_schema: input ?? { type: "object", properties: {} },
         output_schema: output.schema,
         tiers: { [UNIT_TIER]: { reduce: "full" } },
         tier_order: [UNIT_TIER],

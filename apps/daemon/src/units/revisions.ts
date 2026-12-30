@@ -175,17 +175,9 @@ export class RevisionStore {
      * Saves a complete, verified update and leaves it waiting, in place of any update that was
      * waiting before. It changes nothing that runs until it is activated. Save the environment
      * first: a revision must never name one that does not exist.
-     *
-     * `lostId` is the active revision, if it can't run any more. An update can't be made from that,
-     * so it has no parent, like a first install.
      */
-    propose(unitId: string, proposal: RevisionProposal, lostId?: string | null): Revision {
+    propose(unitId: string, proposal: RevisionProposal): Revision {
         const installation = this.installation(unitId) ?? this.newInstallation(unitId);
-        const { active_revision: activeId } = installation;
-        if (proposal.parentId !== (activeId === lostId ? null : activeId)) {
-            throw new RevisionError("STALE_PARENT", `"${unitId}" was updated since this change was made`);
-        }
-
         const revision = this.write(installation, proposal);
         this.saveInstallation({ ...installation, waiting_revision: revision.id });
         return revision;

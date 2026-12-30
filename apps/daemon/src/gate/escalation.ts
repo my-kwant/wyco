@@ -1,4 +1,4 @@
-import type { CapabilityLabel, RevisionRef, UnitManifest } from "@wyco/core";
+import type { CapabilityLabel, JsonSchema, RevisionRef, UnitManifest } from "@wyco/core";
 import {
     UNITS,
     strictestEffect,
@@ -87,8 +87,12 @@ export function changesAtSource(
 
         const reasons = graverMeaning(approved, { ...current, source: current.server_id });
         // Its code was made for the old one. Other sources may add fields at any time
-        const output = withoutWording(current.output_schema);
-        if (approved.source === UNITS && canonicalJson(output) !== canonicalJson(approved.output_schema)) {
+        const isOther = (schema: JsonSchema, before: JsonSchema) =>
+            approved.source === UNITS && canonicalJson(withoutWording(schema)) !== canonicalJson(before);
+        if (isOther(current.input_schema, approved.input_schema)) {
+            reasons.push(`"${approved.id}" takes something else now`);
+        }
+        if (isOther(current.output_schema, approved.output_schema)) {
             reasons.push(`"${approved.id}" returns something else now`);
         }
         return reasons;

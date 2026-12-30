@@ -1,7 +1,13 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { UNIT_ID, UnitLifecycleSchema, UnitManifestSchema, capabilityExportName } from "@wyco/core";
+import {
+    AskReasonSchema,
+    UNIT_ID,
+    UnitLifecycleSchema,
+    UnitManifestSchema,
+    capabilityExportName,
+} from "@wyco/core";
 import { z } from "zod";
 
 const SavedUnitSchema = z
@@ -13,6 +19,8 @@ const SavedUnitSchema = z
         source: z.string().optional(),
         /** What an agent or the user gave the unit. */
         input: z.record(z.unknown()),
+        /** What the user no longer wants to be asked about. Missing if that is nothing. */
+        unasked: z.array(AskReasonSchema).optional(),
         updatedAt: z.number().int().nonnegative(),
     })
     .strict();

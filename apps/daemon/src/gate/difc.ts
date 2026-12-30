@@ -1,10 +1,12 @@
 import type {
+    AskReason,
     CallerChannel,
     CapabilityEffect,
     CapabilityLabel,
     ConfirmationMode,
     TaintLabel,
 } from "@wyco/core";
+import { confirmationMode } from "@wyco/core/shell";
 import type { AgentAccess } from "../sources/registry.js";
 
 const CONFIRM_RANK: Record<ConfirmationMode, number> = {
@@ -17,31 +19,46 @@ export function maxConfirmation(a: ConfirmationMode, b: ConfirmationMode): Confi
     return CONFIRM_RANK[a] >= CONFIRM_RANK[b] ? a : b;
 }
 
+interface Askable {
+    labels: readonly CapabilityLabel[];
+    effect: CapabilityEffect;
+}
+
 /**
- * What the user is asked before a call, whoever makes it, and which labels are a reason for it. `holds`
- * are those of everything that the caller can read, and not only of what it has read so far: wyco cannot
- * follow a value once a unit has it. It never asks less than the author `wanted`.
- *
- * - Private data could leave: a caller that holds `sensitive` data makes an `external` call.
- * - Outside text could cause a change: a caller that holds `untrusted` data makes a call with an effect.
- * - The call is destructive. Only then the user types its name, and otherwise a click is enough.
+ * Why the user is asked before a call, whoever makes it. `holds` are the labels of everything that the
+ * caller can read, and not only of what it has read so far: wyco cannot follow a value once a unit has
+ * it. `wanted` is what the author of the unit asked for.
  */
+export function reasonsToAsk(
+    { labels, effect }: Askable,
+    holds: ReadonlySet<CapabilityLabel>,
+    wanted: ConfirmationMode = "none",
+): AskReason[] {
+    const reasons: AskReason[] = [];
+    if (holds.has("sensitive") && labels.includes("external")) {
+        reasons.push("sensitive");
+    }
+    if (holds.has("untrusted") && effect !== "none") {
+        reasons.push("untrusted");
+    }
+    if (effect === "destructive") {
+        reasons.push("destructive");
+    }
+    if (wanted !== "none") {
+        reasons.push("confirm");
+    }
+    return reasons;
+}
+
+/** What the user is asked before a call, and which labels are a reason for it. */
 export function confirmationFor(
-    cap: { labels: readonly CapabilityLabel[]; effect: CapabilityEffect },
+    cap: Askable,
     holds: ReadonlySet<CapabilityLabel>,
     wanted: ConfirmationMode = "none",
 ): { mode: ConfirmationMode; because: TaintLabel[] } {
-    const because: TaintLabel[] = [];
-    if (holds.has("sensitive") && cap.labels.includes("external")) {
-        because.push("sensitive");
-    }
-    if (holds.has("untrusted") && cap.effect !== "none") {
-        because.push("untrusted");
-    }
-
-    const needed = because.length > 0 ? "per_invocation" : "none";
-    const mode = cap.effect === "destructive" ? "typed_confirm" : maxConfirmation(needed, wanted);
-    return { mode, because };
+    const reasons = reasonsToAsk(cap, holds, wanted);
+    const isTaint = (reason: AskReason) => reason === "sensitive" || reason === "untrusted";
+    return { mode: confirmationMode(reasons, wanted), because: reasons.filter(isTaint) };
 }
 
 /** An agent may have read anything before, and wyco can't see what it remembers. */
@@ -62,7 +79,7 @@ export type AgentCallPolicy =
  * the user's configured access. It never depends on what the agent did before.
  */
 export function agentCallPolicy(
-    cap: { labels: readonly CapabilityLabel[]; effect: CapabilityEffect },
+    cap: Askable,
     tierId: string,
     channel: CallerChannel,
     access?: AgentAccess,

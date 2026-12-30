@@ -1,10 +1,12 @@
 import type { CapabilityDescriptor, ConfirmationMode, UnitManifest } from "@wyco/core";
+import { runsPerCall } from "@wyco/core/shell";
 import { useEffect, useState } from "react";
 import { fetchAccess, type AccessOrigin, type UnitAccess, type UnitSummary } from "../api.js";
 import {
     REACH_TITLE,
     accessOrigin,
     capabilitiesOf,
+    dependsOnCaller,
     diffGrants,
     disclose,
     factsOf,
@@ -62,27 +64,29 @@ const ASKS: Record<ConfirmationMode, string> = {
     per_invocation: "Asks you every time",
     typed_confirm: "Asks you to type its name every time",
 };
+const ASKS_FOR_CALLER = "Whether it asks you depends on the app that uses it";
 
 function Grant({
     diff: { grant, change, previousTier, previousAsks },
-    runs,
+    manifest,
     cap,
     asks,
     origin,
 }: {
     diff: GrantDiff;
-    runs: UnitManifest["runs"];
+    manifest: UnitManifest;
     cap: UnitCapability | undefined;
     asks: ConfirmationMode | undefined;
     origin: AccessOrigin | undefined;
 }) {
     const allowedIn = origin && accessOrigin(origin);
+    const asking = asks && (dependsOnCaller(manifest, cap, asks) ? ASKS_FOR_CALLER : ASKS[asks]);
     const facts = [
         ...factsOf(cap),
         ...(grant.max_calls_per_minute ? [`At most ${grant.max_calls_per_minute} times a minute`] : []),
         ...(grant.input_constraints ? ["Its input is limited"] : []),
-        ...(runs === "background" && asks && asks !== "none"
-            ? ["Won't work, because it has to ask and runs in the background"]
+        ...(manifest.runs === "background" && !runsPerCall(manifest) && asks && asks !== "none"
+            ? ["Won't work while wyco has to ask, because it runs in the background"]
             : []),
     ];
     return (
@@ -98,9 +102,9 @@ function Grant({
                     Was {quoted(previousTier)}, now {quoted(grant.tier)}.
                 </p>
             )}
-            {previousAsks && asks && (
+            {previousAsks && asking && (
                 <p>
-                    {ASKS[asks]}. Before: {ASKS[previousAsks].toLowerCase()}.
+                    {asking}. Before: {ASKS[previousAsks].toLowerCase()}.
                 </p>
             )}
             {/* What an action reports back only matters when it is private */}
@@ -108,7 +112,7 @@ function Grant({
                 <Fields cap={cap} tier={grant.tier} />
             )}
             <p className="faint">
-                {[...(asks && !previousAsks ? [ASKS[asks]] : []), ...facts].map((f) => `${f}. `)}
+                {[...(asking && !previousAsks ? [asking] : []), ...facts].map((f) => `${f}. `)}
                 <code>{grant.id}</code>
             </p>
             {allowedIn && <p className="faint">{allowedIn}.</p>}
@@ -178,7 +182,7 @@ export function Access({
                             <Grant
                                 key={g.grant.id}
                                 diff={g}
-                                runs={manifest.runs}
+                                manifest={manifest}
                                 cap={caps.get(g.grant.id)}
                                 asks={access.find(({ id }) => id === g.grant.id)?.asks}
                                 origin={origins.find((o) => o.capability_id === g.grant.id)}

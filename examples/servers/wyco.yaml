@@ -13,3 +13,8 @@ servers:
   finnhub:
     command: ['node', 'dist/finnhub.js']
     secrets: [FINNHUB_API_KEY]
+  lighting:
+    command: ['node', 'dist/lighting.js']
+  roku:
+    command: ['node', 'dist/roku.js']
+    secrets: [ROKU_IP]

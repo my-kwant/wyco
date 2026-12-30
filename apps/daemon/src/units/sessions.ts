@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
-import type { UnitManifest } from "@wyco/core";
 import { filter, take, type Subscription } from "rxjs";
+import type { Caller, Session } from "./caller.js";
 import type { SlotProvider } from "./slots.js";
 
 /** Far more views than anyone has open. Tabs that close without saying so leave theirs behind. */
@@ -22,24 +22,8 @@ export function refuseWhilePaused({ unitId, pausedBy }: SlotProvider): void {
     }
 }
 
-/**
- * One open view or running program. The daemon issues it, and every call names it, so a caller
- * cannot choose which unit it speaks for.
- */
-export interface Session {
-    readonly id: string;
-    readonly unitId: string;
-    readonly runs: UnitManifest["runs"];
-    /** Aborted when the session ends. */
-    readonly ended: AbortSignal;
-}
-
-/** A live session, with the revision it is running right now. */
-export interface Caller extends Session {
-    readonly revisionId: string;
-}
-
 interface StoredSession extends Session {
+    callerId: string | null;
     slot: SlotProvider;
     /** The version that this session was issued for. */
     key: string;
@@ -57,8 +41,8 @@ export class SessionRegistry {
 
     constructor(private readonly onEnd: (session: Session) => void = () => {}) {}
 
-    /** Refuses if `key` names another version than the one in use. */
-    open(slot: SlotProvider, key?: string): Session {
+    /** Refuses if `key` names another version than the one in use. `caller` is what this run is for. */
+    open(slot: SlotProvider, key?: string, caller?: Caller): Session {
         refuseWhilePaused(slot);
         const { active, current } = slot;
         if (!active || !current) {
@@ -83,6 +67,7 @@ export class SessionRegistry {
             runs: active.manifest.runs,
             ended: ending.signal,
             slot,
+            callerId: caller?.id ?? null,
             key: current.key,
             ending,
             following,
@@ -92,7 +77,10 @@ export class SessionRegistry {
         return session;
     }
 
-    /** Null once the session has ended. Checks the slot itself, and does not rely on being told. */
+    /**
+     * Null once the session has ended, or that of the run it is for. Checks the slots themselves, and does
+     * not rely on being told.
+     */
     find(id: string): Caller | null {
         const session = this.sessions.get(id);
         const current = session?.slot.current;
@@ -100,8 +88,12 @@ export class SessionRegistry {
             return null;
         }
 
-        const { unitId, runs, ended } = session;
-        return { id, unitId, runs, ended, revisionId: current.revisionId };
+        const { unitId, runs, ended, callerId } = session;
+        const caller = callerId === null ? null : this.find(callerId);
+        if (callerId !== null && !caller) {
+            return null;
+        }
+        return { id, unitId, runs, ended, revisionId: current.revisionId, caller };
     }
 
     end(id: string): void {

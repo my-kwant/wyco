@@ -63,7 +63,7 @@ function open(stateDir: string) {
     const install = (version: Version) =>
         installUnits(gate, { mailer: manifestOf(version) }, version.code).mailer!.revision;
     const call = (capabilityId: string, input: unknown = {}) =>
-        gate.invokeAsUnit({ sessionId: gate.openSession("mailer").id, capabilityId, input });
+        gate.calls.invokeAsUnit({ sessionId: gate.calls.openSession("mailer").id, capabilityId, input });
     const last = (): DecisionRecord => gate.audit.list().at(-1)!;
     const origins = () =>
         Object.fromEntries(
@@ -209,8 +209,8 @@ describe("Tracing records to a revision (M7)", () => {
     it("records refusals of streams too", async (t) => {
         const { gate, install, last } = setup(t);
         install({ reads: "count" });
-        const sessionId = gate.openSession("mailer").id;
-        gate.callAsUnit({ sessionId, capabilityId: "mail.watch", input: {} });
+        const sessionId = gate.calls.openSession("mailer").id;
+        gate.calls.callAsUnit({ sessionId, capabilityId: "mail.watch", input: {} });
         assert.equal(last().action, "stream:mail.watch");
         assert.equal(last().outcome, "denied");
     });
@@ -239,7 +239,7 @@ describe("Tracing records to a revision (M7)", () => {
         await gate.decideRequest(byUnit!, "confirmation", "decline");
         assert.deepEqual(answers(), [["confirm:mail.send", "user", "unit", "mailer"]]);
 
-        const { request_id: byAgent } = await gate.invokeAsAgent({
+        const { request_id: byAgent } = await gate.calls.invokeAsAgent({
             capabilityId: "mail.private",
             tier: "full",
             channel: "agent",
@@ -257,9 +257,9 @@ describe("Tracing records to a revision (M7)", () => {
     it("records a call that fails, because it may still have had effects", async (t) => {
         const { stateDir, gate, install, last } = setup(t);
         install({ sends: true });
-        const sessionId = gate.openSession("mailer").id;
+        const sessionId = gate.calls.openSession("mailer").id;
         const send = (confirmationId?: string) =>
-            gate.invokeAsUnit({ sessionId, capabilityId: "mail.send", input: {}, confirmationId });
+            gate.calls.invokeAsUnit({ sessionId, capabilityId: "mail.send", input: {}, confirmationId });
         const { request_id: id } = await send();
         await gate.decideRequest(id!, "confirmation", "approve", "mail.send");
         await assert.rejects(send(id));
@@ -288,7 +288,7 @@ describe("Tracing records to a revision (M7)", () => {
         const { gate, install } = setup(t);
         install({});
         const before = gate.audit.list().length;
-        assert.throws(() => gate.openSession("mailer", "old key"), SessionError);
+        assert.throws(() => gate.calls.openSession("mailer", "old key"), SessionError);
         assert.equal(gate.audit.list().length, before);
     });
 });

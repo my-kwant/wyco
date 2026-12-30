@@ -73,7 +73,7 @@ function harnessFor({ runs, input, output }: DescribedEnvironment): string {
         return [
             `import type { Observable } from "rxjs";`,
             `import unit from "./unit";`,
-            `const _unit: () => Observable<${output ? "Output" : "unknown"}> = unit;`,
+            `const _unit: (${input ? "input: Input" : ""}) => Observable<${output ? "Output" : "unknown"}> = unit;`,
             `void _unit;`,
         ].join("\n");
     }
@@ -138,7 +138,13 @@ export function typecheck(
             const msg = ts.flattenDiagnosticMessageText(d.messageText, "\n");
             if (d.file && d.start !== undefined) {
                 const { line, character } = d.file.getLineAndCharacterOfPosition(d.start);
-                return `${path.basename(d.file.fileName)}:${line + 1}:${character + 1} TS${d.code}: ${msg}`;
+                const name = path.basename(d.file.fileName);
+                const found = `${name}:${line + 1}:${character + 1} TS${d.code}: ${msg}`;
+                if (name !== `unit.${extension}`) {
+                    return found;
+                }
+                // An agent that edits a part of the code can't count its lines
+                return `${found}\n    in: ${sourceCode.split(/\r?\n/)[line].trim().slice(0, 160)}`;
             }
             return `TS${d.code}: ${msg}`;
         });
@@ -171,6 +177,12 @@ export function __wycoSendFrame(frame) {
 
 const pending = new Map();
 
+let start;
+/** What the program was started with. */
+export const __wycoInput = new Promise((resolve) => {
+    start = resolve;
+});
+
 (async () => {
     const reader = Deno.stdin.readable.getReader();
     let buffer = "";
@@ -188,6 +200,10 @@ const pending = new Map();
                 try {
                     frame = JSON.parse(line);
                 } catch {
+                    continue;
+                }
+                if (frame.type === "start") {
+                    start(frame.input);
                     continue;
                 }
                 const entry = pending.get(frame.req_id);
@@ -423,10 +439,10 @@ async function bundle(
 
 const PROGRAM_ENTRY = `
 import { isObservable } from "rxjs";
-import { __wycoSendFrame } from "@wyco/__bridge";
+import { __wycoInput, __wycoSendFrame } from "@wyco/__bridge";
 import unit from "./unit";
 
-const output$ = unit();
+const output$ = unit(await __wycoInput);
 if (!isObservable(output$)) {
     console.error("The default export has to return an RxJS Observable");
     Deno.exit(1);

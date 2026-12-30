@@ -15,6 +15,7 @@ import { Subject, type Observable } from "rxjs";
 import YAML from "yaml";
 import { z } from "zod";
 import { placeTiers } from "../gate/tiers.js";
+import type { Caller } from "../units/caller.js";
 import { SECRET_NAME } from "./secrets.js";
 
 /**
@@ -79,8 +80,8 @@ const WycoYamlSchema = z
     .strict();
 export type WycoYamlConfig = z.infer<typeof WycoYamlSchema>;
 
-/** Starts a call. Unsubscribing from an observable cancels it. */
-export type CapabilityInvoker = (input: unknown) => Observable<unknown> | Promise<unknown>;
+/** Starts a call. Unsubscribing from an observable cancels it. Only units look at which unit calls. */
+export type CapabilityInvoker = (input: unknown, caller?: Caller) => Observable<unknown> | Promise<unknown>;
 
 export interface RegisteredCapability {
     /** With the user's settings and wyco's guesses. */

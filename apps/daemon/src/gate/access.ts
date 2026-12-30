@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
-import type { CapabilityLabel, JsonSchema, UnitManifest } from "@wyco/core";
+import type { AskReason, CapabilityLabel, JsonSchema, UnitManifest } from "@wyco/core";
 import type { CapabilityRegistry } from "../sources/registry.js";
-import { confirmationFor } from "./difc.js";
+import { confirmationFor, reasonsToAsk } from "./difc.js";
 import { normalTier, type CapabilityUse, type Environment } from "./environments.js";
 
 /** A version of a unit, with the saved record of what it may use. */
@@ -47,6 +47,65 @@ export function approvedAccess({ access }: RecordedUnit, registry: CapabilityReg
     return new Map(access.capabilities.map((use) => [use.id, approvedUse(use, registry)]));
 }
 
+export function readableBy(uses: Iterable<CapabilityUse>): Set<CapabilityLabel> {
+    return new Set([...uses].flatMap(({ labels }) => labels));
+}
+
+/** The version of a unit that runs once for each call to it. Undefined for anything else. */
+export type FindRun = (id: string) => RecordedUnit | undefined;
+
+/** A call that is made for a unit: by its own code, or in a run of another unit that it starts. */
+export interface UnitCall {
+    /** What the unit itself uses for it. */
+    through: string;
+    use: CapabilityUse;
+    /** Why the user is asked before it, unless they switched that off. */
+    reasons: AskReason[];
+}
+
+/**
+ * All calls that can be made for a unit. A run that it starts may hold what the unit can read, because
+ * its input could be made from that. `given` is what the unit may hold itself in this way.
+ */
+export function callsOf(
+    unit: RecordedUnit,
+    registry: CapabilityRegistry,
+    findRun: FindRun,
+    given: ReadonlySet<CapabilityLabel> = new Set(),
+    path: readonly string[] = [],
+): UnitCall[] {
+    const access = accessInForce(unit, registry);
+    const holds = new Set([...given, ...readableBy(access.values())]);
+    return [...access].flatMap(([id, use]) => {
+        // Updates that wait can make a circle, which is refused when the user allows them
+        const run = path.includes(id) ? undefined : findRun(id);
+        const inRun = run ? callsOf(run, registry, findRun, holds, [...path, id]) : [];
+        return [
+            { through: id, use, reasons: reasonsToAsk(use, holds, unit.manifest.uses[id]?.confirm) },
+            ...inRun.map((call) => ({ ...call, through: id })),
+        ];
+    });
+}
+
+/**
+ * What the user no longer wants to be asked about, as far as it still holds after a change: only where
+ * both the calls and what could be a reason to ask are exactly the same.
+ */
+export function stillUnasked(
+    unasked: readonly AskReason[],
+    before: readonly UnitCall[],
+    after: readonly UnitCall[],
+): AskReason[] {
+    const concerned = (calls: readonly UnitCall[], reason: AskReason) => {
+        const isSource = ({ labels }: CapabilityUse) =>
+            (reason === "sensitive" || reason === "untrusted") && labels.includes(reason);
+        return calls
+            .filter(({ use, reasons }) => isSource(use) || reasons.includes(reason))
+            .map(({ through, use: { asks: _, ...use } }) => [through, use]);
+    };
+    return unasked.filter((reason) => isDeepStrictEqual(concerned(before, reason), concerned(after, reason)));
+}
+
 /**
  * What every call goes by, and what the user is shown. A source that says less than before takes no
  * protection away. One that says more pauses the unit, so there is nothing to add to a call.
@@ -54,7 +113,7 @@ export function approvedAccess({ access }: RecordedUnit, registry: CapabilityReg
 export function accessInForce(unit: RecordedUnit, registry: CapabilityRegistry): Map<string, CapabilityUse> {
     const uses = [...approvedAccess(unit, registry).values()].map(({ returns: _, ...use }) => use);
 
-    const readable = new Set<CapabilityLabel>(uses.flatMap(({ labels }) => labels));
+    const readable = readableBy(uses);
     return new Map(
         uses.map((use) => [
             use.id,

@@ -207,9 +207,8 @@ export function jsonSchemaToTsType(schema: JsonSchema, indent = ""): string {
     return "unknown";
 }
 
-function isInputOptional(schema: JsonSchema): boolean {
-    const required = Array.isArray(schema.required) ? schema.required : [];
-    return required.length === 0;
+function isInputOptional({ type = "object", required }: JsonSchema): boolean {
+    return type === "object" && !(Array.isArray(required) && required.length > 0);
 }
 
 /**

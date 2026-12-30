@@ -262,8 +262,8 @@ describe("Programs follow their slot (M7)", () => {
 
 describe("Programs run while somebody uses them", () => {
     /** An open view that follows the program, as the gate lets it. */
-    function follow(gate: WycoGate, sessionId = gate.openSession("board").id) {
-        const res = gate.callAsUnit({ sessionId, capabilityId: "watch", input: {} });
+    function follow(gate: WycoGate, sessionId = gate.calls.openSession("board").id) {
+        const res = gate.calls.callAsUnit({ sessionId, capabilityId: "watch", input: {} });
         assert.ok(res.status === "ok");
         const values: unknown[] = [];
         const following = res.signal$.subscribe(({ value }) => values.push(value));
@@ -271,11 +271,11 @@ describe("Programs run while somebody uses them", () => {
     }
 
     function using(t: TestContext, lingerMs?: number) {
-        const { gate, installWatch } = setup(t);
+        const { gate, installWatch, stateDir } = setup(t);
         const run = runner(gate, lingerMs);
         installWatch();
         install(gate, { board: view({ watch: {} }) });
-        return { gate, installWatch, ...run };
+        return { gate, installWatch, stateDir, ...run };
     }
 
     it("starts one for all who follow it, and stops it after the last", async (t) => {
@@ -291,7 +291,7 @@ describe("Programs run while somebody uses them", () => {
         await settled();
         assert.deepEqual(log, ["start one"]);
         // As when the user closes the view
-        gate.endSession(two.sessionId);
+        gate.calls.endSession(two.sessionId);
         await settled();
         assert.deepEqual(log, ["start one", "stop"]);
     });
@@ -334,6 +334,16 @@ describe("Programs run while somebody uses them", () => {
         assert.deepEqual(log, ["start one", "stop", "start two"]);
         supervisor.sent$.next({ text: "from two" });
         assert.deepEqual(values, [{ text: "from two" }]);
+    });
+
+    it("also runs those that were saved before wyco was started", async (t) => {
+        const { stateDir } = using(t);
+        const restarted = new WycoGate({ store: new DiskUnitStore(stateDir) });
+        restarted.hydrateFromStore();
+        const { log, settled } = runner(restarted);
+        follow(restarted);
+        await settled();
+        assert.deepEqual(log, ["start one"]);
     });
 
     it("does not start one again that ended by itself", async (t) => {

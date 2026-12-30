@@ -399,7 +399,7 @@ describe("Saving Environments with an update (M7.5)", () => {
             harm();
             const { gate } = open(stateDir, changed);
             assert.equal(gate.getUnit("board")!.active, null, name);
-            assert.throws(() => gate.openSession("board"), /no approved version/, name);
+            assert.throws(() => gate.calls.openSession("board"), /no approved version/, name);
             assert.match(String(logged.mock.calls.at(-1)!.arguments[0]), /can't run "board"/, name);
 
             // The very same content is no guess: its digest is the ID
@@ -444,8 +444,8 @@ describe("Calls go by what was approved (M7.5)", () => {
 
         const { gate } = open(stateDir, capabilities, yaml);
         const call = async (id: string, input: object = {}) => {
-            const sessionId = gate.openSession("board").id;
-            const result = await gate.invokeAsUnit({ sessionId, capabilityId: id, input });
+            const sessionId = gate.calls.openSession("board").id;
+            const result = await gate.calls.invokeAsUnit({ sessionId, capabilityId: id, input });
             return result.signal?.value ?? result.required_confirmation ?? result.code;
         };
         /** Why the same unit with new code would need a decision. */
@@ -504,8 +504,8 @@ describe("Calls go by what was approved (M7.5)", () => {
 
         for (const tool of [{ _meta: { wyco: {} } }, { annotations: { openWorldHint: false } }]) {
             const gate = start(tool);
-            const sessionId = gate.openSession("board").id;
-            const { required_confirmation: asks } = await gate.invokeAsUnit({ sessionId, capabilityId: "mail.find", input: {} });
+            const sessionId = gate.calls.openSession("board").id;
+            const { required_confirmation: asks } = await gate.calls.invokeAsUnit({ sessionId, capabilityId: "mail.find", input: {} });
             assert.equal(asks, "per_invocation", JSON.stringify(tool));
             assert.ok(gate.planUnits({ units: { board } }).board!.requires_reapproval, JSON.stringify(tool));
         }

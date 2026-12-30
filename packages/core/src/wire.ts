@@ -52,6 +52,14 @@ export const ClientFrameSchema = z.discriminatedUnion("type", [
 export type ClientFrame = z.infer<typeof ClientFrameSchema>;
 
 /** Daemon -> Client frames. */
+/** The first one that a program gets. It has no input if the unit takes none. */
+const StartFrameSchema = z
+    .object({
+        type: z.literal("start"),
+        input: z.unknown(),
+    })
+    .strict();
+
 const StatusFrameSchema = z
     .object({
         type: z.literal("status"),
@@ -86,6 +94,7 @@ const ErrorFrameSchema = z
     .strict();
 
 export const DaemonFrameSchema = z.discriminatedUnion("type", [
+    StartFrameSchema,
     StatusFrameSchema,
     DataFrameSchema,
     CompleteFrameSchema,

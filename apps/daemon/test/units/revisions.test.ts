@@ -64,20 +64,6 @@ describe("Revision store (M7)", () => {
         assert.equal(first.installation_id, second.installation_id);
     });
 
-    it("refuses an update made against a revision that is no longer active", (t) => {
-        const { store } = tempStore(t);
-        const first = store.propose("probe", proposal(null, "one"));
-        store.activate("probe", first.id, "user");
-        const second = store.propose("probe", proposal(first.id, "two"));
-        store.activate("probe", second.id, "user");
-
-        throwsCode("STALE_PARENT", () =>
-            store.propose("probe", proposal(first.id, "late")),
-        );
-        assert.equal(store.active("probe")?.id, second.id);
-        assert.equal(store.waiting("probe"), null);
-    });
-
     it("lets a newer update replace the waiting one, so approving the old one fails", (t) => {
         const { store } = tempStore(t);
         const first = store.propose("probe", proposal(null, "one"));
@@ -388,77 +374,30 @@ describe("Updating a running app (M7)", () => {
     });
 });
 
-describe("Units with no record of what they were allowed (M7.5)", () => {
-    const ONE = viewSource("REVISION_ONE");
-    const environments = (stateDir: string) => path.join(stateDir, "environments");
-    const nothing = () => {};
-    /** The source says something else than when the unit was allowed. */
-    const changed = (registry: CapabilityRegistry) => {
-        registerRead(registry);
-        const { descriptor } = registry.get("notes.list")!;
-        registry.register({ ...descriptor, labels: [] }, async () => []);
-    };
-
-    async function withoutRecord(t: TestContext): Promise<string> {
-        t.mock.method(console, "error", nothing);
+describe("A unit whose record of what it may use is damaged", () => {
+    it("runs again only if the sources still say the same, or once the user allows it again", async (t) => {
+        t.mock.method(console, "error", () => {});
         const { stateDir } = tempStore(t);
-        await approvedDaemon(stateDir, view(READS), ONE);
-        fs.rmSync(environments(stateDir), { recursive: true });
-        return stateDir;
-    }
+        await approvedDaemon(stateDir, view(READS), viewSource("REVISION_ONE"));
+        const folder = path.join(stateDir, "environments");
+        const [file] = fs.readdirSync(folder);
+        fs.writeFileSync(path.join(folder, file!), "{}");
 
-    it("are built again, and run only once the user allows that", async (t) => {
-        const stateDir = await withoutRecord(t);
-        const { summary, isWaiting, servedView, approve, asAgent } = daemon(stateDir, undefined, changed);
-        const first = await summary();
-        assert.deepEqual([first.approval_lost, first.approved_manifest], [true, null]);
+        const changed = (registry: CapabilityRegistry) => {
+            registerRead(registry);
+            const { descriptor } = registry.get("notes.list")!;
+            registry.register({ ...descriptor, labels: [] }, async () => []);
+        };
+        const { submit, approve, servedView, asAgent } = daemon(stateDir, undefined, changed);
         assert.deepEqual(await servedView(), []);
         assert.equal((await asAgent("POST", "/units/probe/open")).status, 403);
 
-        await waitFor(isWaiting);
-        assert.deepEqual(await servedView(), []);
-        assert.equal((await approve()).status, 200);
-        assert.deepEqual(await servedView(), ["ONE"]);
-
-        const restarted = daemon(stateDir, undefined, changed);
-        assert.equal((await restarted.summary()).approval_lost, false);
-        assert.deepEqual(await restarted.servedView(), ["ONE"]);
-    });
-
-    it("do not ask again once the user said no", async (t) => {
-        const stateDir = await withoutRecord(t);
-        const { isWaiting, decline } = daemon(stateDir, undefined, changed);
-        await waitFor(isWaiting);
-        assert.equal((await decline()).status, 200);
-
-        const { gate, summary, plan, submit, approve } = daemon(stateDir, undefined, changed);
-        await new SubmissionQueue(gate).renewAll();
-        assert.equal(gate.getUnit("probe")!.waiting, null);
-        assert.equal((await summary()).last_update_declined, true);
-
-        // An agent can still send something else
-        await plan(view());
-        assert.equal((await submit(ONE)).update, "awaiting_approval");
-        assert.equal((await approve()).status, 200);
-    });
-
-    it("wait for a source that is not connected", async (t) => {
-        const stateDir = await withoutRecord(t);
-        const { gate, isWaiting, asAgent } = daemon(stateDir, undefined, nothing);
-        await new SubmissionQueue(gate).renewAll();
-        assert.equal(await isWaiting(), false);
-        assert.match((await asAgent("POST", "/units/probe/open")).json().message, /no longer has a record/);
-        await waitFor(daemon(stateDir, undefined, changed).isWaiting);
-    });
-
-    it("get it back if the source still says the same", async (t) => {
-        const stateDir = await withoutRecord(t);
+        // The ID of a record is the digest of what is in it, so this is the same one
         assert.deepEqual(await daemon(stateDir).servedView(), ["ONE"]);
-        const [file] = fs.readdirSync(environments(stateDir));
 
-        fs.writeFileSync(path.join(environments(stateDir), file!), "{}");
-        assert.deepEqual(await daemon(stateDir, undefined, changed).servedView(), []);
-        assert.deepEqual(await daemon(stateDir).servedView(), ["ONE"]);
+        assert.equal((await submit(viewSource("REVISION_TWO"))).update, "awaiting_approval");
+        assert.equal((await approve()).status, 200);
+        assert.deepEqual(await servedView(), ["TWO"]);
     });
 });
 
