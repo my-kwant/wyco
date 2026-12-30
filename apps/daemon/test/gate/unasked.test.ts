@@ -5,7 +5,7 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import type { AskReason, CapabilityDescriptor } from "@wyco/core";
 import { DaemonAuth, DiskUnitStore, WycoGate, createDaemonApp } from "../../dist/exports.js";
-import { install, program, submit, view, type Uses } from "../helpers.ts";
+import { TEXT, install, program, submit, view, type Uses } from "../helpers.ts";
 
 const OFFERS = {
     "bank.read": { labels: ["sensitive"] },
@@ -176,6 +176,45 @@ describe("an update of a unit with questions switched off", () => {
         assert.equal(newCode("watch", ["untrusted"]), "active");
         assert.equal(newCode("other", ["sensitive"]), "active");
     });
+
+    const USES: Uses = { "bank.read": {}, "web.search": {} };
+    const SHARED = program(USES);
+    // Runs once for each call, by what the user chose for the unit that calls it
+    const PER_CALL = program(USES, { input: TEXT });
+
+    for (const [how, detour] of Object.entries<(gate: WycoGate) => void>({
+        "takes an input for a while": (gate) => {
+            submit(gate, { watch: PER_CALL });
+        },
+        "gets its new code while it takes an input": (gate) => {
+            submit(gate, { watch: PER_CALL });
+            submit(gate, { watch: PER_CALL }, "// new");
+        },
+        "takes an input that the user allowed with something else": (gate) => {
+            install(gate, { watch: program({ ...USES, "clock.read": {} }, { input: TEXT }) });
+        },
+        "takes an input, and the user is said to have chosen for it": (gate) => {
+            submit(gate, { watch: program({ ...USES, "clock.read": {} }, { input: TEXT }) });
+            gate.approveUnit("watch", undefined, { watch: ["sensitive"] });
+        },
+        "has questions switched off while it takes an input": (gate) => {
+            submit(gate, { watch: PER_CALL });
+            gate.setUnasked("watch", ["sensitive"]);
+        },
+    })) {
+        it(`doesn't bring the choice back with other code if it ${how}`, async () => {
+            const gate = newGate();
+            install(gate, { watch: SHARED });
+            gate.setUnasked("watch", ["sensitive"]);
+            assert.equal(await asks(gate, "watch", "web.search"), "none");
+
+            detour(gate);
+            submit(gate, { watch: SHARED }, "// new");
+            const { active } = gate.getUnit("watch")!;
+            assert.deepEqual([active!.code.source, active!.manifest.input], ["// new", undefined]);
+            assert.equal(await asks(gate, "watch", "web.search"), "per_invocation");
+        });
+    }
 });
 
 describe("the choice of the user", () => {
@@ -205,6 +244,21 @@ describe("the choice of the user", () => {
             restarted.hydrateFromStore();
             assert.deepEqual(unaskedOf(restarted, "board"), ["sensitive"]);
             assert.deepEqual(restarted.getUnit("watch")!.waiting!.reasons, reasons);
+        }),
+    );
+
+    it(
+        "is not read back for a unit that it can't count for",
+        inFolder((stateDir) => {
+            const uses: Uses = { "bank.read": {}, "web.search": {} };
+            install(newGate(stateDir), { watch: program(uses, { input: TEXT }) });
+            const store = new DiskUnitStore(stateDir);
+            const [saved] = store.loadAll();
+            store.saveUnit({ ...saved!, unasked: ["sensitive"] });
+
+            const restarted = newGate(stateDir);
+            restarted.hydrateFromStore();
+            assert.deepEqual(restarted.getUnit("watch")!.unasked, []);
         }),
     );
 

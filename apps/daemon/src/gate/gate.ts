@@ -100,7 +100,10 @@ export interface UnitRecord {
 
     /** What a view is given, from an agent or the user. */
     input: Record<string, unknown>;
-    /** What the user no longer wants to be asked about. Only they can change it, in the shell. */
+    /**
+     * What the user no longer wants to be asked about. Only they can change it, in the shell. Holds
+     * nothing that doesn't count for the active version: it could count again for code they never saw.
+     */
     unasked: readonly AskReason[];
     updatedAt: number;
 }
@@ -376,6 +379,10 @@ export class WycoGate {
                 updates.push([record, waiting]);
             }
         }
+        // Once all are there, because what counts for one can depend on the units that it uses
+        for (const record of restored) {
+            record.unasked = this.unaskedOf(record);
+        }
         // Why one waits can depend on the units that use it
         for (const [{ id, active }, waiting] of updates) {
             this.slotOf(id).publish({ active, waiting: this.waitingUpdate(id, waiting) });
@@ -504,7 +511,7 @@ export class WycoGate {
 
     /** What would be left of that if the user allows the update that waits, and chooses nothing else. */
     unaskedAfterUpdate({ active, unasked, waiting }: UnitRecord): AskReason[] {
-        return waiting && active
+        return waiting && active && !runsPerCall(waiting.revision.manifest)
             ? stillUnasked(unasked, this.callsInUse(active), this.callsProposed(waiting.revision))
             : [];
     }
@@ -548,13 +555,14 @@ export class WycoGate {
     }
 
     /** Takes over what the user wants to be asked about before the calls of a unit. */
-    setUnasked(unitId: string, unasked: readonly AskReason[]): void {
+    setUnasked(unitId: string, chosen: readonly AskReason[]): void {
         const record = this.mustGetUnit(unitId);
         const { active } = record;
         if (!active) {
             throw new ApprovalError("CONFLICT", "The unit has to be allowed first");
         }
 
+        const unasked = this.unaskedOf({ ...record, unasked: chosen });
         const updatedAt = Date.now();
         // Before it counts, so that no call goes unasked that a restart would ask about again
         this.persistUnit({ ...record, unasked, updatedAt });
@@ -848,7 +856,7 @@ export class WycoGate {
         if (record.lifecycle !== "running") {
             record.lifecycle = "approved";
         }
-        record.unasked = unasked;
+        record.unasked = this.unaskedOf({ ...record, active: revision, unasked });
         record.updatedAt = Date.now();
         this.persistUnit(record);
 
