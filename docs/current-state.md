@@ -1,6 +1,6 @@
 # wyco as it is now
 
-> Written on 2026-12-26 from the working tree of `handler-shapes` (on top of `3aa50e9`, not yet committed). Line numbers are from that day and will drift.
+> Written on 2026-12-26. Part 1 was written again on 2026-12-29, when units replaced apps ([remodel.md](remodel.md#step-2-planned)). In part 2, line numbers are from the day of each entry and will drift.
 
 [design.md](design.md) says what wyco should be. This document says what it is, so that you can look for things to simplify or change.
 
@@ -28,16 +28,16 @@ flowchart LR
 Two things follow from this picture:
 
 * **A view never talks to the daemon.** The shell makes its calls for it, using a session that the view never sees.
-* **Everything passes through the daemon's gate.** Views, programs and agents reach a source in no other way.
+* **Everything passes through the daemon's gate.** Views, programs and agents reach a source, or each other, in no other way.
 
 | Part | Lines | Job |
 | --- | --- | --- |
-| `apps/daemon` | 10,816 | Rules, storage, building and checking views, running programs, HTTP |
-| `apps/web-ui` | 4,606 | The shell: approvals, questions, tiles, history |
+| `apps/daemon` | 10,616 | Rules, storage, building and checking views, running programs, HTTP |
+| `apps/web-ui` | 4,768 | The shell: approvals, questions, tiles, history |
 | `apps/mcp-server` | 658 | Turns agents' MCP calls into HTTP calls, and starts the daemon if needed |
-| `packages/core` | 793 | Shared types, wire frames, the sandbox document, the guide for writing views |
+| `packages/core` | 719 | Shared types, wire frames, the sandbox document, the guide for writing views |
 | `packages/sdk` | 687 | For writing sources: `request`, `stream`, `fire` |
-| `packages/evals` | 3,438 | Measures how well models write apps |
+| `packages/evals` | 4,890 | Measures how well models write units, and whether private data stays private |
 
 ## 2. The ideas
 
@@ -46,43 +46,46 @@ Two things follow from this picture:
 | Idea | What it is | Who sets it |
 | --- | --- | --- |
 | **Source** | An MCP server listed in `wyco.yaml`, running as its own process | You |
-| **Capability** | One thing a source can do: shape, labels, effect, schemas, tiers ([core/capability.ts:35](../packages/core/src/capability.ts#L35)) | The source, and your overrides in `wyco.yaml` |
+| **Capability** | One thing that can be called: shape, labels, effect, schemas, tiers ([core/capability.ts:35](../packages/core/src/capability.ts#L35)). Most belong to a source. An approved unit with an output is one too, and then `units` is its source ([environments.ts:299](../apps/daemon/src/gate/environments.ts#L299)) | The source, and your overrides in `wyco.yaml` |
 | **Shape** | `request`, `stream` or `fire` | The source |
-| **Labels** | `sensitive`, `untrusted`, `external` | The source, or wyco's cautious guess for other MCP servers ([mcp-client.ts:495](../apps/daemon/src/sources/mcp-client.ts#L495)). `private` in `wyco.yaml` answers for a whole source whether it is `sensitive` |
-| **Effect** | `none`, `mutating`, `destructive` | Same |
-| **Tier** | How much of an output is passed on: a list of fields, or `exists`, `count`, `full` | The source, and your overrides |
+| **Labels** | `sensitive`, `untrusted`, `external` | The source, or wyco's cautious guess for other MCP servers. `private` in `wyco.yaml` answers for a whole source whether it is `sensitive`. For a unit, wyco works them out from all that it can read |
+| **Effect** | `none`, `mutating`, `destructive` | Same. Using a unit has none: what the unit itself calls is decided there |
+| **Tier** | How much of an output is passed on: a list of fields, or `exists`, `count`, `full` | The source, and your overrides. A unit has only `full` |
 
-A capability is an **action** if it is a `fire`, or a `request` with an effect ([core/capability.ts:91](../packages/core/src/capability.ts#L91)). Actions run once and to their end. Everything else can be cancelled.
+A capability is an **action** if it is a `fire`, or a `request` with an effect. Actions run once and to their end. Everything else can be cancelled.
 
 ### What an agent builds
 
 | Idea | What it is |
 | --- | --- |
-| **Manifest** | What the app asks for: grants and components ([core/manifest.ts:68](../packages/core/src/manifest.ts#L68)) |
-| **Grant** | One capability at one tier, and the components that may use it (`used_by`). Optional limits: `confirm`, calls per minute, input ([core/manifest.ts:27](../packages/core/src/manifest.ts#L27)) |
-| **Component** | A **view** (`view.tsx`, in the browser) or a **program** (`watcher.ts`, in Deno). At most one of each |
-| **Props** | Data an agent gives a view, separately from the code |
-| **Draft** | The latest manifest and source, possibly unfinished. Never runs |
+| **Unit** | One piece of code and its manifest. Its ID has no dot, so it can't be mistaken for a source's capability. The shell makes the title from it: `hot-shares` is "Hot shares" |
+| **Manifest** | `purpose`, `runs`, `uses`, and an `input` or an `output` ([core/manifest.ts:48](../packages/core/src/manifest.ts#L48)) |
+| **Runs** | On the `screen`, as a React view in the browser, or in the `background`, as an RxJS program in Deno. In this document, "view" and "program" mean the two kinds |
+| **Grant** | One entry in `uses`: a capability or another unit, at one tier. Optional limits: `confirm`, calls per minute, input |
+| **Input** | Data an agent gives a view, separately from the code. A program can't have one yet |
+| **Output** | What a program sends to the units that use it. A view can't have one yet |
+| **Plan** | One or more units that an agent plans or submits together |
+| **Draft** | The latest manifest and source of a unit, possibly unfinished. Never runs |
 
 ### What is installed
 
 | Idea | What it is |
 | --- | --- |
-| **Revision** | One complete version: manifest, source and built code, with a digest. Never changes ([revisions.ts:90](../apps/daemon/src/apps/revisions.ts#L90)) |
-| **Environment** | What one component of a revision could use when it was saved, and what each capability meant: labels, effect, the fields its tier passes on, limits, and what its calls ask and why ([environments.ts:92](../apps/daemon/src/gate/environments.ts#L92)). Apps can share one. Builds, the approval screen and calls go by it |
-| **Installation** | One installed app: which revision is active, which waits, and what was decided ([revisions.ts:32](../apps/daemon/src/apps/revisions.ts#L32)) |
-| **Slot** | The live view of an installation: `active$`, `waiting$`, `component$(name)` ([slots.ts:43](../apps/daemon/src/apps/slots.ts#L43)) |
+| **Revision** | One complete version of a unit: manifest, source and built code, with a digest. Never changes ([revisions.ts:80](../apps/daemon/src/units/revisions.ts#L80)) |
+| **Environment** | What a revision could use when it was saved, and what each capability meant: labels, effect, the fields its tier passes on, limits, and what its calls ask and why ([environments.ts:65](../apps/daemon/src/gate/environments.ts#L65)). Units can share one. Builds, the approval screen and calls go by it |
+| **Installation** | One installed unit: which revision is active, which waits, and what was decided ([revisions.ts:32](../apps/daemon/src/units/revisions.ts#L32)) |
+| **Slot** | The live view of an installation: `active$`, `waiting$` and `current$`, the version in use ([slots.ts:41](../apps/daemon/src/units/slots.ts#L41)) |
 
 ### What happens while it runs
 
 | Idea | What it is |
 | --- | --- |
-| **Session** | Permission for one open view or running program to make calls. Ends when that component is replaced or closed, when its app is paused, or when an update changes what you are asked before its calls ([sessions.ts:29](../apps/daemon/src/apps/sessions.ts#L29)) |
-| **Pause** | What wyco does with an app while one of its sources is stricter than you approved, or no longer offers what it uses. Worked out live, never saved ([escalation.ts:73](../apps/daemon/src/gate/escalation.ts#L73)) |
+| **Session** | Permission for one open view or running program to make calls. Ends when the unit is replaced, closed or paused, or when an update changes what you are asked before its calls ([sessions.ts:29](../apps/daemon/src/units/sessions.ts#L29)) |
+| **Pause** | What wyco does with a unit while something it uses is stricter than you approved, or gone. Worked out live, never saved ([escalation.ts:77](../apps/daemon/src/gate/escalation.ts#L77)) |
 | **Signal** | A value with where it came from: `value`, `sources`, `timestamp` ([core/signal.ts:23](../packages/core/src/signal.ts#L23)) |
-| **Request** | A question to you about one call or props update. Expires after 10 minutes ([approvals.ts:14](../apps/daemon/src/gate/approvals.ts#L14)) |
-| **Decision record** | One line in the history ([core/consent.ts:103](../packages/core/src/consent.ts#L103)) |
-| **Trace** | The part of a record that names the revision, component and the update that gave the access ([core/consent.ts:93](../packages/core/src/consent.ts#L93)) |
+| **Request** | A question to you about one call or a new input. Expires after 10 minutes ([approvals.ts:14](../apps/daemon/src/gate/approvals.ts#L14)) |
+| **Decision record** | One line in the history ([core/consent.ts:102](../packages/core/src/consent.ts#L102)) |
+| **Trace** | The part of a record that names the revision, the unit and the update that gave the access |
 
 ### How they fit together
 
@@ -91,78 +94,87 @@ flowchart TD
     Source --> Capability
     Capability -->|named, at a tier| Grant
     Grant --> Manifest
-    Component --> Manifest
     Manifest --> Draft
     Draft -->|complete and builds| Revision
     Revision -->|waits, or goes live| Slot
-    Slot -->|component in use| Session
+    Slot -->|with an output| Capability
+    Slot -->|version in use| Session
     Session --> Call
     Capability -->|labels, effect, tier| Call
     Call --> Signal
     Call --> Record[Decision record]
 ```
 
-A call depends on two chains, and they are fixed at different times. What the app may use is fixed at approval. What a capability means is fixed then too, and saved. A source can't take anything away from it later, and one that adds to it pauses the app. [Tension 1](#t1-what-an-approval-covers) is about that.
+A call depends on two chains, and they are fixed at different times. What the unit may use is fixed at approval. What a capability means is fixed then too, and saved. A source can't take anything away from it later, and one that adds to it pauses the unit. [Tension 1](#t1-what-an-approval-covers) is about that.
 
-## 3. The five paths
+## 3. The six paths
 
-### An agent submits an app
+### An agent submits units
 
-1. **Plan.** `planApp` checks the manifest and returns the types the agent may use ([gate.ts:1062](../apps/daemon/src/gate/gate.ts#L1062)).
-2. **Submit.** `SubmissionQueue` type-checks and bundles every planned component ([submissions.ts:79](../apps/daemon/src/apps/submissions.ts#L79)). A view is then opened in a hidden browser with made-up data ([render-check.ts:300](../apps/daemon/src/preview/render-check.ts#L300)). A broken view is refused ([submissions.ts:139](../apps/daemon/src/apps/submissions.ts#L139)).
-3. **Save.** The draft is saved. If every component builds, and no source changed what it says meanwhile, it becomes a revision ([gate.ts:602](../apps/daemon/src/gate/gate.ts#L602)).
-4. **Compare.** `diffManifestEscalation` lists what widened since the active revision, and what its sources mean differently since ([escalation.ts:85](../apps/daemon/src/gate/escalation.ts#L85)). A first install always waits.
-5. **Decide.** Nothing widened: it goes live. Otherwise it waits for you, and your answer must carry the digest of what you were shown ([gate.ts:1107](../apps/daemon/src/gate/gate.ts#L1107)).
-6. **Follow.** The slot changes. Programs restart, and open views reload or offer to.
+1. **Plan.** `planUnits` checks the manifests, works out what each unit may use with the new versions of the others, and returns the types ([gate.ts:1144](../apps/daemon/src/gate/gate.ts#L1144)) ([unit-set.ts:94](../apps/daemon/src/gate/unit-set.ts#L94)).
+2. **Submit.** `SubmissionQueue` type-checks and bundles every unit, each after those that it uses ([submissions.ts:54](../apps/daemon/src/units/submissions.ts#L54)). A view is then opened in a hidden browser with made-up data. If one unit doesn't build, or a view is broken, nothing changes for any of them.
+3. **Rebuild the users.** An approved unit that uses one of these, and would stop with the new version, is built again and gets a new version too.
+4. **Save.** Each draft is saved and becomes a revision ([gate.ts:704](../apps/daemon/src/gate/gate.ts#L704)).
+5. **Compare.** `escalationReasons` lists what widened since the active revision, and what its sources mean differently since ([escalation.ts:99](../apps/daemon/src/gate/escalation.ts#L99)). A first install always waits.
+6. **Decide.** Nothing widened: it goes live. Otherwise it waits for you. One decision covers all waiting units that need each other ([gate.ts:614](../apps/daemon/src/gate/gate.ts#L614)), and your answer must carry the digest of what you were shown ([gate.ts:1203](../apps/daemon/src/gate/gate.ts#L1203)).
+7. **Follow.** The slots change. Programs restart, and open views reload or offer to.
 
-### An app calls a capability
+### A unit calls a capability
 
-`callAsApp` ([gate.ts:1535](../apps/daemon/src/gate/gate.ts#L1535)) checks, in this order ([gate.ts:1431](../apps/daemon/src/gate/gate.ts#L1431)):
+`callAsUnit` ([gate.ts:1572](../apps/daemon/src/gate/gate.ts#L1572)) checks, in this order ([gate.ts:1470](../apps/daemon/src/gate/gate.ts#L1470)):
 
-1. The session is still current. While the app is paused, none is.
-2. The component may use the capability.
-3. The capability is connected.
+1. The session is still current. While the unit is paused, none is.
+2. The unit may use the capability.
+3. The capability is available.
 4. The input fits what you approved, and what the source accepts now.
 5. You have confirmed, if that is needed. Only a view can wait for you.
 6. The rate limit.
 
-It records the decision, then runs the call. If the answer isn't in the form you approved, the app doesn't get it ([gate.ts:1556](../apps/daemon/src/gate/gate.ts#L1556)). `run` cuts the value down to the tier and wraps it in a signal ([gate.ts:1614](../apps/daemon/src/gate/gate.ts#L1614)). It is the only place that runs a capability.
+It records the decision, then runs the call. If the answer isn't in the form you approved, the unit doesn't get it ([gate.ts:1593](../apps/daemon/src/gate/gate.ts#L1593)). `run` cuts the value down to the tier and wraps it in a signal ([gate.ts:1651](../apps/daemon/src/gate/gate.ts#L1651)). It is the only place that runs a capability.
+
+### A unit uses another one
+
+That is a call like any other, with the ID of the unit and no input. `ProgramRunner` starts the program with its first follower and stops it a few seconds after the last one leaves ([programs.ts:16](../apps/daemon/src/units/programs.ts#L16)). All followers share one run. You can switch a program on, and then it runs without any.
+
+Each value that a program sends is checked against its output schema, wrapped in a signal, and kept (the last 100) for units that follow later ([supervisor.ts:123](../apps/daemon/src/units/supervisor.ts#L123)).
 
 ### An agent calls a capability itself
 
-`invokeAsAgent` ([gate.ts:1685](../apps/daemon/src/gate/gate.ts#L1685)) uses other rules ([difc.ts:34](../apps/daemon/src/gate/difc.ts#L34)). It may ask before running, hold the result until you release it, or both. The agent gets a request ID and collects the outcome later, once.
+`invokeAsAgent` ([gate.ts:1728](../apps/daemon/src/gate/gate.ts#L1728)) asks by the same rule as a unit's call ([difc.ts:29](../apps/daemon/src/gate/difc.ts#L29)), as if the agent could read everything. It may ask before running, hold the result until you release it, or both. The agent gets a request ID and collects the outcome later, once. It can't call units yet.
 
-### A program sends its view something
+### An agent gives a view another input
 
-A program exports one observable. Each value is checked against `output_schema`, wrapped in a signal, and kept (the last 100) for views that open later ([supervisor.ts:321](../apps/daemon/src/apps/supervisor.ts#L321)).
+`updateInput` ([gate.ts:1000](../apps/daemon/src/gate/gate.ts#L1000)) checks it against the schema in the manifest. If the unit can reach something `sensitive` or `external`, or change something, you see the new values first. For a new unit that is a second question, besides its approval.
 
-### You remove an app
+### You remove a unit
 
-`removeApp` ([gate.ts:1184](../apps/daemon/src/gate/gate.ts#L1184)) renames the app's folder, drops the app and publishes an empty slot. The view and the program end because they follow the slot. Then the history gets a record, and the files are deleted, with the environments that no other app uses. Whatever is still there after a crash is deleted at the next start ([storage.ts:139](../apps/daemon/src/apps/storage.ts#L139)). Only the shell can ask for this.
+`removeUnit` ([gate.ts:1276](../apps/daemon/src/gate/gate.ts#L1276)) renames the unit's folder, drops the unit and publishes an empty slot. Its view or program ends because it follows the slot, and units that use it pause. Then the history gets a record, and the files are deleted, with an environment that no other unit uses. Whatever is still there after a crash is deleted at the next start. Only the shell can ask for this.
 
 ## 4. Who decides what
 
 | Question | Decided in | Based on |
 | --- | --- | --- |
-| Which routes may this caller use? | ([auth.ts:115](../apps/daemon/src/http/auth.ts#L115)) | Shell cookie or agent token |
-| Does this update need you? | ([escalation.ts:85](../apps/daemon/src/gate/escalation.ts#L85)) | Two manifests, and the saved environments of both |
-| Does this app's call need you? | ([difc.ts:80](../apps/daemon/src/gate/difc.ts#L80)) | Labels of all the app's capabilities, the effect, `confirm`. The approved ones ([access.ts:55](../apps/daemon/src/gate/access.ts#L55)) |
-| Does this agent's call need you? | ([difc.ts:34](../apps/daemon/src/gate/difc.ts#L34)) | Labels, effect, `agent_access` in `wyco.yaml` |
-| Do new props need you? | ([gate.ts:544](../apps/daemon/src/gate/gate.ts#L544)) | Whether the app is privileged: anything sensitive, external or with an effect |
+| Which routes may this caller use? | ([auth.ts:116](../apps/daemon/src/http/auth.ts#L116)) | Shell cookie or agent token |
+| Does this update need you? | ([escalation.ts:99](../apps/daemon/src/gate/escalation.ts#L99)) | Two manifests, and the saved environments of both |
+| Does this call need you? | ([difc.ts:29](../apps/daemon/src/gate/difc.ts#L29)) | Its labels and effect, `confirm`, and the labels of all that the caller can read. For a unit the approved ones ([access.ts:54](../apps/daemon/src/gate/access.ts#L54)), and for an agent all of them |
+| May an agent call this at all, and get the result? | ([difc.ts:64](../apps/daemon/src/gate/difc.ts#L64)) | Labels, effect, `agent_access` in `wyco.yaml` |
+| Does a new input need you? | ([gate.ts:596](../apps/daemon/src/gate/gate.ts#L596)) | Whether the unit is privileged: anything sensitive, external or with an effect |
 | How much of the output is passed on? | ([projector.ts:68](../apps/daemon/src/gate/projector.ts#L68)) | The tier, as it was approved |
-| Is the input allowed? | ([gate.ts:1489](../apps/daemon/src/gate/gate.ts#L1489)) | The approved schema, your limits, the app's own limits, and the source's schema now |
-| Is a capability offered to agents as a tool of its own? | ([mcp/index.ts:142](../apps/mcp-server/src/index.ts#L142)) | Labels and effect |
+| Is the input allowed? | ([gate.ts:1470](../apps/daemon/src/gate/gate.ts#L1470)) | The approved schema, your limits, the unit's own limits, and the source's schema now |
+| Is a capability offered to agents as a tool of its own? | ([mcp/index.ts:151](../apps/mcp-server/src/index.ts#L151)) | Labels and effect |
 
 ## 5. What is kept
 
 | On disk, in `~/.wyco` | Holds |
 | --- | --- |
-| `apps/<app>/meta.json`, `view.tsx`, `watcher.ts` | The draft, the props, and a copy of the approved manifest |
-| `apps/<app>/installation.json` | Active and waiting revision, decisions. With each update that went live, which update gave each component its access |
-| `apps/<app>/revisions/<id>/` | Each revision and who sent it, until you remove the app |
-| `environments/<id>.json` | Each environment, named after the digest of what it holds. Deleted with the last app that uses it |
+| `units/<unit>/unit.json` | The draft and the input |
+| `units/<unit>/installation.json` | Active and waiting revision, decisions. With each update that went live, which update gave the unit its access |
+| `units/<unit>/revisions/<id>/` | Each revision and who sent it, until you remove the unit |
+| `environments/<id>.json` | Each environment, named after the digest of what it holds. Deleted with the last unit that uses it |
 | `audit.jsonl` | The history. Only grows |
 | `agent-token`, `shell-token`, `shell-sessions.json`, `secrets.json` | Credentials and keys |
+
+Apps from before 2026-12-29 are still in `~/.wyco/apps`. Nothing reads them.
 
 | Only in memory | Limit |
 | --- | --- |
@@ -171,35 +183,34 @@ A program exports one observable. Each value is checked against `output_schema`,
 | Program output, notifications, results sent to the shell, calls that went wrong | 100, 200, 100 and 50 |
 | Rate limits | The last minute |
 
-After a restart, programs stay stopped until you start them, and views get new sessions.
+After a restart, a program stays stopped until you switch it on or a view follows it, and views get new sessions.
 
-A source that stops is started again by the next call to it ([mcp-client.ts:564](../apps/daemon/src/sources/mcp-client.ts#L564)). If its tools changed in between, that call is refused, and wyco pauses the apps for which the change matters (T1). The shell says when a source has stopped, and why.
+A source that stops is started again by the next call to it. If its tools changed in between, that call is refused, and wyco pauses the units for which the change matters (T1). The shell says when a source has stopped, and why.
 
 ## 6. The daemon's files
 
-Sorted into folders on 2026-12-26. No file imports another in a circle. The tests are sorted the same way.
+No file imports another in a circle. The tests are sorted the same way.
 
 | Folder | Holds | Files | Lines |
 | --- | --- | --- | --- |
-| `src` | What you run, and what others import | `index` (starts the daemon), `pair`, `secret`, `exports` | 231 |
-| `http` | Who is calling, the routes, the shell's page | `app`, `auth`, `context`, `answers`, `app-routes`, `call-routes`, `shell-routes`, `shell-page` | 1,033 |
-| `gate` | The gate and its rules | `gate`, `difc`, `escalation`, `tiers`, `approvals`, `audit`, `ratelimit`, `validator`, `projector`, `environments`, `access` | 3,719 |
-| `apps` | Installed apps, their updates and their programs | `storage`, `saved-manifest`, `revisions`, `environment-store`, `slots`, `sessions`, `submissions`, `components`, `programs`, `supervisor`, `turns` | 2,008 |
-| `sources` | `wyco.yaml`, MCP servers and their keys | `registry`, `mcp-client`, `secrets` | 1,237 |
-| `build` | Types for agents, and compiling what they write | `codegen`, `compiler`, `tailwind` | 1,155 |
-| `preview` | Opening a view with made-up data | `render-check`, `render-scripts`, `browser`, `sample` | 1,433 |
+| `src` | What you run, and what others import | `index` (starts the daemon), `pair`, `secret`, `exports` | 229 |
+| `http` | Who is calling, the routes, the shell's page | `app`, `auth`, `context`, `answers`, `unit-routes`, `call-routes`, `shell-routes`, `shell-page` | 991 |
+| `gate` | The gate and its rules | `gate`, `unit-set`, `difc`, `escalation`, `tiers`, `approvals`, `audit`, `ratelimit`, `validator`, `projector`, `environments`, `access` | 3,856 |
+| `units` | Installed units, their updates and their programs | `storage`, `revisions`, `environment-store`, `slots`, `sessions`, `submissions`, `code`, `programs`, `supervisor`, `turns` | 1,868 |
+| `sources` | `wyco.yaml`, MCP servers and their keys | `registry`, `mcp-client`, `secrets` | 1,261 |
+| `build` | Types for agents, and compiling what they write | `codegen`, `compiler`, `tailwind` | 976 |
+| `preview` | Opening a view with made-up data | `render-check`, `render-scripts`, `browser`, `sample` | 1,435 |
 
-`gate.ts` is still the largest by far. Its 1,952 lines do nine jobs: drafts, updates and decisions, slots and sessions, the trace, props, lists for agents, app calls, agent calls, and program output (T9).
+`gate.ts` is still the largest by far. Its 2,000 lines do nine jobs: drafts, updates and decisions, slots and sessions, the trace, inputs, lists for agents, unit calls, agent calls, and program output (T9).
 
 ## 7. Where the code and design.md differ
 
 | design.md or README says | The code |
 | --- | --- |
-| §7, M7: `components` is a map from a name to a component. M7 is marked implemented | Still exactly `view` and `watcher` ([core/manifest.ts:75](../packages/core/src/manifest.ts#L75)). Not listed as a follow-up |
 | §2: `wyco connect`, `wyco wrap` and `unwrap`, reading other clients' settings, adjusting tiers from the approval screen | None of it exists. The first three are planned for 1.0 |
 | §3: the shell shows stream states and where values came from | It uses neither |
 | §1: every denial is recorded | Not when an agent names an unknown capability or tier, or sends wrong input. **Tried** |
-| README: the view check "does not block the view" | Since M7 a broken view is refused ([submissions.ts:139](../apps/daemon/src/apps/submissions.ts#L139)) |
+| README: the view check "does not block the view" | Since M7 a broken view is refused ([submissions.ts](../apps/daemon/src/units/submissions.ts)) |
 
 ---
 
@@ -207,7 +218,7 @@ Sorted into folders on 2026-12-26. No file imports another in a circle. The test
 
 ## 8. Faults
 
-wyco didn't do what it said in these places. F1, F2, F3 and F5 weakened consent, and F4 let an agent hide an app you approved. **Those five were fixed on 2026-12-26.** F6 let an app catch what you type elsewhere, and was found and fixed on 2026-12-28. Each was reproduced before and tried again after. The tests are in [consent.test.ts](../apps/daemon/test/gate/consent.test.ts), and for F5 in [sessions.test.ts](../apps/daemon/test/apps/sessions.test.ts) and [slots.test.ts](../apps/daemon/test/apps/slots.test.ts). Of the smaller ones some are open.
+wyco didn't do what it said in these places. F1, F2, F3 and F5 weakened consent, and F4 let an agent hide an app you approved. **Those five were fixed on 2026-12-26.** F6 let an app catch what you type elsewhere, and was found and fixed on 2026-12-28. Each was reproduced before and tried again after. The tests are in [consent.test.ts](../apps/daemon/test/gate/consent.test.ts), and for F5 in [sessions.test.ts](../apps/daemon/test/units/sessions.test.ts) and [slots.test.ts](../apps/daemon/test/units/slots.test.ts). Of the smaller ones some are open.
 
 ### F1. An app could loosen the input limits you set (fixed)
 
@@ -233,13 +244,13 @@ The first version of this fix still missed some changes to `exists`. A yes or no
 
 Characters that don't suit a file name become `_`, so `home/nas` and `home_nas` got the same folder. Once an agent had planned `home/nas`, the approved `home_nas` was missing after a restart. Planning needs no approval.
 
-**Now** a new app's ID may only use letters, digits, `.`, `_` and `-`, and must not lead to another app's folder, whatever the case of its letters ([storage.ts:40](../apps/daemon/src/apps/storage.ts#L40)). Apps that already have another kind of ID keep it.
+**Now** a new app's ID may only use letters, digits, `.`, `_` and `-`, and must not lead to another app's folder, whatever the case of its letters ([storage.ts](../apps/daemon/src/units/storage.ts)). Apps that already have another kind of ID keep it.
 
 ### F5. A view could stay open under looser rules (fixed)
 
 You are asked before an app that reads private data sends anything out. An update that drops the private data goes live unasked, and the asking stops with it. A view that was open at the time went on, although the program may already have passed it private values. It could then send them out unasked. A new view could do the same if the program had been stopped before the update, because its last values were still handed to every view that opened.
 
-**Now** what you are asked before a component's calls is part of its key ([slots.ts:165](../apps/daemon/src/apps/slots.ts#L165)). When an update changes that, the open view stops working and is loaded again. What the old program sent is dropped at the same moment, running or not ([programs.ts:52](../apps/daemon/src/apps/programs.ts#L52)).
+**Now** what you are asked before a component's calls is part of its key ([slots.ts](../apps/daemon/src/units/slots.ts)). When an update changes that, the open view stops working and is loaded again. What the old program sent is dropped at the same moment, running or not ([programs.ts](../apps/daemon/src/units/programs.ts)).
 
 ### F6. A view could catch what you type elsewhere (fixed)
 
@@ -278,7 +289,7 @@ Found on 2026-12-28 and still open:
 
 * **Six connections.** A browser allows six connections to wyco at a time, over all its tabs. Each stream in an open view holds one, and so does the shell itself. With six of them open, everything else waits, your answers included.
 * ~~**A limit could forbid every call.** If an app limited one input and added `additionalProperties: false`, the fields it didn't list were refused, also those the call needs. wyco accepted the manifest, and the preview found nothing wrong.~~ Found in [4 of 34 apps](remodel.md#before-step-2-measured) by a small local model, and fixed on 2026-12-29: wyco refuses such a plan and names the fields. The preview still answers calls that wyco would refuse for another reason, such as a value above the limit.
-* **Programs stay off after a restart,** and an open view doesn't say so. It goes on showing the last value.
+* **Programs stay off after a restart.** Since 2026-12-29 a view that follows one starts it again. One that you had switched on, and that no open view uses, stays off without a word.
 * **A question that is open when wyco stops** reaches the app as "User denied".
 * **Ctrl-C twice** can leave a slow source running.
 * **Some input schemas can't be checked.** If a source describes its input with a pattern that JavaScript doesn't know, an older `$schema` or the same `$id` twice, no app can call that tool ([validator.ts:40](../apps/daemon/src/gate/validator.ts#L40)).
@@ -318,11 +329,13 @@ An app pauses when a source adds a label, gets a stricter effect or another shap
 
 ### T2. Components have fixed names in some places and free names in others
 
-Revisions, slots and the trace accept any component name. The manifest, sessions, the compiler, the comparison and the supervisor know only `view` and `watcher`: about 100 lines in 14 files. The supervisor allows one program per app ([supervisor.ts:69](../apps/daemon/src/apps/supervisor.ts#L69)).
+Revisions, slots and the trace accept any component name. The manifest, sessions, the compiler, the comparison and the supervisor know only `view` and `watcher`: about 100 lines in 14 files. The supervisor allows one program per app ([supervisor.ts](../apps/daemon/src/units/supervisor.ts)).
 
 When this was written, M8 was to add `allowed_state` to every component, and M8.5 to allow several of each. Each feature added before the change would make the change bigger.
 
 **Decided:** the fixed names stay. An application has at most one view and one program, and one that needs more contains other applications, whose parts get longer names such as `nas/view`. See [design.md](design.md), M8.5.
+
+**Since 2026-12-29** the names are gone. A view and a program are two units, each with a manifest, a version and a slot of its own. One that needs the other lists it like any capability. See [remodel.md](remodel.md).
 
 ### T3. An app listed its capabilities twice (fixed)
 
@@ -334,7 +347,9 @@ The app had grants, and each component repeated the names it might use. The tier
 
 **Decided:** neither. The application keeps the grants, and each grant lists the components that use it, at least one. See [design.md](design.md), M7.5.
 
-**Now** that is how it works. Apps saved in the old form are converted each time they are read ([saved-manifest.ts:43](../apps/daemon/src/apps/saved-manifest.ts#L43)), and their files stay as they are. A grant that such an app never used is dropped, and you have to allow the app again (T1).
+**Now** that is how it works. Apps saved in the old form are converted each time they are read (`saved-manifest.ts`, deleted since), and their files stay as they are. A grant that such an app never used is dropped, and you have to allow the app again (T1).
+
+**Since 2026-12-29** a unit has one list, `uses`, and there are no parts to name. A view and its program may now have different tiers, and nothing is converted any more.
 
 ### T4. Two sets of rules for one action
 
@@ -369,11 +384,13 @@ M8 adds questions of both kinds: whether saved data is private, whether to delet
 
 ### T6. `lifecycle` answers two questions at once
 
-It says both whether an app is installed and whether its program runs. The gate and the supervisor both write it ([gate.ts:703](../apps/daemon/src/gate/gate.ts#L703)) ([supervisor.ts:218](../apps/daemon/src/apps/supervisor.ts#L218)). Each question already has a better answer: the slot, and `isRunning`. The shell doesn't read it. Planning always reports `planned`, even for an installed app ([gate.ts:1096](../apps/daemon/src/gate/gate.ts#L1096)).
+It says both whether an app is installed and whether its program runs. The gate and the supervisor both write it ([gate.ts:703](../apps/daemon/src/gate/gate.ts#L703)) ([supervisor.ts](../apps/daemon/src/units/supervisor.ts)). Each question already has a better answer: the slot, and `isRunning`. The shell doesn't read it. Planning always reports `planned`, even for an installed app ([gate.ts:1096](../apps/daemon/src/gate/gate.ts#L1096)).
 
 Similarly, `meta.json` keeps a second copy of the approved manifest that is read only to offer apps from before M7 to you again ([gate.ts:493](../apps/daemon/src/gate/gate.ts#L493)).
 
 **I would** remove both, and tell agents `installed`, `waiting` and `running` separately.
+
+**Since 2026-12-29** the second copy is gone, with the code for apps from before M7. `lifecycle` is still there, but planning no longer says `planned` for a unit that is installed.
 
 ### T7. The tier rule is written three times
 
@@ -394,7 +411,7 @@ Nothing leaks: the value is what counts, and it never holds more than the tier. 
 
 ### T8. The daemon and the shell share no types
 
-The shell retypes about ten of the daemon's answers by hand ([api.ts:42](../apps/web-ui/src/api.ts#L42)). The largest, the list of apps, has no type in the daemon either ([http/app-routes.ts:84](../apps/daemon/src/http/app-routes.ts#L84)). A renamed field would compile and fail in the browser.
+The shell retypes about ten of the daemon's answers by hand ([api.ts:42](../apps/web-ui/src/api.ts#L42)). The largest, the list of apps, has no type in the daemon either ([http/unit-routes.ts](../apps/daemon/src/http/unit-routes.ts)). A renamed field would compile and fail in the browser.
 
 One link is hidden: the daemon writes the reasons for asking as English sentences ([escalation.ts:97](../apps/daemon/src/gate/escalation.ts#L97)), and the shell filters them by their wording ([ReviewPanel.tsx:39](../apps/web-ui/src/components/ReviewPanel.tsx#L39)).
 
@@ -450,11 +467,13 @@ A manifest that named no tier got `full`, an agent's own call the first one list
 
 **I would** settle on *program*, *revision* and *source*, and rename the agent's `session_id` to `agent_label`. `watcher` is also a key in manifests, so it goes with T2.
 
+**Since 2026-12-29** `watcher` is gone from the code. A manifest says that a unit runs in the `background`, and texts say "program" or "background". The shell still speaks of apps where it means units ([remodel.md](remodel.md#still-open), question 15).
+
 ### T14. Errors come in four forms
 
 `{status, code, message}` from the gate, `{code, error}` and `{error}` from routes, and `{ok: false, diagnostics}` from building. The shell often shows the raw answer because it doesn't know which one it has.
 
-How much is told also differs: a stream passes on the source's own error text to the app, and a single call doesn't ([supervisor.ts:390](../apps/daemon/src/apps/supervisor.ts#L390)).
+How much is told also differs: a stream passes on the source's own error text to the app, and a single call doesn't ([supervisor.ts](../apps/daemon/src/units/supervisor.ts)).
 
 **I would** use one form for all routes, with T8.
 
@@ -484,7 +503,7 @@ The first four are now planned as M7.5 in [design.md](design.md).
 
 1. ~~**F1 to F5.** Small, and each one is a promise wyco makes today.~~ Done. In §8, the smaller faults found on 2026-12-28 are left.
 2. ~~**T9, moving files only.** Everything after it is easier to review.~~ Done. Splitting `gate.ts` is left.
-3. ~~**T3.** One list of access.~~ Done. T2 needs no change of its own any more.
+3. ~~**T3.** One list of access.~~ Done, and T2 with the units of the [remodel](remodel.md).
 4. ~~**T1.** It shapes what M8 has to store.~~ Done.
 5. ~~**T11 and T12.**~~ Done.
 6. **M8.** Part of 1.0 since 2026-12-27.
@@ -495,6 +514,6 @@ T5 needs only a decision. The rest can wait until something touches them.
 
 1. ~~Should a source that changes what a capability means need your approval again? (T1)~~ Yes, and the app waits until you decide.
 2. ~~Should different parts of an app be able to have different tiers? (T3)~~ Not within one app. In a combined one, each inner app has its own grants.
-3. Should a `destructive` call from an app be typed, as it is for an agent? (T4)
+3. ~~Should a `destructive` call from an app be typed, as it is for an agent? (T4)~~ Yes, since 2026-12-29.
 4. Should agents have a rate limit? (T4)
 5. ~~Is `wyco wrap` still part of the plan? (§7)~~ Yes, for 1.0, after a milder `wyco connect` that leaves the agent's own tools alone.

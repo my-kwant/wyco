@@ -7,17 +7,16 @@ import {
     DisclosureTierSpecSchema,
     JsonSchemaSchema,
     TaintLabelSchema,
-    grantsOf,
-    type ApplicationManifest,
-    type ComponentName,
+    UnitOutputSchema,
+    type CapabilityDescriptor,
     type DisclosureTierSpec,
+    type Grant,
     type JsonSchema,
-    type ManifestCapabilityGrant,
-    type TaintLabel,
+    type UnitManifest,
 } from "@wyco/core";
 import { z } from "zod";
-import { canonicalJson, type EnvironmentIds } from "../apps/revisions.js";
-import type { CapabilityRegistry, RegisteredCapability } from "../sources/registry.js";
+import { UNITS, type FindCapability, type RegisteredCapability } from "../sources/registry.js";
+import { canonicalJson } from "../units/revisions.js";
 import { confirmationFor } from "./difc.js";
 import { projectJsonSchema } from "./projector.js";
 import { askForTier, onlyTier } from "./tiers.js";
@@ -36,12 +35,12 @@ const CapabilityUseSchema = z
         input_schema: JsonSchemaSchema,
         /** Only of what the tier passes on. */
         output_schema: JsonSchemaSchema,
-        /** Checked one by one, on top of `input_schema`: the user's from `wyco.yaml`, and the app's. */
+        /** Checked one by one, on top of `input_schema`: the user's from `wyco.yaml`, and the unit's. */
         input_limits: z
-            .object({ user: JsonSchemaSchema.optional(), app: JsonSchemaSchema.optional() })
+            .object({ user: JsonSchemaSchema.optional(), unit: JsonSchemaSchema.optional() })
             .strict(),
         max_calls_per_minute: z.number().int().positive().optional(),
-        /** `because` lists what the app may read, in any component, that makes this call ask. */
+        /** `because` lists what the unit may read that makes this call ask. */
         asks: z
             .object({ mode: ConfirmationModeSchema, because: z.array(TaintLabelSchema) })
             .strict(),
@@ -67,33 +66,19 @@ export const EnvironmentSchema = z
     .object({
         /** Goes up when the same content starts to mean something else. */
         format: z.literal(1),
-        component: z.enum(["view", "watcher"]),
-        /** Sorted by ID. */
+        runs: z.enum(["screen", "background"]),
+        /** Sorted by ID. Those of other units are among them. */
         capabilities: z.array(CapabilityUseSchema),
-        /** What it receives from other components, with the labels of all that those may read. */
-        streams: z.array(
-            z
-                .object({
-                    id: z.string().min(1),
-                    schema: JsonSchemaSchema,
-                    labels: z.array(TaintLabelSchema),
-                })
-                .strict(),
-        ),
-        props_schema: JsonSchemaSchema.optional(),
-        output_schema: JsonSchemaSchema.optional(),
+        input: JsonSchemaSchema.optional(),
+        output: UnitOutputSchema.optional(),
     })
     .strict();
 
 /**
- * Everything that one component of an app may use, and what each of those things meant when it was
- * worked out. It names neither the app nor what only other components use, so apps can share one.
- * Sharing it shares no approval.
+ * Everything that a unit may use, and what each of those things meant when it was worked out. It
+ * doesn't name the unit, so several can share one. Sharing it shares no approval.
  */
 export type Environment = z.infer<typeof EnvironmentSchema>;
-
-/** Every component's, by its name. */
-export type Environments = Partial<Record<ComponentName, Environment>>;
 
 /** The same as agents read it: what the source and the author wrote about each part is still there. */
 export interface DescribedEnvironment extends Environment {
@@ -173,13 +158,14 @@ export function normalTier(tier: DisclosureTierSpec): DisclosureTierSpec {
     return "fields" in tier ? { fields: sortedSet(tier.fields) } : tier;
 }
 
-/** What a grant means today, apart from what it asks, which depends on the rest of the app. */
+/** What a grant means today, apart from what it asks, which depends on the rest of the unit. */
 function termsOf(
     { descriptor, assumed, declared, inputConstraints }: RegisteredCapability,
-    grant: ManifestCapabilityGrant,
+    grant: Grant,
 ): Omit<CapabilityUse, "asks"> {
+    const { id } = descriptor;
     if (!Object.hasOwn(descriptor.tiers, grant.tier)) {
-        throw new Error(`Capability "${grant.id}" does not define disclosure tier "${grant.tier}"`);
+        throw new Error(`Capability "${id}" does not define disclosure tier "${grant.tier}"`);
     }
 
     const labels = sortedSet(descriptor.labels);
@@ -189,7 +175,7 @@ function termsOf(
     const shows = descriptor.tiers[grant.tier];
     const declaredTier = Object.hasOwn(declared.tiers, grant.tier) && declared.tiers[grant.tier];
     return {
-        id: grant.id,
+        id,
         source: descriptor.server_id,
         shape: descriptor.shape,
         labels,
@@ -200,7 +186,7 @@ function termsOf(
         output_schema: projectJsonSchema(descriptor.output_schema, shows),
         input_limits: {
             ...(inputConstraints ? { user: inputConstraints } : {}),
-            ...(grant.input_constraints ? { app: grant.input_constraints } : {}),
+            ...(grant.input_constraints ? { unit: grant.input_constraints } : {}),
         },
         ...(grant.max_calls_per_minute ? { max_calls_per_minute: grant.max_calls_per_minute } : {}),
         ...(isSet ? { assumed: before } : {}),
@@ -212,48 +198,59 @@ function termsOf(
     };
 }
 
-const notOffered = (id: string) => `Capability "${id}" is not registered in the daemon`;
+/** The ID of a capability starts with that of its source, and the ID of a unit has no dot. */
+function isUnit(id: string): boolean {
+    return !id.includes(".");
+}
 
-const PlannedGrantsSchema = z
-    .object({ capabilities: z.array(z.object({ id: z.string() }).passthrough()) })
-    .passthrough();
+function notOffered(id: string): string {
+    return !isUnit(id)
+        ? `Capability "${id}" is not registered in the daemon`
+        : `No unit "${id}" can be used. Plan it with an output, and submit its source before this unit or with it`;
+}
+
+/** All that a unit sends is meant for others already. */
+const UNIT_TIER = "full";
+
+const PlannedUsesSchema = z.object({ uses: z.record(z.object({}).passthrough()) }).passthrough();
 
 /**
  * Fills in the tier of each capability that has only one. Throws if an agent left out one where
  * there is a choice, and names all of them at once.
  */
-export function withOnlyTiers(plan: unknown, registry: CapabilityRegistry): unknown {
-    const parsed = PlannedGrantsSchema.safeParse(plan);
+export function withOnlyTiers(plan: unknown, find: FindCapability): unknown {
+    const parsed = PlannedUsesSchema.safeParse(plan);
     if (!parsed.success) {
         // Not a manifest: its schema says what is wrong with it
         return plan;
     }
 
     const problems: string[] = [];
-    const capabilities = parsed.data.capabilities.map((grant) => {
+    const uses = Object.entries(parsed.data.uses).map(([id, grant]) => {
         if (grant.tier !== undefined) {
-            return grant;
+            return [id, grant];
         }
-        const descriptor = registry.get(grant.id)?.descriptor;
+        if (isUnit(id)) {
+            // It may not be there yet
+            return [id, { ...grant, tier: UNIT_TIER }];
+        }
+        const descriptor = find(id)?.descriptor;
         const tier = descriptor && onlyTier(descriptor);
         if (!tier) {
-            problems.push(descriptor ? askForTier(descriptor) : notOffered(grant.id));
+            problems.push(descriptor ? askForTier(descriptor) : notOffered(id));
         }
-        return { ...grant, tier };
+        return [id, { ...grant, tier }];
     });
     if (problems.length > 0) {
         throw new Error(problems.join("\n"));
     }
-    return { ...parsed.data, capabilities };
+    return { ...parsed.data, uses: Object.fromEntries(uses) };
 }
 
 /** Throws if an agent limited a capability's input so that no call could be made, and names them all. */
-export function refuseImpossibleLimits(
-    { capabilities }: ApplicationManifest,
-    registry: CapabilityRegistry,
-): void {
-    const problems = capabilities.flatMap(({ id, input_constraints: limits }) => {
-        const input = registry.get(id)?.descriptor.input_schema;
+export function refuseImpossibleLimits({ uses }: UnitManifest, find: FindCapability): void {
+    const problems = Object.entries(uses).flatMap(([id, { input_constraints: limits }]) => {
+        const input = find(id)?.descriptor.input_schema;
         const forbidden = input && limits ? neededButForbidden(input, limits) : [];
         const fields = forbidden.map((field) => `"${field}"`).join(", ");
         return forbidden.length > 0
@@ -267,62 +264,60 @@ export function refuseImpossibleLimits(
 }
 
 /**
- * Works out the Environment of each component from what the sources and `wyco.yaml` say now. Throws
- * if any capability of the app is not available: what a call asks depends on all of them.
+ * Works out the Environment of a unit from what the sources and `wyco.yaml` say now. Throws if
+ * anything it uses is not available: what a call asks depends on all of it.
  */
-export function resolveEnvironments(
-    manifest: ApplicationManifest,
-    registry: CapabilityRegistry,
-): Partial<Record<ComponentName, DescribedEnvironment>> {
-    const found = manifest.capabilities.map((grant) => {
-        const registered = registry.get(grant.id);
+export function resolveEnvironment(
+    { runs, uses, input, output }: UnitManifest,
+    find: FindCapability,
+): DescribedEnvironment {
+    const found = Object.entries(uses).map(([id, grant]) => {
+        const registered = find(id);
         if (!registered) {
-            throw new Error(notOffered(grant.id));
+            throw new Error(notOffered(id));
         }
         const { description } = registered.descriptor;
         return { grant, terms: { ...termsOf(registered, grant), description } };
     });
     const readable = new Set(found.flatMap(({ terms }) => terms.labels));
-    const uses = new Map(
-        found.map(({ grant, terms }) => [
-            grant.id,
-            { ...terms, asks: confirmationFor(terms, readable, grant.confirm) },
-        ]),
-    );
 
-    const usedBy = (component: ComponentName) =>
-        sortedSet(grantsOf(manifest, component).map(({ id }) => id)).map((id) => uses.get(id)!);
+    return {
+        format: 1,
+        runs,
+        capabilities: found
+            .map(({ grant, terms }) => ({ ...terms, asks: confirmationFor(terms, readable, grant.confirm) }))
+            .sort((a, b) => (a.id < b.id ? -1 : 1)),
+        ...(input ? { input } : {}),
+        ...(output ? { output } : {}),
+    };
+}
 
-    const { view, watcher } = manifest.components;
-    const environments: Partial<Record<ComponentName, DescribedEnvironment>> = {};
-
-    if (watcher) {
-        environments.watcher = {
-            format: 1,
-            component: "watcher",
-            capabilities: usedBy("watcher"),
-            streams: [],
-            output_schema: watcher.output_schema,
-        };
+/**
+ * What a unit offers to others: a read, with the labels of everything that it can read itself. Null if
+ * it has no output.
+ */
+export function offerOf(
+    id: string,
+    { purpose, output }: UnitManifest,
+    uses: readonly Pick<CapabilityUse, "labels">[],
+): CapabilityDescriptor | null {
+    if (!output) {
+        return null;
     }
-
-    if (view) {
-        const readByProgram = usedBy("watcher").flatMap(({ labels }) => labels);
-        const labels = sortedSet(
-            readByProgram.filter((label): label is TaintLabel => label !== "external"),
-        );
-        const streams = watcher ? sortedSet(view.allowed_streams ?? []) : [];
-
-        environments.view = {
-            format: 1,
-            component: "view",
-            capabilities: usedBy("view"),
-            streams: streams.map((id) => ({ id, schema: watcher!.output_schema, labels })),
-            ...(view.props_schema ? { props_schema: view.props_schema } : {}),
-        };
-    }
-
-    return environments;
+    return {
+        id,
+        server_id: UNITS,
+        description: purpose,
+        shape: output.shape,
+        // Not `external`: nothing goes into it, and wyco asks before its own calls
+        labels: sortedSet(uses.flatMap(({ labels }) => labels)).filter((label) => label !== "external"),
+        effect: "none",
+        input_schema: { type: "object", properties: {} },
+        output_schema: output.schema,
+        tiers: { [UNIT_TIER]: { reduce: "full" } },
+        tier_order: [UNIT_TIER],
+        attested: true,
+    };
 }
 
 /** One module is generated for each source. */
@@ -336,49 +331,31 @@ export function usesBySource<T extends CapabilityUse>(uses: readonly T[]): Map<s
 
 /** A use in the form it is saved in. Rewording it does not change that. */
 function useToSave({ description: _, ...use }: DescribedEnvironment["capabilities"][number]): CapabilityUse {
-    const { user, app } = use.input_limits;
+    const { user, unit } = use.input_limits;
     return {
         ...use,
         input_schema: withoutWording(use.input_schema),
         output_schema: withoutWording(use.output_schema),
         input_limits: {
             ...(user ? { user: withoutWording(user) } : {}),
-            ...(app ? { app: withoutWording(app) } : {}),
+            ...(unit ? { unit: withoutWording(unit) } : {}),
         },
     };
 }
 
 /** What is saved with an update, and what the user approves. */
 export function environmentToSave(environment: DescribedEnvironment): Environment {
-    const { capabilities, streams, props_schema: props, output_schema: output, ...rest } = environment;
+    const { capabilities, input, output, ...rest } = environment;
     return {
         ...rest,
         capabilities: capabilities.map(useToSave),
-        streams: streams.map((stream) => ({ ...stream, schema: withoutWording(stream.schema) })),
-        ...(props ? { props_schema: withoutWording(props) } : {}),
-        ...(output ? { output_schema: withoutWording(output) } : {}),
+        ...(input ? { input: withoutWording(input) } : {}),
+        ...(output ? { output: { ...output, schema: withoutWording(output.schema) } } : {}),
     };
 }
 
-/** The same for every component. */
-export function environmentsToSave(
-    environments: Partial<Record<ComponentName, DescribedEnvironment>>,
-): Environments {
-    const saved: Environments = {};
-    for (const environment of Object.values(environments)) {
-        saved[environment.component] = environmentToSave(environment);
-    }
-    return saved;
-}
-
-/** The same for the same content, in any app, on any computer. */
+/** The same for the same content, in any unit, on any computer. */
 export function environmentId(environment: unknown): string {
     const digest = crypto.createHash("sha256").update(canonicalJson(environment)).digest("hex");
     return `env_${digest}`;
-}
-
-export function environmentIds(environments: Environments): EnvironmentIds {
-    return Object.fromEntries(
-        Object.entries(environments).map(([name, environment]) => [name, environmentId(environment)]),
-    );
 }

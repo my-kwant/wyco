@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import type { ComponentName } from "@wyco/core";
+import type { UnitManifest } from "@wyco/core";
 import { filter, take, type Subscription } from "rxjs";
 import type { SlotProvider } from "./slots.js";
 
@@ -16,62 +16,61 @@ export class SessionError extends Error {
     }
 }
 
-export function refuseWhilePaused({ appId, pausedBy }: SlotProvider): void {
+export function refuseWhilePaused({ unitId, pausedBy }: SlotProvider): void {
     if (pausedBy.length > 0) {
-        throw new SessionError("PAUSED", `"${appId}" is paused. ${pausedBy.join(". ")}`);
+        throw new SessionError("PAUSED", `"${unitId}" is paused. ${pausedBy.join(". ")}`);
     }
 }
 
 /**
  * One open view or running program. The daemon issues it, and every call names it, so a caller
- * cannot choose which application or component it speaks for.
+ * cannot choose which unit it speaks for.
  */
-export interface ComponentSession {
+export interface Session {
     readonly id: string;
-    readonly appId: string;
-    readonly component: ComponentName;
+    readonly unitId: string;
+    readonly runs: UnitManifest["runs"];
     /** Aborted when the session ends. */
     readonly ended: AbortSignal;
 }
 
 /** A live session, with the revision it is running right now. */
-export interface Caller extends ComponentSession {
+export interface Caller extends Session {
     readonly revisionId: string;
 }
 
-interface StoredSession extends ComponentSession {
+interface StoredSession extends Session {
     slot: SlotProvider;
-    /** The version of the component that this session was issued for. */
+    /** The version that this session was issued for. */
     key: string;
     ending: AbortController;
     following: Subscription;
 }
 
 /**
- * Issues sessions, and ends each one when its app is paused, or when an update changes or removes its
- * component, or changes what the user is asked before its calls. Any other update does not interrupt
- * it: the session goes on in the new revision.
+ * Issues sessions, and ends each one when its unit is paused or removed, or when an update changes its
+ * code, its access or what the user is asked before its calls. Any other update does not interrupt it:
+ * the session goes on in the new revision.
  */
 export class SessionRegistry {
     private readonly sessions = new Map<string, StoredSession>();
 
-    constructor(private readonly onEnd: (session: ComponentSession) => void = () => {}) {}
+    constructor(private readonly onEnd: (session: Session) => void = () => {}) {}
 
-    /** Refuses if `key` names another version of the component than the active one. */
-    open(slot: SlotProvider, component: ComponentName, key?: string): ComponentSession {
+    /** Refuses if `key` names another version than the one in use. */
+    open(slot: SlotProvider, key?: string): Session {
         refuseWhilePaused(slot);
-        const current = slot.component(component);
-        if (!current) {
-            throw new SessionError("NOT_INSTALLED", `"${slot.appId}" has no approved ${component}`);
+        const { active, current } = slot;
+        if (!active || !current) {
+            throw new SessionError("NOT_INSTALLED", `"${slot.unitId}" has no approved version`);
         }
         if (key !== undefined && key !== current.key) {
-            throw new SessionError("OUTDATED", `"${slot.appId}" was updated since this ${component} was loaded`);
+            throw new SessionError("OUTDATED", `"${slot.unitId}" was updated since this version was loaded`);
         }
 
         const id = `ses_${crypto.randomBytes(24).toString("base64url")}`;
         const ending = new AbortController();
-        const following = slot
-            .component$(component)
+        const following = slot.current$
             .pipe(
                 filter((next) => next?.key !== current.key),
                 take(1),
@@ -80,8 +79,8 @@ export class SessionRegistry {
 
         const session: StoredSession = {
             id,
-            appId: slot.appId,
-            component,
+            unitId: slot.unitId,
+            runs: active.manifest.runs,
             ended: ending.signal,
             slot,
             key: current.key,
@@ -96,13 +95,13 @@ export class SessionRegistry {
     /** Null once the session has ended. Checks the slot itself, and does not rely on being told. */
     find(id: string): Caller | null {
         const session = this.sessions.get(id);
-        const current = session?.slot.component(session.component);
-        if (!session || current?.key !== session.key) {
+        const current = session?.slot.current;
+        if (!session || !current || current.key !== session.key) {
             return null;
         }
 
-        const { appId, component, ended } = session;
-        return { id, appId, component, ended, revisionId: current.revisionId };
+        const { unitId, runs, ended } = session;
+        return { id, unitId, runs, ended, revisionId: current.revisionId };
     }
 
     end(id: string): void {
@@ -118,7 +117,7 @@ export class SessionRegistry {
     }
 
     private dropOldestViews(): void {
-        const views = [...this.sessions.values()].filter(({ component }) => component === "view");
+        const views = [...this.sessions.values()].filter(({ runs }) => runs === "screen");
         for (const { id } of views.slice(0, Math.max(0, views.length - MAX_VIEW_SESSIONS))) {
             this.end(id);
         }

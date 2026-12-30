@@ -1,29 +1,27 @@
 /** What tests and other packages use of the daemon. `index.ts` starts it instead. */
-export { SubmissionQueue } from "./apps/submissions.js";
-export { ProgramRunner } from "./apps/programs.js";
-export { EnvironmentStore } from "./apps/environment-store.js";
-export { RevisionError, RevisionStore, type RevisionErrorCode } from "./apps/revisions.js";
-export { SessionError, SessionRegistry } from "./apps/sessions.js";
-export type { SlotProvider } from "./apps/slots.js";
-export { DiskAppStore, safeAppDirName, type PersistedAppRecord } from "./apps/storage.js";
-export { WorkerSupervisor } from "./apps/supervisor.js";
-export { generateComponentEnvironment } from "./build/codegen.js";
-export { bundleViewComponent, compileAndBundleWatcher, typecheckWatcher } from "./build/compiler.js";
+export { SubmissionQueue } from "./units/submissions.js";
+export { ProgramRunner } from "./units/programs.js";
+export { EnvironmentStore } from "./units/environment-store.js";
+export { RevisionError, RevisionStore, type RevisionErrorCode } from "./units/revisions.js";
+export { SessionError, SessionRegistry } from "./units/sessions.js";
+export type { SlotProvider } from "./units/slots.js";
+export { DiskUnitStore, type SavedUnit } from "./units/storage.js";
+export { WorkerSupervisor } from "./units/supervisor.js";
+export { generateDeclarations } from "./build/codegen.js";
+export { compileProgram, compileView, typecheck } from "./build/compiler.js";
 export { accessInForce, approvedAccess } from "./gate/access.js";
 export { ApprovalBroker } from "./gate/approvals.js";
 export { AuditLog, POLICY, USER } from "./gate/audit.js";
 export { agentCallPolicy } from "./gate/difc.js";
 export {
     environmentId,
-    environmentIds,
     environmentToSave,
-    environmentsToSave,
-    resolveEnvironments,
+    resolveEnvironment,
     withoutWording,
     type DescribedEnvironment,
     type Environment,
 } from "./gate/environments.js";
-export { diffManifestEscalation } from "./gate/escalation.js";
+export { escalationReasons } from "./gate/escalation.js";
 export { WycoGate, type SubmitUpdateResult } from "./gate/gate.js";
 export { projectJsonSchema, projectValue } from "./gate/projector.js";
 export { SlidingWindowRateLimiter } from "./gate/ratelimit.js";

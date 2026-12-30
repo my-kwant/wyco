@@ -10,6 +10,7 @@ Agents build small applications for the user, and the user decides what those ap
 | --- | --- | --- |
 | **M7: Application Revisions & Trace** | Safe updates, with a record of what changed and who allowed it | Done, with follow-ups |
 | **M7.5: Environments** | Approvals that still hold when a source changes, and a simpler manifest | Done, with follow-ups |
+| **Remodel: Units** | Views and programs that use each other, each approved once. See [remodel.md](docs/remodel.md) | In progress |
 | **M8: Private State** | Apps that remember what the user enters, without agents seeing it | Planned, for 1.0 |
 | **M8.5: Combined Applications** | Larger apps made of smaller ones that share information | Planned |
 | **M9: Saved Copies** | One approved template used for many sets of data | Planned |
@@ -20,6 +21,25 @@ Version 1.0 comes after M8, once people can build apps over the MCP servers they
 M8 was added to 1.0 on 2026-12-27, after using the first apps that agents built over real sources. Most of them lost something when they closed or stopped, such as the tickers you had added.
 
 M7 comes first because the rest depend on it. An application can only be trusted with private data (M8) if an agent cannot quietly replace the code that reads it, and a template can only be reused (M9) if there is one known version to share.
+
+## Remodel, first part: apps are made of units (2026-12-29)
+
+A background program belonged to one app and couldn't exist without it. Now a view and a program are two **units**. Each has its own list of what it may use, and you allow each one once.
+
+- **A second app can use a program you already have.** If something watches your NAS, a new view can show its alerts too. It runs once for both, and you are only asked about the new view.
+- **One click for what belongs together.** A new view and its program appear as one question, with what each of them gets.
+- **Programs are in the list on the left,** with a switch. One that a view uses starts and ends with that view. Switch it on, and it goes on without.
+- **Private stays private through another unit.** A view that gets its data from a program counts as if it had read all that the program can read. So it asks before it sends anything, also if its own list looks harmless.
+- **Removing a program says which apps need it.** They pause, and go on by themselves if you allow a program with the same name and access again.
+- **A click instead of typing.** wyco now asks agents and apps by the same rule. You type a name only for what may not be undone, such as deleting. An app that reads private data and wants to send something takes a click. Before, that depended on what else the app could read.
+
+**What you may notice:**
+
+- **Your apps from before are gone from the list.** They have the old form, and we agreed not to convert them. Their files are still in `~/.wyco/apps`, and you can delete that folder. Ask your agent to build again what you miss.
+- **Restart your agent too.** Its tools have new names, such as `wyco.plan_units` instead of `wyco.plan_app`.
+- An app has no name of its own any more. The title comes from its ID: `hot-shares` is shown as "Hot shares".
+
+**Still open:** a program can't be given an input yet, and agents can't call one. Those are the next two parts.
 
 ## You can remove an app (2026-12-28)
 

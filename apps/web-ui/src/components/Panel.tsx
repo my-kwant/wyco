@@ -2,9 +2,9 @@ import { useId, useLayoutEffect, useRef, type MouseEvent, type ReactNode } from 
 
 /**
  * Where wyco asks about something that needs room and attention. It covers the whole shell, which no
- * app can do from inside its tile.
+ * unit can do from inside its tile.
  *
- * Open it only for something the user clicked, never because an app or agent did something, and
+ * Open it only for something the user clicked, never because a unit or agent did something, and
  * never two at once. Closing it is not an answer. Everything in it is laid out and worded here: the
  * daemon sends facts, and what an agent or source wrote goes through `quoted`.
  */

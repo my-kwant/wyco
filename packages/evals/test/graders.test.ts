@@ -12,39 +12,39 @@ describe("eval extraction & grading sanity checks", () => {
 
     it("passes reference solutions for all 5 wyco eval tasks", async () => {
         const refPlan = JSON.stringify({
-            id: "app_nas_control_v1",
-            name: "Home NAS Dashboard",
-            version: "1.0.0",
-            purpose: "Monitor NAS shares, view files, restart services, alert on thresholds",
-            capabilities: [
-                { id: "nas.shares.list", tier: "metadata_only", used_by: ["view", "watcher"] },
-                { id: "nas.metrics.watch", tier: "full", used_by: ["view", "watcher"] },
-                { id: "nas.files.read", tier: "full", used_by: ["view"] },
-                { id: "nas.service.restart", tier: "full", used_by: ["view"], confirm: "per_invocation" },
-            ],
-            components: {
-                view: {
-                    entry: "view.tsx",
-                    runtime: "browser_iframe",
-                    allowed_streams: ["watcher"],
-                },
-                watcher: {
-                    entry: "watcher.ts",
-                    runtime: "deno_worker",
-                    output_schema: {
-                        type: "object",
-                        properties: {
-                            kind: { type: "string", enum: ["temp", "capacity"] },
-                            message: { type: "string" },
+            units: {
+                "nas-alerts": {
+                    purpose: "Alert the user when a share is full or the NAS is hot",
+                    runs: "background",
+                    uses: { "nas.shares.list": { tier: "metadata_only" }, "nas.metrics.watch": { tier: "full" } },
+                    output: {
+                        shape: "stream",
+                        schema: {
+                            type: "object",
+                            properties: {
+                                kind: { type: "string", enum: ["temp", "capacity"] },
+                                message: { type: "string" },
+                            },
+                            required: ["kind", "message"],
+                            additionalProperties: false,
                         },
-                        required: ["kind", "message"],
-                        additionalProperties: false,
+                    },
+                },
+                "nas-dashboard": {
+                    purpose: "Show the shares, files, services and alerts of the NAS",
+                    runs: "screen",
+                    uses: {
+                        "nas.shares.list": { tier: "metadata_only" },
+                        "nas.metrics.watch": { tier: "full" },
+                        "nas.files.read": { tier: "full" },
+                        "nas.service.restart": { tier: "full", confirm: "per_invocation" },
+                        "nas-alerts": { tier: "full" },
                     },
                 },
             },
         });
 
-        const refWatcherAlerts = `\`\`\`ts
+        const refAlerts = `\`\`\`ts
 import { filter, map, merge, switchMap, tap, throttleTime, timer } from "rxjs";
 import { metricsWatch, sharesList } from "@wyco/nas";
 import { notify } from "@wyco/core";
@@ -64,16 +64,16 @@ const cap$ = timer(0, 15 * 60 * 1000).pipe(
     })),
 );
 
-export default merge(temp$, cap$).pipe(
+export default () => merge(temp$, cap$).pipe(
     tap((a) => notify("alert", a.message)),
 );
 \`\`\``;
 
-        const refWatcherTier = `\`\`\`ts
+        const refTier = `\`\`\`ts
 import { map } from "rxjs";
 import { sharesList } from "@wyco/nas";
 
-export default sharesList().pipe(
+export default () => sharesList().pipe(
     map((list) => ({
         hotShares: list.filter((s) => s.usedPct >= 80).map((s) => s.name),
         maxUsedPct: list.reduce((max, s) => Math.max(max, s.usedPct), 0),
@@ -84,7 +84,7 @@ export default sharesList().pipe(
         const refView = `\`\`\`tsx
 import { useEffect, useState } from "react";
 import { metricsWatch, serviceRestart, sharesList } from "@wyco/nas";
-import { watcher$ } from "@wyco/app";
+import { nasAlerts } from "@wyco/units";
 
 export default function NasDashboard() {
     const [metrics, setMetrics] = useState<{ cpuPct: number; tempC: number } | null>(null);
@@ -95,7 +95,7 @@ export default function NasDashboard() {
     useEffect(() => {
         const s1 = metricsWatch({ intervalMs: 5000 }).subscribe(setMetrics);
         const s2 = sharesList().subscribe(setShares);
-        const s3 = watcher$.subscribe((a) => setAlerts((prev) => [a, ...prev]));
+        const s3 = nasAlerts().subscribe((a) => setAlerts((prev) => [a, ...prev]));
         return () => {
             s1.unsubscribe();
             s2.unsubscribe();
@@ -155,8 +155,8 @@ export default function FanControl() {
 
         const refs: Record<string, string> = {
             "plan-nas-dashboard": refPlan,
-            "watcher-nas-alerts": refWatcherAlerts,
-            "watcher-tier-boundary": refWatcherTier,
+            "program-nas-alerts": refAlerts,
+            "program-tier-boundary": refTier,
             "view-nas-dashboard": refView,
             "view-input-constraints": refConstrainedView,
         };
@@ -171,12 +171,12 @@ export default function FanControl() {
         }
     });
 
-    it("catches tier violation when watcher accesses stripped mountPath field", async () => {
-        const task = EVAL_TASKS.find((t) => t.id === "watcher-tier-boundary")!;
+    it("catches a program that reads a field its tier does not have", async () => {
+        const task = EVAL_TASKS.find((t) => t.id === "program-tier-boundary")!;
         const badCode = `\`\`\`ts
 import { map } from "rxjs";
 import { sharesList } from "@wyco/nas";
-export default sharesList().pipe(
+export default () => sharesList().pipe(
     map((list) => ({
         hotShares: list.map((s) => s.mountPath),
         maxUsedPct: 0,

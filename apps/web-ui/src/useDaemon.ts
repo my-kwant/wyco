@@ -3,25 +3,25 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
     DAEMON_URL,
     NotPairedError,
-    fetchApps,
     fetchCatalogue,
     fetchNotifications,
     fetchRequests,
     fetchSources,
+    fetchUnits,
     fetchViewJson,
-    type AppSummary,
     type PendingRequests,
     type SourceStatus,
+    type UnitNotification,
+    type UnitSummary,
     type ViewJsonEntry,
-    type WatcherNotification,
 } from "./api.js";
 
 const NO_REQUESTS: PendingRequests = { requests: [], errors: [], agent_access: {} };
 const MAX_VIEW_NOTES_PER_MINUTE = 30;
 
 export interface DaemonEvents {
-    onOpenApp: (appId: string, props: Record<string, unknown>) => void;
-    onAppProps: (appId: string, props: Record<string, unknown>) => void;
+    onOpenUnit: (unitId: string, input: Record<string, unknown>) => void;
+    onUnitInput: (unitId: string, input: Record<string, unknown>) => void;
 }
 
 /** Everything the shell knows about the daemon, kept current by its event stream and a slow poll. */
@@ -29,11 +29,11 @@ export function useDaemon(onUnpaired: () => void, events: DaemonEvents) {
     const [caps, setCaps] = useState<ReadonlyMap<string, CapabilityDescriptor>>(new Map());
     const [attestation, setAttestation] = useState<BoundaryAttestation | null>(null);
     const [sources, setSources] = useState<SourceStatus[]>([]);
-    const [apps, setApps] = useState<AppSummary[] | null>(null);
+    const [units, setUnits] = useState<UnitSummary[] | null>(null);
     const [pending, setPending] = useState<PendingRequests>(NO_REQUESTS);
     const [results, setResults] = useState<ViewJsonEntry[]>([]);
-    const [daemonNotes, setDaemonNotes] = useState<WatcherNotification[]>([]);
-    const [viewNotes, setViewNotes] = useState<WatcherNotification[]>([]);
+    const [daemonNotes, setDaemonNotes] = useState<UnitNotification[]>([]);
+    const [viewNotes, setViewNotes] = useState<UnitNotification[]>([]);
     const [offline, setOffline] = useState(false);
 
     const eventsRef = useRef(events);
@@ -55,16 +55,16 @@ export function useDaemon(onUnpaired: () => void, events: DaemonEvents) {
     const refresh = useCallback(
         () =>
             guard(async () => {
-                const [nextApps, nextPending, nextSources] = await Promise.all([
-                    fetchApps(),
+                const [nextUnits, nextPending, nextSources] = await Promise.all([
+                    fetchUnits(),
                     fetchRequests(),
                     fetchSources(),
                 ]);
-                setApps(nextApps);
-                // What a removed app said goes with it: another app may get its ID later
-                const ids = new Set(nextApps.map(({ id }) => id));
-                const ofListed = (notes: WatcherNotification[]) =>
-                    notes.every((n) => ids.has(n.app_id)) ? notes : notes.filter((n) => ids.has(n.app_id));
+                setUnits(nextUnits);
+                // What a removed unit said goes with it: another unit may get its ID later
+                const ids = new Set(nextUnits.map(({ id }) => id));
+                const ofListed = (notes: UnitNotification[]) =>
+                    notes.every((n) => ids.has(n.unit_id)) ? notes : notes.filter((n) => ids.has(n.unit_id));
                 setDaemonNotes(ofListed);
                 setViewNotes(ofListed);
                 setPending(nextPending);
@@ -94,7 +94,7 @@ export function useDaemon(onUnpaired: () => void, events: DaemonEvents) {
             );
         // Also fires after a reconnect, so nothing sent while disconnected is missed
         es.addEventListener("open", () => void loadAll());
-        on<WatcherNotification>("notify", (n) =>
+        on<UnitNotification>("notify", (n) =>
             setDaemonNotes((prev) =>
                 prev.some((p) => p.id === n.id) ? prev : [...prev, n].slice(-200),
             ),
@@ -103,12 +103,12 @@ export function useDaemon(onUnpaired: () => void, events: DaemonEvents) {
             setResults((prev) => (prev.some((p) => p.id === e.id) ? prev : [...prev, e].slice(-100))),
         );
         on("requests", () => void refresh());
-        on("apps", () => void refresh());
+        on("units", () => void refresh());
         // A source was started again, and describes something differently
         on("catalogue", () => void loadAll());
-        type AppEvent = { app_id: string; props?: Record<string, unknown> };
-        on<AppEvent>("open_app", (e) => eventsRef.current.onOpenApp(e.app_id, e.props ?? {}));
-        on<AppEvent>("app_props", (e) => eventsRef.current.onAppProps(e.app_id, e.props ?? {}));
+        type UnitEvent = { unit_id: string; input: Record<string, unknown> };
+        on<UnitEvent>("open_unit", (e) => eventsRef.current.onOpenUnit(e.unit_id, e.input));
+        on<UnitEvent>("unit_input", (e) => eventsRef.current.onUnitInput(e.unit_id, e.input));
 
         void loadAll();
         void refresh();
@@ -120,16 +120,16 @@ export function useDaemon(onUnpaired: () => void, events: DaemonEvents) {
     }, [guard, refresh]);
 
     /** Notifications from an open view never pass through the daemon, so they are limited here. */
-    const addViewNote = useCallback((appId: string, level: string, message: string) => {
-        const note: WatcherNotification = {
+    const addViewNote = useCallback((unitId: string, level: string, message: string) => {
+        const note: UnitNotification = {
             id: crypto.randomUUID(),
-            app_id: appId,
+            unit_id: unitId,
             level: level === "alert" || level === "warn" ? level : "info",
             message: String(message).slice(0, 1000),
             at: Date.now(),
         };
         setViewNotes((prev) => {
-            const recent = prev.filter((n) => n.app_id === appId && note.at - n.at < 60_000);
+            const recent = prev.filter((n) => n.unit_id === unitId && note.at - n.at < 60_000);
             return recent.length < MAX_VIEW_NOTES_PER_MINUTE ? [...prev, note].slice(-200) : prev;
         });
     }, []);
@@ -140,6 +140,6 @@ export function useDaemon(onUnpaired: () => void, events: DaemonEvents) {
     );
 
     return {
-        caps, attestation, sources, apps, pending, results, notifications, offline, refresh, addViewNote,
+        caps, attestation, sources, units, pending, results, notifications, offline, refresh, addViewNote,
     };
 }

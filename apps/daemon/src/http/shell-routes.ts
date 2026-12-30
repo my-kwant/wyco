@@ -1,16 +1,16 @@
 import { setCookie } from "hono/cookie";
 import { streamSSE } from "hono/streaming";
 import { auditTime, map, merge, mergeMap } from "rxjs";
-import type { PropsAppliedEvent } from "../gate/gate.js";
+import type { InputAppliedEvent } from "../gate/gate.js";
 import { SHELL_COOKIE, SHELL_SESSION_TTL_MS } from "./auth.js";
-import { newRoutes, type DaemonRoutes, type OpenedApp, type RouteContext } from "./context.js";
+import { newRoutes, type DaemonRoutes, type OpenedUnit, type RouteContext } from "./context.js";
 
-/** Signing the shell in, and what it shows beside the apps. */
+/** Signing the shell in, and what it shows beside the units. */
 export function shellRoutes({ gate, auth, supervisor, opened$, sources }: RouteContext): DaemonRoutes {
     const routes = newRoutes();
 
-    /** Something about the apps changed. Close changes are joined: the shell reloads its list. */
-    const appChanges$ = merge(
+    /** Something about the units changed. Close changes are joined: the shell reloads its list. */
+    const unitChanges$ = merge(
         gate.slots$.pipe(
             mergeMap((slot) => merge(slot.active$, slot.pausedBy$, slot.waiting$)),
             map(() => undefined),
@@ -45,33 +45,33 @@ export function shellRoutes({ gate, auth, supervisor, opened$, sources }: RouteC
     /** Trusted-path `/view/json` inspector endpoint (populated by `channel: "view_only"` calls). */
     routes.get("/view/json", (c) => c.json({ entries: gate.listViewJson() }));
 
-    /** Trusted Shell live event bus (notifications, /view/json updates, open_app, app_props). */
+    /** Trusted Shell live event bus (notifications, /view/json updates, open_unit). */
     routes.get("/events/sse", (c) =>
         streamSSE(c, async (sse) => {
             const send = (event: string, data: object) => {
                 void sse.writeSSE({ event, data: JSON.stringify(data) });
             };
-            const sendProps = ({ app_id, props, open }: PropsAppliedEvent) => {
-                send("app_props", { app_id, props });
-                if (open && gate.getApp(app_id)?.active) {
-                    send("open_app", { app_id, props });
+            const sendInput = ({ unit_id, input, open }: InputAppliedEvent) => {
+                send("unit_input", { unit_id, input });
+                if (open && gate.getUnit(unit_id)?.active) {
+                    send("open_unit", { unit_id, input });
                 }
             };
 
             const unsubNotif = supervisor.onNotification((n) => send("notify", n));
             const unsubViewJson = gate.onViewJson((entry) => send("view_json", entry));
-            const unsubProps = gate.onPropsApplied(sendProps);
-            const opened = opened$.subscribe((app: OpenedApp) => send("open_app", app));
-            // Only nudges: the shell fetches the details from /requests and /apps
+            const unsubInput = gate.onInputApplied(sendInput);
+            const opened = opened$.subscribe((unit: OpenedUnit) => send("open_unit", unit));
+            // Only nudges: the shell fetches the details from /requests and /units
             const unsubRequests = gate.approvals.onChange(() => send("requests", {}));
-            const changes = appChanges$.subscribe(() => send("apps", {}));
+            const changes = unitChanges$.subscribe(() => send("units", {}));
             const sourceChanges = gate.registry.changes$.subscribe(() => send("catalogue", {}));
 
             await new Promise<void>((resolve) => {
                 sse.onAbort(() => {
                     unsubNotif();
                     unsubViewJson();
-                    unsubProps();
+                    unsubInput();
                     opened.unsubscribe();
                     unsubRequests();
                     changes.unsubscribe();

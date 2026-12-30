@@ -29,11 +29,11 @@ export interface RenderReport {
 export interface RenderInput {
     /** What the view may use. */
     environment: Environment;
-    /** Compiled view, from `bundleViewComponent`. */
+    /** Compiled view, from `compileView`. */
     bundle: string;
-    /** Props the agent supplied. Made up from `props_schema` when missing. */
-    props?: Record<string, unknown>;
-    /** Values the agent wants sources to return, by capability id or stream name. */
+    /** What the agent opens it with. Made up from the unit's own schema when missing. */
+    input?: Record<string, unknown>;
+    /** Values the agent wants to be returned, by the ID of what the view uses. */
     sampleData?: Record<string, unknown>;
 }
 
@@ -56,7 +56,7 @@ const TOO_SLOW: RenderReport = {
     reason: "This computer is too busy to tell whether the view works. Submit it again later to check it.",
 };
 
-/** What a view can read: a capability, or a stream from the app's own program. */
+/** What a view can read. */
 interface Source {
     stream: boolean;
     schema: JsonSchema;
@@ -69,7 +69,7 @@ interface Observations {
     dark: Snapshot;
     /** The same as `light`, and then in narrower tiles. Widths are in pixels. */
     sizes: Array<{ width: number; seen: Snapshot }>;
-    /** The view opened without props, then given them. Only for views that declare props. */
+    /** The view opened without its input, then given it. Only for views that declare one. */
     lateProps: { before: Snapshot; after: Snapshot } | null;
 }
 
@@ -103,7 +103,7 @@ function valuesFor(source: Source, supplied: unknown): unknown[] {
 interface ViewSetup {
     bundle: string;
     props: Record<string, unknown>;
-    /** Made-up values, by capability id or stream name. */
+    /** Made-up values, by the ID of what the view uses. */
     data: Record<string, { stream: boolean; values: unknown[] }>;
 }
 
@@ -118,13 +118,6 @@ class OpenView {
         const page = await browser.open();
         await page.setTheme("light");
 
-        await page.evaluate(`new Promise((resolve) => {
-            if (document.readyState === "complete") {
-                resolve();
-            } else {
-                addEventListener("load", () => resolve());
-            }
-        })`);
         await page.evaluate(
             `${HOST}(${JSON.stringify({ doc: CHECKED_DOC, width: USUAL_TILE_WIDTHS.to, ...setup })})`,
         );
@@ -265,17 +258,17 @@ function findFaintText(scheme: "light" | "dark", { faint }: Measured): string[] 
     ];
 }
 
-/** Compares a view opened with its props to one that received them after opening. */
+/** Compares a view opened with its input to one that received it after opening. */
 function findLatePropsProblems(normal: Measured, before: Measured, after: Measured): string[] {
     const crash = after.errors.find((error) => !normal.errors.includes(error));
     if (crash) {
-        return [`Error when the view opens before its props arrive: ${crash}`];
+        return [`Error when the view opens before its input arrives: ${crash}`];
     }
 
     const unchanged = after.text === before.text;
     if (unchanged && after.text !== normal.text) {
         return [
-            "Props that arrive after the view opens are ignored. Read them from props, not from useState.",
+            "Input that arrives after the view opens is ignored. Read it from the props, not from useState.",
         ];
     }
     return [];
@@ -294,13 +287,12 @@ export class RenderChecker {
     constructor(private readonly findExecutable: () => string | null = findBrowser) {}
 
     /** Problems with agent-supplied sample data, so a mistake there is not blamed on the view. */
-    sampleProblems(input: Omit<RenderInput, "bundle">): string[] {
-        const samples: unknown = input.sampleData ?? {};
+    sampleProblems(environment: Environment, samples: unknown = {}): string[] {
         if (typeof samples !== "object" || samples === null || Array.isArray(samples)) {
-            return ["sample_data: must be an object keyed by capability id or stream name"];
+            return ["sample_data: must be an object keyed by the ID of what the view uses"];
         }
 
-        const sources = this.sourcesOf(input.environment);
+        const sources = this.sourcesOf(environment);
         return Object.entries(samples).flatMap(([id, sample]) => {
             const source = sources.get(id);
             if (!source) {
@@ -317,15 +309,13 @@ export class RenderChecker {
         });
     }
 
-    private sourcesOf({ capabilities, streams }: Environment): Map<string, Source> {
-        const sources = new Map<string, Source>();
-        for (const { id, shape, output_schema: schema } of capabilities) {
-            sources.set(id, { stream: shape === "stream", schema });
-        }
-        for (const { id, schema } of streams) {
-            sources.set(id, { stream: true, schema });
-        }
-        return sources;
+    private sourcesOf({ capabilities }: Environment): Map<string, Source> {
+        return new Map(
+            capabilities.map(({ id, shape, output_schema: schema }) => [
+                id,
+                { stream: shape === "stream", schema },
+            ]),
+        );
     }
 
     /** Checks run one at a time, so a slow view cannot make another look slow. */
@@ -447,10 +437,10 @@ export class RenderChecker {
             };
         }
 
-        const propsSchema = input.environment.props_schema;
-        let props = input.props ?? {};
-        if (!input.props && propsSchema) {
-            props = sampleFor(propsSchema) as Record<string, unknown>;
+        const inputSchema = input.environment.input;
+        let props = input.input ?? {};
+        if (!input.input && inputSchema) {
+            props = sampleFor(inputSchema) as Record<string, unknown>;
         }
 
         const openWith = (firstProps: Record<string, unknown>) =>
@@ -469,7 +459,7 @@ export class RenderChecker {
             return { light, dark, sizes };
         };
 
-        // Agent props can be approved, or replaced, after the view is already open
+        // An agent's input can be approved, or replaced, after the view is already open
         const observeLateProps = async () => {
             const view = await openWith({});
             const before = await view.measure();
@@ -481,7 +471,7 @@ export class RenderChecker {
 
         const [normal, lateProps] = await Promise.all([
             observeNormally(),
-            propsSchema ? observeLateProps() : null,
+            inputSchema ? observeLateProps() : null,
         ]);
         return { ...normal, lateProps };
     }

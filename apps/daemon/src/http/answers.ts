@@ -1,7 +1,8 @@
 import type { Context } from "hono";
-import { RevisionError } from "../apps/revisions.js";
-import { SessionError } from "../apps/sessions.js";
+import { RevisionError } from "../units/revisions.js";
+import { SessionError } from "../units/sessions.js";
 import { ApprovalError } from "../gate/approvals.js";
+import { UnitError } from "../gate/unit-set.js";
 
 function approvalErrorStatus(err: ApprovalError) {
     switch (err.code) {
@@ -43,6 +44,9 @@ export function answerError(err: unknown, c: Context): Response {
     if (err instanceof SessionError) {
         const status = err.code === "NOT_INSTALLED" ? 403 : 409;
         return c.json({ code: err.code, error: err.message }, status);
+    }
+    if (err instanceof UnitError) {
+        return c.json({ code: "CONFLICT", error: err.message }, 409);
     }
     if (err instanceof SyntaxError) {
         return c.json({ error: "Malformed JSON body" }, 400);

@@ -5,12 +5,12 @@ import type { CapabilityDescriptor } from "@wyco/core";
 import { firstValueFrom, from, lastValueFrom, Observable, of, Subject, toArray } from "rxjs";
 import {
     CapabilityRegistry,
-    generateComponentEnvironment,
+    generateDeclarations,
     McpServerManager,
     WycoGate,
     type CapabilityInvoker,
 } from "../../dist/exports.js";
-import { environmentOf, submitStub } from "../helpers.ts";
+import { environmentOf, install, view } from "../helpers.ts";
 
 type Kind = Pick<CapabilityDescriptor, "shape" | "effect">;
 
@@ -36,21 +36,13 @@ function setup(kind: Kind, invoker: CapabilityInvoker) {
         },
         invoker,
     );
-    const { manifest } = gate.planApp({
-        id: "app_calls",
-        name: "Calls",
-        version: "1.0.0",
-        purpose: "Test calls",
-        capabilities: [{ id: "t.call", tier: "full", used_by: ["view"] }],
-        components: { view: {} },
-    });
-    submitStub(gate, "app_calls");
-    gate.approveApp("app_calls");
+    const manifest = view({ "t.call": {} });
+    install(gate, { board: manifest });
 
-    const sessionId = gate.openSession("app_calls", "view").id;
+    const sessionId = gate.openSession("board").id;
     const params = { sessionId, capabilityId: "t.call", input: {} };
     const start = () => {
-        const call = gate.callAsApp(params);
+        const call = gate.callAsUnit(params);
         assert.ok(call.status === "ok");
         return call.signal$;
     };
@@ -80,7 +72,7 @@ describe("calls of every shape", () => {
         assert.equal(stopped, 1);
 
         const leaving = new AbortController();
-        const waiting = gate.invokeAsApp({ ...params, left: leaving.signal });
+        const waiting = gate.invokeAsUnit({ ...params, left: leaving.signal });
         leaving.abort();
         assert.equal((await waiting).code, "CANCELLED");
         assert.equal(stopped, 2);
@@ -112,7 +104,7 @@ describe("calls of every shape", () => {
     it("gives views a promise for an action, and an observable for the rest", () => {
         const signatureOf = (kind: Kind) => {
             const { gate, manifest } = setup(kind, async () => "x");
-            const { dts } = generateComponentEnvironment(environmentOf(manifest, "view", gate.registry));
+            const dts = generateDeclarations(environmentOf(manifest, gate.registry));
             return /function call\(.*\): (.*);/.exec(dts)?.[1];
         };
 
@@ -128,7 +120,7 @@ describe("calls of every shape", () => {
             const { descriptor } = gate.registry.get("t.call")!;
             const input_schema = { ...(version ? { $schema: version } : {}), type: "object", ...schema };
             gate.registry.register({ ...descriptor, input_schema }, async () => "a");
-            const { status, code } = await gate.invokeAsApp({ ...params, input });
+            const { status, code } = await gate.invokeAsUnit({ ...params, input });
             return code ?? status;
         };
 

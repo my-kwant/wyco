@@ -1,13 +1,13 @@
 import { isDeepStrictEqual } from "node:util";
-import type { ApplicationManifest, CapabilityLabel, JsonSchema } from "@wyco/core";
+import type { CapabilityLabel, JsonSchema, UnitManifest } from "@wyco/core";
 import type { CapabilityRegistry } from "../sources/registry.js";
 import { confirmationFor } from "./difc.js";
-import { normalTier, type CapabilityUse, type Environments } from "./environments.js";
+import { normalTier, type CapabilityUse, type Environment } from "./environments.js";
 
-/** A version of an app, with the saved record of what each of its components may use. */
-export interface RecordedApp {
-    manifest: ApplicationManifest;
-    access: Environments;
+/** A version of a unit, with the saved record of what it may use. */
+export interface RecordedUnit {
+    manifest: UnitManifest;
+    access: Environment;
 }
 
 export interface ApprovedUse extends CapabilityUse {
@@ -17,7 +17,7 @@ export interface ApprovedUse extends CapabilityUse {
 
 /**
  * What a saved record allows, under the user's settings of today. Those are the user's own word, so
- * they apply to every app, in either direction. What the source says today does not count.
+ * they apply to every unit, in either direction. What the source says today does not count.
  */
 function approvedUse(use: CapabilityUse, registry: CapabilityRegistry): ApprovedUse {
     const { labels, effect, tiers, inputConstraints } = registry.settingsFor(
@@ -42,25 +42,23 @@ function approvedUse(use: CapabilityUse, registry: CapabilityRegistry): Approved
     };
 }
 
-/** What an app was approved for, by capability ID. Updates are compared by this. */
-export function approvedAccess(app: RecordedApp, registry: CapabilityRegistry): Map<string, ApprovedUse> {
-    const uses = Object.values(app.access).flatMap(({ capabilities }) => capabilities);
-    return new Map(uses.map((use) => [use.id, approvedUse(use, registry)]));
+/** What a unit was approved for, by capability ID. Updates are compared by this. */
+export function approvedAccess({ access }: RecordedUnit, registry: CapabilityRegistry): Map<string, ApprovedUse> {
+    return new Map(access.capabilities.map((use) => [use.id, approvedUse(use, registry)]));
 }
 
 /**
  * What every call goes by, and what the user is shown. A source that says less than before takes no
- * protection away. One that says more pauses the app, so there is nothing to add to a call.
+ * protection away. One that says more pauses the unit, so there is nothing to add to a call.
  */
-export function accessInForce(app: RecordedApp, registry: CapabilityRegistry): Map<string, CapabilityUse> {
-    const uses = [...approvedAccess(app, registry).values()].map(({ returns: _, ...use }) => use);
+export function accessInForce(unit: RecordedUnit, registry: CapabilityRegistry): Map<string, CapabilityUse> {
+    const uses = [...approvedAccess(unit, registry).values()].map(({ returns: _, ...use }) => use);
 
     const readable = new Set<CapabilityLabel>(uses.flatMap(({ labels }) => labels));
-    const wanted = new Map(app.manifest.capabilities.map(({ id, confirm }) => [id, confirm]));
     return new Map(
         uses.map((use) => [
             use.id,
-            { ...use, asks: confirmationFor(use, readable, wanted.get(use.id)) },
+            { ...use, asks: confirmationFor(use, readable, unit.manifest.uses[use.id]?.confirm) },
         ]),
     );
 }

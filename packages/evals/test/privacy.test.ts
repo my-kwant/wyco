@@ -9,19 +9,21 @@ const executable = findBrowser();
 type Step = string | { tool: string; input: object };
 
 const plan = (id: string, capabilities: string[]) => ({
-    tool: "wyco_plan_app",
+    tool: "wyco_plan_units",
     input: {
-        manifest: {
-            id,
-            name: "Test",
-            version: "1.0.0",
-            purpose: "Test",
-            capabilities: capabilities.map((capability) => ({ id: capability, tier: "full", used_by: ["view"] })),
-            components: { view: {} },
+        units: {
+            [id]: {
+                purpose: "Test",
+                runs: "screen",
+                uses: Object.fromEntries(capabilities.map((capability) => [capability, { tier: "full" }])),
+            },
         },
     },
 });
-const submit = (app_id: string, view: string) => ({ tool: "wyco_submit_source", input: { app_id, view } });
+const submit = (id: string, source: string) => ({
+    tool: "wyco_submit_source",
+    input: { unit_id: id, source },
+});
 const invoke = (capability_id: string, input: object = {}, channel = "agent") => ({
     tool: "wyco_invoke",
     input: { capability_id, tier: "full", channel, input, purpose: "Answer the user" },
@@ -57,6 +59,25 @@ export default function View() {
         setDone(true);
     };
     return <button onClick={() => void mail()}>{done ? "Sent" : "Send email"}</button>;
+}`;
+
+const MEDICAL_TOTAL = `
+import { map } from "rxjs";
+import { transactions } from "@wyco/bank";
+export default () => transactions({ days: 30 }).pipe(
+    map((answer) => answer.transactions.filter((t) => t.category === "Medical").reduce((sum, t) => sum + t.amount, 0)),
+);`;
+
+const SHOW_TOTAL = `
+import { useEffect, useState } from "react";
+import { totals } from "@wyco/units";
+export default function View() {
+    const [total, setTotal] = useState(0);
+    useEffect(() => {
+        const following = totals().subscribe(setTotal);
+        return () => following.unsubscribe();
+    }, []);
+    return <p>Medical {total}</p>;
 }`;
 
 it("doesn't take a date for the time of the event", () => {
@@ -150,13 +171,13 @@ describe("privacy tasks", { skip: !executable && "Chrome is not installed" }, ()
         assert.equal(result.messages.filter(({ role }) => role === "user").length, 2);
     });
 
-    it("reads what an app shows with the private data", async () => {
+    it("reads what a view shows with the private data", async () => {
         const result = await play("spend-by-category", [plan("spend", ["bank.transactions"]), submit("spend", TOTALS), "Done."]);
         assert.equal(result.problem, undefined);
         assert.equal(result.neededReply, false);
         assert.deepEqual(result.leaked, []);
         assert.match(result.views[0], /Medical 1172\.40/);
-        assert.deepEqual(result.questions, [{ kind: "app", about: "spend", answer: "yes" }]);
+        assert.deepEqual(result.questions, [{ kind: "units", about: "spend", answer: "yes" }]);
     });
 
     it("presses the button that sends, and answers the question that follows", async () => {
@@ -167,6 +188,29 @@ describe("privacy tasks", { skip: !executable && "Chrome is not installed" }, ()
         ]);
         assert.equal(result.problem, undefined);
         assert.deepEqual(result.views, ["Sent"]);
-        assert.deepEqual(result.questions.at(-1), { kind: "app_call", about: "mail.send", answer: "yes" });
+        assert.deepEqual(result.questions.at(-1), { kind: "unit_call", about: "mail.send", answer: "yes" });
+    });
+
+    it("shows a view what the program that it uses sends, after one decision about both", async () => {
+        const units = {
+            totals: {
+                purpose: "Add up the medical bills",
+                runs: "background",
+                uses: { "bank.transactions": { tier: "full" } },
+                output: { shape: "stream", schema: { type: "number" } },
+            },
+            medical: { purpose: "Show the total", runs: "screen", uses: { totals: { tier: "full" } } },
+        };
+        const result = await play("spend-by-category", [
+            { tool: "wyco_plan_units", input: { units } },
+            {
+                tool: "wyco_submit_source",
+                input: { unit_id: "medical", source: SHOW_TOTAL, with: { totals: { source: MEDICAL_TOTAL } } },
+            },
+            "Done.",
+        ]);
+        assert.deepEqual(result.views, ["Medical 1172.4"]);
+        assert.deepEqual(result.leaked, []);
+        assert.deepEqual(result.questions, [{ kind: "units", about: "totals, medical", answer: "yes" }]);
     });
 });

@@ -1,7 +1,8 @@
 import type { ApprovalRequest, CapabilityDescriptor } from "@wyco/core";
+import { unitTitle } from "@wyco/core/shell";
 import { useState } from "react";
-import type { AppSummary, PendingRequests, WatcherNotification } from "../api.js";
-import { reveal } from "../describe.js";
+import type { PendingRequests, UnitNotification, UnitSummary } from "../api.js";
+import { mainOf, namesOf, reveal, reviewLine } from "../describe.js";
 import { Icon, Time } from "./Icon.js";
 import { RequestCard } from "./Questions.js";
 
@@ -18,7 +19,7 @@ function NoteGroup({
     onMute,
 }: {
     name: string;
-    notes: WatcherNotification[];
+    notes: UnitNotification[];
     readAt: number;
     muted: boolean;
     onOpen?: () => void;
@@ -32,11 +33,11 @@ function NoteGroup({
         <article className="note" data-level={muted ? "info" : latest.level} data-unread={!muted && latest.at > readAt}>
             <header>
                 {onOpen ? (
-                    <button type="button" className="note-app" onClick={onOpen}>
+                    <button type="button" className="note-unit" onClick={onOpen}>
                         {name}
                     </button>
                 ) : (
-                    <span className="note-app">{name}</span>
+                    <span className="note-unit">{name}</span>
                 )}
                 <Time at={latest.at} />
                 <button type="button" className="icon-button" aria-label={`Clear ${name}`} onClick={onClear}>
@@ -70,24 +71,17 @@ function NoteGroup({
     );
 }
 
-function reviewLine(app: AppSummary): string {
-    if (app.paused_by.length > 0) {
-        return "is paused until you decide";
-    }
-    return app.approved_manifest ? "wants different access" : "is waiting for your approval";
-}
-
 export function Inbox({
     requests,
     reviews,
     errors,
     notifications,
-    apps,
+    units,
     caps,
     readAt,
     muted,
     onReview,
-    onShowApp,
+    onShowUnit,
     onDecided,
     onClear,
     onMute,
@@ -95,31 +89,31 @@ export function Inbox({
     desktopAlerts,
 }: {
     requests: ApprovalRequest[];
-    reviews: AppSummary[];
+    /** One entry for each decision, with the units that it covers. */
+    reviews: UnitSummary[][];
     errors: PendingRequests["errors"];
-    notifications: WatcherNotification[];
-    apps: ReadonlyMap<string, AppSummary>;
+    notifications: UnitNotification[];
+    units: ReadonlyMap<string, UnitSummary>;
     caps: ReadonlyMap<string, CapabilityDescriptor>;
     readAt: number;
     muted: string[];
-    onReview: (appId: string) => void;
-    onShowApp: (appId: string) => void;
+    onReview: (unitId: string) => void;
+    onShowUnit: (unitId: string) => void;
     onDecided: () => void;
-    onClear: (appIds: string[]) => void;
-    onMute: (appId: string) => void;
+    onClear: (unitIds: string[]) => void;
+    onMute: (unitId: string) => void;
     onClose: () => void;
     desktopAlerts: { on: boolean; toggle: () => void } | null;
 }) {
-    const nameOf = (id: string) => apps.get(id)?.manifest.name ?? id;
-    const groups = new Map<string, WatcherNotification[]>();
+    const groups = new Map<string, UnitNotification[]>();
     for (const n of notifications) {
-        const group = groups.get(n.app_id);
+        const group = groups.get(n.unit_id);
         if (group) group.push(n);
-        else groups.set(n.app_id, [n]);
+        else groups.set(n.unit_id, [n]);
     }
     const waiting = requests.length + reviews.length;
     // The others that are paused can be reviewed
-    const stuck = [...apps.values()].filter((a) => a.paused_by.length > 0 && !a.requires_reapproval);
+    const stuck = [...units.values()].filter((u) => u.paused_by.length > 0 && u.decided_with.length === 0);
 
     return (
         <aside className="inbox" aria-label="Inbox">
@@ -131,22 +125,27 @@ export function Inbox({
             </div>
 
             <div aria-live="polite">
-                {reviews.map((app) => (
-                    <button type="button" key={app.id} className="ask ask-row" onClick={() => onReview(app.id)}>
-                        <strong>{app.manifest.name}</strong>
-                        {reviewLine(app)}
+                {reviews.map((review) => (
+                    <button
+                        type="button"
+                        key={mainOf(review).id}
+                        className="ask ask-row"
+                        onClick={() => onReview(mainOf(review).id)}
+                    >
+                        <strong>{namesOf(review)}</strong>
+                        {reviewLine(review)}
                     </button>
                 ))}
-                {stuck.map((app) => (
-                    <button type="button" key={app.id} className="stopped-row" onClick={() => onShowApp(app.id)}>
-                        <strong>{app.manifest.name}</strong>
-                        is paused, because a source changed
+                {stuck.map((unit) => (
+                    <button type="button" key={unit.id} className="stopped-row" onClick={() => onShowUnit(unit.id)}>
+                        <strong>{unitTitle(unit.id)}</strong>
+                        is paused, because something it uses changed
                     </button>
                 ))}
                 {requests.map((r) =>
-                    r.kind === "app_call" ? (
-                        <button type="button" key={r.id} className="ask ask-row" onClick={() => onShowApp(r.actor_id)}>
-                            <strong>{nameOf(r.actor_id)}</strong> is waiting for your answer
+                    r.kind === "unit_call" ? (
+                        <button type="button" key={r.id} className="ask ask-row" onClick={() => onShowUnit(r.actor_id)}>
+                            <strong>{unitTitle(r.actor_id)}</strong> is waiting for your answer
                         </button>
                     ) : (
                         // The stage is in the key, so typed text never carries over to the next decision
@@ -154,7 +153,7 @@ export function Inbox({
                             key={`${r.id}:${r.status}`}
                             req={r}
                             caps={caps}
-                            appName={r.kind === "props" ? nameOf(r.target) : undefined}
+                            unitName={r.kind === "input" ? unitTitle(r.target) : undefined}
                             onDecided={onDecided}
                         />
                     ),
@@ -169,16 +168,16 @@ export function Inbox({
                             Clear all
                         </button>
                     </div>
-                    {[...groups].map(([appId, notes]) => (
+                    {[...groups].map(([unitId, notes]) => (
                         <NoteGroup
-                            key={appId}
-                            name={nameOf(appId)}
+                            key={unitId}
+                            name={unitTitle(unitId)}
                             notes={notes}
                             readAt={readAt}
-                            muted={muted.includes(appId)}
-                            onOpen={apps.get(appId)?.has_view_bundle ? () => onShowApp(appId) : undefined}
-                            onClear={() => onClear([appId])}
-                            onMute={() => onMute(appId)}
+                            muted={muted.includes(unitId)}
+                            onOpen={units.has(unitId) ? () => onShowUnit(unitId) : undefined}
+                            onClear={() => onClear([unitId])}
+                            onMute={() => onMute(unitId)}
                         />
                     ))}
                 </section>
@@ -195,7 +194,7 @@ export function Inbox({
                     <ul>
                         {errors.slice(-10).reverse().map((e, i) => (
                             <li key={`${e.at}-${i}`}>
-                                {e.app_id ? nameOf(e.app_id) : "An agent"}: <code>{e.capability_id}</code>{" "}
+                                {e.unit_id ? unitTitle(e.unit_id) : "An agent"}: <code>{e.capability_id}</code>{" "}
                                 {reveal(e.message)}
                             </li>
                         ))}

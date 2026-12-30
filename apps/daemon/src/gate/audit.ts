@@ -69,7 +69,7 @@ function readLatest(filePath: string): DecisionRecord[] {
 
 /**
  * Append-only audit authority recording every gate decision, approval, and release.
- * `details` must never carry capability values, props, notification text or error text.
+ * `details` must never carry capability values, inputs, notification text or error text.
  */
 export class AuditLog {
     private readonly records: DecisionRecord[] = [];

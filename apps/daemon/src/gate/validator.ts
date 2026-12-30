@@ -21,7 +21,7 @@ function compiler(ajv: unknown): Compiler {
 
 /**
  * JSON Schema validator for capability inputs (base schema + every set of input_constraints)
- * and watcher component outputs (`output_schema`, strict by default).
+ * and what units send (strict by default).
  */
 export class SchemaValidator {
     private readonly draft07 = compiler(Ajv);
@@ -55,7 +55,7 @@ export class SchemaValidator {
 
     /**
      * Validates an input against the capability's own schema and against each set of limits by
-     * itself: the user's from `wyco.yaml`, and the app's from its manifest. Merging them first
+     * itself: the user's from `wyco.yaml`, and the unit's from its manifest. Merging them first
      * would let one replace the other.
      */
     validateInput(
@@ -75,10 +75,10 @@ export class SchemaValidator {
     }
 
     /**
-     * Validates a watcher's `emit` payload against `output_schema`.
+     * Validates a value that a unit sends against its output.
      * Enforces `additionalProperties: false` when not explicitly set on an object root.
      */
-    validateWatcherOutput(outputSchema: JsonSchema, data: unknown): ValidationResult {
+    validateOutput(outputSchema: JsonSchema, data: unknown): ValidationResult {
         const strictSchema: JsonSchema =
             outputSchema.type === "object" && !("additionalProperties" in outputSchema)
                 ? { ...outputSchema, additionalProperties: false }
@@ -114,7 +114,7 @@ const JSON_TYPES = new Set<unknown>(["array", "boolean", "integer", "null", "num
 
 /** Whether `type` in a schema allows a value of this type. A name that JSON Schema doesn't have allows any. */
 function allows(type: unknown, valueType: string): boolean {
-    // An app's own types don't tell integers from other numbers either
+    // A unit's own types don't tell integers from other numbers either
     const isNumber = type === "integer" && valueType === "number";
     return type === valueType || isNumber || !JSON_TYPES.has(type);
 }
@@ -124,7 +124,7 @@ function allows(type: unknown, valueType: string): boolean {
  * not number". It names fields as tiers do, and never quotes the answer. Null if it fits.
  *
  * Only the type of what is there counts. Sources leave out what is empty, and add fields and choices
- * later, so refusing an answer for that would break apps that work. Whatever isn't read here allows
+ * later, so refusing an answer for that would break units that work. Whatever isn't read here allows
  * everything, so a source with a faulty schema can still be used.
  */
 export function misfit(value: unknown, schema: unknown): string | null {

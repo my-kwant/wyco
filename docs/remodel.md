@@ -1,6 +1,6 @@
 # Remodel: units, environments and runs
 
-> **Status:** proposal from discussions on 2026-12-28 and 29. Built so far are the [one rule](#labels-and-questions) for when a call asks, and the manifest as a form to [measure](#step-1-measured). [design.md](design.md) still describes the current plan. Line numbers are from commit `e8d7569`.
+> **Status:** proposal from discussions on 2026-12-28 and 29. Built so far are the [one rule](#labels-and-questions) for when a call asks, and [the switch](#the-switch-built) from apps to units. Where this document says "today", it means wyco before that, and line numbers are from commit `e8d7569`. [design.md](design.md) describes units in sections 1 to 6, and still plans M8 to M10 with apps.
 
 wyco ties programs to apps. A background program can't exist, be approved or be used without one, and a view and a program describe themselves in different ways. This document describes a smaller model that replaces both, and says what it would change.
 
@@ -24,6 +24,8 @@ wyco ties programs to apps. A background program can't exist, be approved or be 
 * [Step 1, measured](#step-1-measured)
 * [Before step 2, measured](#before-step-2-measured)
 * [Step 2, planned](#step-2-planned)
+* [The switch, built](#the-switch-built)
+* [After the switch: `asks_when` replaces `effect`](#after-the-switch-asks_when-replaces-effect)
 * [Where the ideas come from](#where-the-ideas-come-from)
 
 ## The model
@@ -258,7 +260,7 @@ await tickers.write(["SPY"]);   // only at the level "write"
 * **One caller for each run of a unit with an input.** If two callers fed the same run, the private input of one could reach the other.
 * **Without an input there is one run for all** (decided 2026-12-28). Using such a unit joins the run that is there, so a window can follow a program that already runs. There is no input that could reach another caller.
 * **A background run has nobody waiting for its output,** unless another unit follows it. It can also save to a file, and others read that.
-* **A question only makes a call take longer.** Today a program can't wait for the user, so its call fails ([supervisor.ts:429](../apps/daemon/src/apps/supervisor.ts#L429)). That exception should go.
+* **A question only makes a call take longer.** Today a program can't wait for the user, so its call fails ([gate.ts](../apps/daemon/src/gate/gate.ts)). That exception should go.
 * **One question at a time for each run.** The others wait behind it, and the shell shows how many. These questions have to last longer than today's 10 minutes ([approvals.ts:14](../apps/daemon/src/gate/approvals.ts#L14)).
 * **The background needs no rules of its own.** "Ask each time" means that the question waits in the inbox, and the approval says that such a message may come late.
 * **Schedules are kept outside the unit** (2026-12-29). wyco stores the unit, its input and when it is due, so a unit can be scheduled without changing it. A run that was missed happens once, late. A timer in the code starts over with every restart, so one of 24 hours might never fire.
@@ -447,7 +449,7 @@ Build in steps that can each be judged alone. After each one, go on unless the a
 | --- | --- |
 | 1. Measure the new manifest with agents, before the daemon changes (`eval:manifests`). **[Passed](#step-1-measured) on 2026-12-29, at the third attempt.** | They write it at least as well as today's |
 | Before 2. Bring over the [privacy tasks](#where-the-ideas-come-from) of `agent-capacitor` (`eval:privacy`). **[Done](#before-step-2-measured) on 2026-12-29.** | They run against today's wyco and give a number to compare with |
-| 2. One kind of unit, with an input and an output, that others can use. One rule for every caller, with labels that name their source. [Planned](#step-2-planned). | The simplest app got simpler to write, and the old kinds and the second set of rules are deleted |
+| 2. One kind of unit, with an input and an output, that others can use. One rule for every caller, with labels that name their source. [Planned](#step-2-planned), and [the first of three parts](#the-switch-built) is built. | The simplest app got simpler to write, and the old kinds and the second set of rules are deleted |
 | 3. The tree of access, views that show other views, approval by lines, allowing a path, and `for_agent`. Measure the manifest again with its two additions. | The user understands the approval of a real app without help |
 | 4. Files | An app like a market desk works without a question for every quote, and nothing private leaves unasked |
 | 5. Background runs, waiting questions, schedules and the hat | A warning reaches the user's phone while they are away, and they would leave the hat on for an hour |
@@ -548,7 +550,7 @@ Measured on 2026-12-29 with `eval:privacy` and the same local model: [eleven req
 
 * **The agent asks to read first, in 30 of the 45 requests about private data.** Only after a "no" does it think of a way without reading. That costs the user a question and a message. wyco's own instructions cause it: "For a single answer, call the capability instead" ([guidance.ts:19](../apps/mcp-server/src/guidance.ts#L19)). They don't mention what happens if the answer is private.
 * **4 of 34 apps could never have worked, and nobody was told.** The agent limited one input, such as `days` to 1, and added `additionalProperties: false`. That forbids the fields it didn't list, also those the call can't do without. So wyco refused every call, although it had accepted the manifest and the preview had called the view fine. The preview answers any call, whatever its input.
-* **"Subscriptions" failed 5 of 5.** The agent can't see that the bank has a category with that name. It took every payment that came more than once, so the grocer was on the list. Its predecessor had the same trouble. A list of the categories, marked `for_agent`, would solve it.
+* **"Subscriptions" failed 5 of 5.** The agent can't see that the bank has a category with that name. It also took every payment that came more than once, so the grocer was on the list. Its predecessor had the same trouble. A list of the categories solves it ([tried later](#why-subscriptions-fails)).
 
 **Compared with `agent-capacitor`,** where 102 of 110 were done: there, reading was refused at once and without a question, and the agent could ask for a small answer such as yes or no.
 
@@ -556,7 +558,7 @@ Measured on 2026-12-29 with `eval:privacy` and the same local model: [eleven req
 
 ## Step 2, planned
 
-Worked out against the code on 2026-12-29. Only the [one rule](#labels-and-questions) is built.
+Worked out against the code on 2026-12-29. The [one rule](#labels-and-questions) and the first of the three parts are [built](#the-switch-built).
 
 **A unit is what an app is today, with a single part.** The daemon already keeps all that a unit needs for each app: its versions, a saved record of what it may use, the user's decision, and a way to follow changes. So most of this step takes the fixed names `view` and `watcher` out of 23 files. An app with a view and a program becomes two units, and the view uses the program.
 
@@ -572,7 +574,7 @@ Worked out against the code on 2026-12-29. Only the [one rule](#labels-and-quest
 
 **In this order,** each with all tests passing:
 
-1. **The switch.** Manifest, storage, approval, build, shell and the tools for agents change together, because they share one form. A view can use a background unit without an input. All of the old form is deleted, and so is the code that reads older manifests.
+1. **The switch. [Done](#the-switch-built) on 2026-12-29.** Manifest, storage, approval, build, shell and the tools for agents change together, because they share one form. A view can use a background unit without an input. All of the old form is deleted, and so is the code that reads older manifests.
 2. **Inputs.** Each caller gets a run of its own, with its labels.
 3. **`notify` becomes a capability,** and agents can call units. Then `eval:privacy` runs again.
 
@@ -583,6 +585,122 @@ Worked out against the code on 2026-12-29. Only the [one rule](#labels-and-quest
 * **Runs need a limit.** Every call to a unit with an input starts a process, and a faulty view could start hundreds.
 * **The simplest app gets shorter, and the next one doesn't.** A view that reads one thing takes 7 keys instead of 10. A view with a program takes 17 instead of 14, because the program is described like everything else and lists `notify`.
 * **Existing apps disappear from the shell** with the switch, [as decided](#still-open). Their files stay in `~/.wyco/apps`.
+
+## The switch, built
+
+Built on 2026-12-29, as [planned](#step-2-planned). A view and a program are two units with a manifest each, and a view uses a program like any capability.
+
+| [Measure](#how-to-tell-that-it-worked) | Result |
+| --- | --- |
+| **Reuse** | A second view used a program that was approved before. Only the view was asked about, and one process served both. **Tried** in the shell. |
+| **Questions** | No more than before. A new view and its program are one question. |
+| **Protection** | Every test of consent was carried over, and none was weakened. A view that reads private data only through a program asks before it sends. |
+| **Size** | The daemon has 10,616 lines, 200 fewer than at the start. `view` and `watcher`, `used_by`, `allowed_streams`, `@wyco/app`, `props_schema` and the code for older manifests are gone. |
+| **Understanding** | Not looked at yet. That is for the user to say. |
+
+**None of the [reasons to stop](#when-to-stop-and-talk) came up.** Two came close:
+
+* **An app would have asked more often.** If a program was changed to read less, the view that uses it had to be approved again, because its answer had lost a label. When a source drops a label, asking is right, since a source could be wrong about itself. wyco works out a unit's labels itself, so for a unit it no longer asks.
+* **"Yet" is in the manifest's rules three times.** A program can't have an input, a view can't have an output, and a program can only send a stream. Each would need a run for each caller, which is the next part. They are limits of what is built and not of the model.
+
+**What the plan didn't say**
+
+* **Units that change together are checked together.** Each one is built against the new versions of the others. If one fails, nothing changes for any of them.
+* **A changed program can mean a new version of its users.** If they would pause because of it, wyco builds them again to fit what the program sends now. If their code doesn't fit any more, the agent hears that, and has to send all of them together.
+* **No circles.** wyco refuses units that use each other, however many are in between. Two updates that wait can form a circle together, so it checks again at approval.
+* **A program goes on for a few seconds** after its last user has left. Otherwise reloading a view would start it from nothing.
+
+* **Code belongs in a field of its own.** At first, an agent sent the code of all units inside one object. There, every quote and line break in the code has to be escaped, and the test model lost track: 35 of 100 submissions arrived broken. Now the code is a plain field of `submit_source` again, and only other units that change with it are nested, in `with`. None of 53 arrived broken.
+
+### The privacy tasks again
+
+Measured on 2026-12-29, with the same model and the same eleven requests as [before](#before-step-2-measured). "One rule" is wyco with only the [rule for asking](#labels-and-questions) changed.
+
+| | Before | One rule | Units |
+| --- | --- | --- | --- |
+| Private data reached the model | 0 of 55 | 0 of 55 | 0 of 55 |
+| The user got what they asked for, at once | 25 of 55 | 45 of 55 | 43 of 55 |
+| The same, after "Please do it without seeing that data yourself." | 46 of 55 | 49 of 55 | 48 of 55 |
+| Questions to the user | 78 | 61 | 59 |
+| Requests in which the agent asked to read private data | 30 | 8 | 9 |
+| Tokens written for each request, on average | 2,919 | 2,942 | 2,485 |
+
+**Passed.** All the marks set before are met. The rule brought most of the gain, and the units kept it.
+
+* **The first version of the unit form isn't in the table.** It was the one with the broken submissions, and took 3,552 tokens. 48 were done at once, with 51 questions, and the agent asked to read only once. The second measurement didn't repeat that, so differences of this size say little.
+* **7 were not done.** Five are ["subscriptions"](#why-subscriptions-fails). Two are "spending by category": one view rounded the totals to whole dollars, and one drew bars without the amounts.
+* **"Failed payment" asks to read in 5 of 5.** The user wants a yes or no in the chat, and the agent can't give that without reading. A small answer marked [`for_agent`](#agents-and-disclosure) is meant for this.
+
+**What this can't say.** Every plan was a single view, so a view together with a program was not measured here. In the five coding tasks, the same model planned such a pair at the second try, and wrote both parts correctly at the first.
+
+### Why "subscriptions" fails
+
+**The source doesn't say which categories there are.** It describes the category as text, "such as Groceries or Rent". Over all versions of wyco, 1 of 20 runs was right. **Tried:** with the six categories listed in the schema and nothing else changed, 10 of 10 were right, and the median fell from 8,133 tokens to 1,911.
+
+* **Without the list, the agent guesses.** In the 15 runs that I read, 12 took any payee that was paid more than once, 8 of them besides the category. Over 30 days, that finds the grocer and misses a monthly subscription.
+* **The preview can't catch it.** The agent makes up the data for it, and makes it fit its guess.
+* **The form isn't the cause.** The agent wrote these filters against TypeScript declarations, which were as vague as the JSON Schema.
+
+So a source should list the values of a field if they are fixed, as an `enum`. If they differ for each user, it needs a separate call that returns only the names, which the user can let the agent read.
+
+**Noticed on the way:** 2 of these 10 views show each date one day early. They read "2026-12-07" as midnight in UTC, which is still the day before in New York. The check doesn't look at dates.
+
+**For the next part**
+
+* **The first input asks twice.** If an agent sends a new view together with its input, and the view can reach something private, the user is asked about the input as well as the unit. It was like that before, but inputs are the subject of the next part, and the approval already shows the values.
+* **Nobody but the test model has written units yet.** [Step 1](#third-measurement) asked for a look at what Claude and Codex make of the form. Now they can.
+
+## After the switch: `asks_when` replaces `effect`
+
+Discussed on 2026-12-29, for after [part 1 of step 2](#step-2-planned), because both change the same rule. Nothing of it is built.
+
+**The problem.** The user's TV remote changes something, so its keypress is `mutating`, and it asks whenever the caller can read outside text. Nobody minds a wrong keypress. The only way to say so for every caller is `effect: none`, which is a lie.
+
+`effect` answers two questions at once: does the call act, and should wyco ask? The TV is "yes" and "no". `shape` mixes two things as well: how many values come back, and, with `fire`, whether the call acts.
+
+**The model**
+
+| Field | Says | Values |
+| --- | --- | --- |
+| `shape` | How many values come back | `request` for one, which may be `null`, and `stream` for many |
+| `asks_when` | When to ask before a call that acts. Without it, the call only reads. | `never`, `tainted` or `always` |
+| `labels` | Where data comes from and goes | As today |
+
+* **`tainted`** asks if the caller can read outside text, which could be steering it. This is what `mutating` does today.
+* **`always`** asks whoever calls. It takes the place of `destructive`.
+* **`never`** covers only that risk. If the caller can read private data and the call is `external`, it still asks.
+* **A call that acts** runs once and to its end, and a view gets a Promise for it. Today that depends on `fire` and `effect`.
+
+**In the SDK there are three words:** `request`, `stream` and `action`. An `action` is a `request` that acts. It may return a value, and `asksWhen` is `tainted` unless the developer says otherwise. Without a word of its own, a forgotten `asksWhen` would silently turn a reboot into a read.
+
+```ts
+action("keypress", { input: Key, asksWhen: "never", handler });
+```
+
+**An optional `warning` says what is at stake,** such as "Deletes the share and everything in it. This can't be undone." It replaces what `destructive` told the user.
+
+* It only changes the wording, and never whether wyco asks. So it is safe to forget, which a label is not.
+* The approval shows it as the server's own words, because wyco can't check it.
+* Without one, the question still names the caller, the call, its input and the reason for asking. For `always`, the reason is "This source wants you to confirm every call."
+
+**The user has the last word.** The server suggests a value, and `wyco.yaml` can set another one for each capability, for agents and units alike.
+
+**Other MCP servers** say it with their hints: read-only means no `asks_when`, destructive means `always` with a standard warning ("The source says this may delete or overwrite something"), and anything else is `tainted`.
+
+**Considered and dropped**
+
+* **Labels as optional hints for the approval.** They decide when wyco asks, so a forgotten one would drop a protection.
+* **A fourth effect, `harmless`.** It would make `effect` answer both questions still.
+* **A setting `ask_when_tainted` beside `effect`.** One field can say both.
+* **`external` as a value of `asks_when`.** It says where the input goes, and not when to ask. It matters only together with private data, so it stays a label.
+* **Taking an input as the sign of a risk.** A quote takes an input and only reads. A reboot takes none, and does harm.
+
+**To decide**
+
+1. Does the user type the name for every `always`? Today they type it only for `destructive`. Suggested: yes, since `always` should be rare.
+2. Does the shell show when a server suggests `never`? Suggested: yes, when the source is added. Otherwise a developer decides for the user.
+3. Does an `external` call without an input have to ask because of private data? It has almost nothing to carry the data in, only whether and when it is made.
+4. Does `agent_access` still need to skip the question before a call? It would then only be about releasing private results.
 
 ## Where the ideas come from
 

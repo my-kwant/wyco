@@ -3,11 +3,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { lineReader, parseMessage, type ApplicationManifest, type CapabilityDescriptor } from "@wyco/core";
+import { lineReader, parseMessage, type CapabilityDescriptor, type UnitManifest } from "@wyco/core";
 import {
     guideFor,
-    PLAN_APP_DESCRIPTION,
     instructionsFor,
+    PLAN_UNITS_DESCRIPTION,
     SUBMIT_SOURCE_DESCRIPTION,
 } from "./guidance.js";
 
@@ -30,6 +30,26 @@ export interface WycoMcpFrontendOptions {
 
 const COLLECT_WAIT_MS = 20_000;
 
+/**
+ * What an agent sends for one unit. The code is a field of the tool itself: inside another object it
+ * would have to be escaped, and small models lose track of that in every third submission.
+ */
+const SUBMISSION_PROPERTIES = {
+    source: {
+        type: "string",
+        description: "Vanilla React TSX for a view, or vanilla RxJS TypeScript",
+    },
+    input: {
+        type: "object",
+        description: "Optional, for a view: what to open it with, matching its input",
+    },
+    sample_data: {
+        type: "object",
+        description:
+            "Optional made-up values for the render check, by the ID of what the view uses: one result, or a list of values for a stream. Without it, values are made up from the schemas.",
+    },
+};
+
 const CORE_MCP_TOOLS = [
     {
         name: "wyco.catalogue",
@@ -38,35 +58,36 @@ const CORE_MCP_TOOLS = [
         inputSchema: { type: "object", properties: {} },
     },
     {
-        name: "wyco.list_apps",
+        name: "wyco.list_units",
         description:
-            "Recall all installed/planned wyco Applications (id, name, purpose, lifecycle, capabilities, components, props_schema) so you can reuse, open, or extend existing local software across sessions. Returns metadata only (0 bytes of private runtime data).",
+            "Recall all approved/planned wyco units (id, purpose, runs, lifecycle, uses, input, output) so you can reuse, open, or extend existing local software across sessions. Returns metadata only (0 bytes of private runtime data).",
         inputSchema: { type: "object", properties: {} },
     },
     {
-        name: "wyco.get_app",
+        name: "wyco.get_unit",
         description:
-            "Recall an existing Application's wyco.json manifest, source code (view.tsx / watcher.ts), generated .d.ts declarations, the `guide` for writing each component, and agent-authored props so you can iterate on or repair it. Never returns private runtime emissions or gated error logs.",
+            "Recall a unit's manifest, source code, generated type declarations, the `guide` for writing it, and the input that a view was opened with, so you can iterate on or repair it. Never returns what it sent, nor its error log.",
         inputSchema: {
             type: "object",
             properties: {
-                app_id: { type: "string", description: "Application ID from wyco.list_apps" },
+                unit_id: { type: "string", description: "Unit ID from wyco.list_units" },
             },
-            required: ["app_id"],
+            required: ["unit_id"],
         },
     },
     {
-        name: "wyco.plan_app",
-        description: PLAN_APP_DESCRIPTION,
+        name: "wyco.plan_units",
+        description: PLAN_UNITS_DESCRIPTION,
         inputSchema: {
             type: "object",
             properties: {
-                manifest: {
+                units: {
                     type: "object",
-                    description: "Complete wyco.json ApplicationManifest object",
+                    description: "The complete manifest of each unit, by unit ID",
+                    additionalProperties: { type: "object" },
                 },
             },
-            required: ["manifest"],
+            required: ["units"],
         },
     },
     {
@@ -75,42 +96,39 @@ const CORE_MCP_TOOLS = [
         inputSchema: {
             type: "object",
             properties: {
-                app_id: { type: "string" },
-                watcher: { type: "string", description: "Vanilla RxJS watcher.ts source code" },
-                view: { type: "string", description: "Vanilla React view.tsx source code" },
-                props: {
-                    type: "object",
-                    description: "Optional initial props matching components.view.props_schema",
-                },
-                sample_data: {
+                unit_id: { type: "string" },
+                ...SUBMISSION_PROPERTIES,
+                with: {
                     type: "object",
                     description:
-                        "Optional made-up values for the render check, by capability id or stream name: one result, or a list of values for a stream. Without it, values are made up from the schemas.",
+                        "Other units to change in the same step, by ID, each with its source, input and sample_data",
+                    additionalProperties: {
+                        type: "object",
+                        properties: SUBMISSION_PROPERTIES,
+                        required: ["source"],
+                    },
                 },
             },
-            required: ["app_id"],
+            required: ["unit_id", "source"],
         },
     },
     {
-        name: "wyco.open_app",
+        name: "wyco.open_unit",
         description:
-            "Open and focus an already-approved wyco Application in the user's Trusted Shell, optionally passing updated props matching components.view.props_schema.",
+            "Open and focus an already-approved view in the user's Trusted Shell, optionally with an updated input that matches its manifest.",
         inputSchema: {
             type: "object",
             properties: {
-                app_id: { type: "string", description: "Approved Application ID" },
-                props: {
-                    type: "object",
-                    description: "Optional updated props for the view component",
-                },
+                unit_id: { type: "string", description: "ID of an approved unit that runs on the screen" },
+                input: { type: "object", description: "Optional updated input for the view" },
             },
-            required: ["app_id"],
+            required: ["unit_id"],
         },
     },
     {
         name: "wyco.invoke",
         description:
-            "Invoke a governed capability directly with explicit disclosure tier and purpose. Sensitive results, external calls and calls with side effects return status 'awaiting_approval' and a request_id: the user decides in the Trusted Shell, then you fetch the outcome with wyco.collect. Use channel='view_only' to send a read-only result straight to the user's /view/json inspector (0 bytes returned to agent). For an answer from `sensitive` data, build an application that shows it instead: the user gets it without having to let you see the data.",
+            "Invoke a governed capability directly with explicit disclosure tier and purpose. Sensitive results, external calls and calls with side effects return status 'awaiting_approval' and a request_id: the user decides in the Trusted Shell, then you fetch the outcome with wyco.collect. Use channel='view_only' to send a read-only result straight to the user's /view/json inspector (0 bytes returned to agent). For an answer from `sensitive` data, build a view that shows it instead: the user gets it without having to let you see the data.",
         inputSchema: {
             type: "object",
             properties: {
@@ -161,22 +179,20 @@ function resolveLocalDaemonEntry(): string | null {
     return fs.existsSync(candidate) ? candidate : null;
 }
 
-/** Adds how to write the app's components to an answer that has its manifest. Errors have none. */
+/** Adds how to write a unit to an answer that has its manifest. Errors have none. */
 function withGuide(body: Record<string, unknown>): Record<string, unknown> {
-    const manifest = body.manifest as ApplicationManifest | undefined;
+    const manifest = body.manifest as UnitManifest | undefined;
     return manifest ? { ...body, guide: guideFor(manifest) } : body;
 }
 
-/** What the agent should do after submitting source, by what became of the update. */
-function nextStepFor(appId: string, body: Record<string, unknown>, daemonUrl: string): string {
-    switch (body.update) {
-        case "active":
-            return `"${appId}" is updated and needs no approval. If the user has it open, it updates there too.`;
-        case "unfinished":
-            return "Nothing has changed for the user yet. Submit working source for every component listed in `unfinished`.";
-        default:
-            return `Ask the user to review and approve "${appId}" in the Trusted Shell at ${daemonUrl}/`;
-    }
+type ByUnit = Record<string, Record<string, unknown>>;
+
+/** What the agent should do after submitting source, by what became of the updates. */
+function nextStepFor(units: ByUnit, daemonUrl: string): string {
+    const waiting = Object.keys(units).filter((id) => units[id].update !== "active");
+    return waiting.length > 0
+        ? `Ask the user to review and approve ${waiting.join(", ")} in the Trusted Shell at ${daemonUrl}/`
+        : "The units are updated and need no approval. Where the user has one open, it updates there too.";
 }
 
 /**
@@ -411,8 +427,8 @@ export class WycoMcpFrontend {
     private async dispatchTool(name: string, args: Record<string, unknown>): Promise<unknown> {
         const shellUrl = { trusted_shell_url: `${this.daemonUrl}/` };
         const json = async (res: Response) => (await res.json()) as Record<string, unknown>;
-        const appRoute = (suffix = "") =>
-            `/apps/${encodeURIComponent(String(args.app_id ?? ""))}${suffix}`;
+        const unitRoute = (suffix = "") =>
+            `/units/${encodeURIComponent(String(args.unit_id ?? ""))}${suffix}`;
 
         if (name.startsWith("cap.")) {
             if (!this.directToolMap.has(name)) {
@@ -437,38 +453,37 @@ export class WycoMcpFrontend {
             case "wyco.catalogue":
                 return json(await this.request("/catalogue"));
 
-            case "wyco.list_apps":
-                return { ...(await json(await this.request("/apps"))), ...shellUrl };
+            case "wyco.list_units":
+                return { ...(await json(await this.request("/units"))), ...shellUrl };
 
-            case "wyco.get_app":
-                return { ...withGuide(await json(await this.request(appRoute()))), ...shellUrl };
+            case "wyco.get_unit":
+                return { ...withGuide(await json(await this.request(unitRoute()))), ...shellUrl };
 
-            case "wyco.plan_app":
-                return {
-                    ...withGuide(await json(await this.request("/apps/plan", args.manifest ?? null))),
-                    ...shellUrl,
-                };
-
-            case "wyco.submit_source": {
-                const res = await this.request(appRoute("/source"), {
-                    watcher: args.watcher,
-                    view: args.view,
-                    props: args.props,
-                    sample_data: args.sample_data,
-                    session_id: this.sessionId,
-                });
-                const body = await json(res);
-                if (!res.ok) {
-                    return body;
-                }
-                return { ...body, ...shellUrl, next_step: nextStepFor(String(args.app_id), body, this.daemonUrl) };
+            case "wyco.plan_units": {
+                const body = await json(await this.request("/units/plan", { units: args.units ?? null }));
+                const planned = Object.entries((body.units ?? {}) as ByUnit);
+                const units = Object.fromEntries(planned.map(([id, unit]) => [id, withGuide(unit)]));
+                return { ...body, ...(body.units ? { units } : {}), ...shellUrl };
             }
 
-            case "wyco.open_app":
+            case "wyco.submit_source": {
+                const { unit_id: unitId, source, input, sample_data, with: others } = args;
+                const units = { ...(others as ByUnit), [String(unitId ?? "")]: { source, input, sample_data } };
+                const body = { units, session_id: this.sessionId };
+                const res = await this.request("/units/source", body);
+                const answer = await json(res);
+                if (!res.ok) {
+                    return answer;
+                }
+                const nextStep = nextStepFor(answer.units as ByUnit, this.daemonUrl);
+                return { ...answer, ...shellUrl, next_step: nextStep };
+            }
+
+            case "wyco.open_unit":
                 return {
                     ...(await json(
-                        await this.request(appRoute("/open"), {
-                            props: args.props,
+                        await this.request(unitRoute("/open"), {
+                            input: args.input,
                             session_id: this.sessionId,
                         }),
                     )),

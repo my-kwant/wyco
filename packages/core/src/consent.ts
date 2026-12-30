@@ -6,7 +6,7 @@ export const CallerChannelSchema = z.enum(["agent", "view_only"]);
 export type CallerChannel = z.infer<typeof CallerChannelSchema>;
 
 /** What a caller is asking the user to decide. */
-export const ApprovalKindSchema = z.enum(["agent_call", "app_call", "props"]);
+export const ApprovalKindSchema = z.enum(["agent_call", "unit_call", "input"]);
 export type ApprovalKind = z.infer<typeof ApprovalKindSchema>;
 
 /**
@@ -43,7 +43,7 @@ export const ApprovalRequestSchema = z
         kind: ApprovalKindSchema,
         status: ApprovalStatusSchema,
         required: z.enum(["none", "per_invocation", "typed_confirm"]),
-        /** Capability id, or the app id for a props update. Typed confirmation must match it. */
+        /** Capability ID, or the ID of the unit that gets a new input. Typed confirmation must match it. */
         target: z.string().min(1),
         disclosure_tier_id: z.string().min(1).optional(),
         channel: CallerChannelSchema.optional(),
@@ -62,7 +62,7 @@ export type ApprovalRequest = z.infer<typeof ApprovalRequestSchema>;
 /** Who asked for something. `user` is the person using the Trusted Shell. */
 export const RequesterSchema = z
     .object({
-        actor: z.enum(["agent", "app", "user"]),
+        actor: z.enum(["agent", "unit", "user"]),
         /** An agent chooses its own name, so this proves nothing. */
         actor_id: z.string().min(1),
     })
@@ -70,10 +70,10 @@ export const RequesterSchema = z
 export type Requester = z.infer<typeof RequesterSchema>;
 
 /**
- * Who a record is about: the agent or app that made a call, or whoever decided on a request.
+ * Who a record is about: the agent or unit that made a call, or whoever decided on a request.
  * `policy` is wyco following its own rules, without asking the user.
  */
-export const DecisionActorSchema = z.enum(["agent", "app", "user", "policy"]);
+export const DecisionActorSchema = z.enum(["agent", "unit", "user", "policy"]);
 export type DecisionActor = z.infer<typeof DecisionActorSchema>;
 
 export const DecisionOutcomeSchema = z.enum(["granted", "denied"]);
@@ -82,18 +82,17 @@ export type DecisionOutcome = z.infer<typeof DecisionOutcomeSchema>;
 export const RevisionRefSchema = z
     .object({
         revision_id: z.string().min(1),
-        /** Counts up from 1 for each application, for people to refer to. */
+        /** Counts up from 1 for each unit, for people to refer to. */
         revision_number: z.number().int().positive(),
     })
     .strict();
 
 export type RevisionRef = z.infer<typeof RevisionRefSchema>;
 
-/** Which version of an application a record is about. */
+/** Which version of a unit a record is about. */
 export const RevisionTraceSchema = RevisionRefSchema.extend({
-    app_id: z.string().min(1),
+    unit_id: z.string().min(1),
     installation_id: z.string().min(1),
-    component: z.string().min(1).optional(),
     /** The update that last widened the access used. Missing if an older revision cannot be read. */
     access_from: RevisionRefSchema.optional(),
 }).strict();
@@ -109,9 +108,9 @@ export const DecisionRecordSchema = z
         purpose: z.string(),
         action: z.string().min(1),
         outcome: DecisionOutcomeSchema,
-        /** Who had asked, where somebody else decided. Not known for every older update. */
+        /** Who had asked, where somebody else decided. */
         requested_by: RequesterSchema.optional(),
-        /** Missing on agents' own calls, and on records from before revisions existed. */
+        /** Missing on agents' own calls. */
         trace: RevisionTraceSchema.optional(),
         details: z.record(z.unknown()).optional(),
     })

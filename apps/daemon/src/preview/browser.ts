@@ -56,6 +56,15 @@ interface PendingCall {
 }
 
 /** One headless browser, spoken to over the DevTools protocol through a pipe. */
+/** Waits for the page that views open in. */
+const LOADED = `new Promise((resolve) => {
+    if (location.protocol === "file:" && document.readyState === "complete") {
+        resolve();
+    } else {
+        addEventListener("load", () => resolve());
+    }
+})`;
+
 export class Browser {
     private readonly profile: string;
     private readonly proc: ChildProcess;
@@ -158,7 +167,10 @@ export class Browser {
         // Its own window, because Chrome does not lay out a tab that is behind another
         const { targetId } = await this.send("Target.createTarget", { url, newWindow: true });
         const { sessionId } = await this.send("Target.attachToTarget", { targetId, flatten: true });
-        return new Page(this, targetId, sessionId);
+        const page = new Page(this, targetId, sessionId);
+        // It is an empty one for a moment, and what waits there fails once this one opens
+        await page.evaluate(LOADED).catch(() => page.evaluate(LOADED));
+        return page;
     }
 
     /** Resolves once the process is gone and its profile is deleted. */

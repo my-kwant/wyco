@@ -7,7 +7,7 @@ import { VIEW_COLORS, VIEW_LIBRARIES, type ViewLibrary } from "@wyco/core/view";
 import * as esbuild from "esbuild";
 import ts from "typescript";
 import { usesBySource, type CapabilityUse, type DescribedEnvironment } from "../gate/environments.js";
-import { generateComponentEnvironment, jsonSchemaToTsType } from "./codegen.js";
+import { generateDeclarations } from "./codegen.js";
 import { tailwindFor } from "./tailwind.js";
 
 const DAEMON_PKG_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -26,22 +26,14 @@ export interface BundleResult {
     warnings?: string[];
 }
 
-function allowedImportsFor(
-    environment: DescribedEnvironment,
-    libraries: readonly ViewLibrary[] = VIEW_LIBRARIES,
-): Set<string> {
+function allowedImportsFor(environment: DescribedEnvironment, libraries: readonly ViewLibrary[]): Set<string> {
     const allowed = new Set<string>(["rxjs", "rxjs/operators", "@wyco/core"]);
 
-    if (environment.component === "view") {
+    if (environment.runs === "screen") {
         allowed.add("react");
         allowed.add("react/jsx-runtime");
-
         if (libraries.includes("recharts")) {
             allowed.add("recharts");
-        }
-
-        if (environment.streams.length > 0 || environment.props_schema !== undefined) {
-            allowed.add("@wyco/app");
         }
     }
 
@@ -75,43 +67,72 @@ function checkImports(
     return errors;
 }
 
-/**
- * Typechecks a watcher.ts component against its plan-generated `@wyco/*` `.d.ts`
- * (tier-projected types + JSDoc constraints) and hidden `WatcherOutput` assertion harness.
- */
-export function typecheckWatcher(
+/** Fails to compile unless the unit exports what wyco calls. */
+function harnessFor({ runs, input, output }: DescribedEnvironment): string {
+    if (runs === "background") {
+        return [
+            `import type { Observable } from "rxjs";`,
+            `import unit from "./unit";`,
+            `const _unit: () => Observable<${output ? "Output" : "unknown"}> = unit;`,
+            `void _unit;`,
+        ].join("\n");
+    }
+
+    const lines = [`import React from "react";`, `import View from "./unit";`];
+    if (input) {
+        // Not createElement: it rejects `props?: Input` and `Partial<Input>`, which is how a view says
+        // that its input may arrive late
+        lines.push(
+            `type Accepted = ((props: Input) => React.ReactNode) | React.ComponentClass<Input>;`,
+            `const _view: Accepted = View;`,
+        );
+    } else {
+        lines.push(`const _view: React.ReactElement = React.createElement(View);`);
+    }
+    return [...lines, `void _view;`].join("\n");
+}
+
+/** Checks a unit's code against the declarations of what it may use, and what it has to export. */
+export function typecheck(
     environment: DescribedEnvironment,
     sourceCode: string,
+    libraries: readonly ViewLibrary[] = VIEW_LIBRARIES,
 ): CompileDiagnosticResult {
-    const allowed = allowedImportsFor(environment);
-    const importErrors = checkImports("watcher.ts", sourceCode, allowed);
+    const isView = environment.runs === "screen";
+    const extension = isView ? "tsx" : "ts";
+    const allowed = allowedImportsFor(environment, libraries);
+    const importErrors = checkImports(`unit.${extension}`, sourceCode, allowed);
     if (importErrors.length > 0) {
         return { ok: false, diagnostics: importErrors };
     }
 
-    const env = generateComponentEnvironment(environment);
     const runDir = path.join(TMP_BASE, crypto.randomUUID());
     fs.mkdirSync(runDir, { recursive: true });
 
     try {
-        const watcherPath = path.join(runDir, "watcher.ts");
-        const envPath = path.join(runDir, "wyco-env.d.ts");
-        const harnessPath = path.join(runDir, "_harness.ts");
+        const contents = {
+            [`unit.${extension}`]: sourceCode,
+            "wyco-env.d.ts": generateDeclarations(environment),
+            [`_harness.${extension}`]: harnessFor(environment),
+        };
+        for (const [name, content] of Object.entries(contents)) {
+            fs.writeFileSync(path.join(runDir, name), content, "utf8");
+        }
 
-        fs.writeFileSync(watcherPath, sourceCode, "utf8");
-        fs.writeFileSync(envPath, env.dts, "utf8");
-        fs.writeFileSync(harnessPath, env.outputHarness ?? "", "utf8");
-
-        const program = ts.createProgram([watcherPath, envPath, harnessPath], {
-            target: ts.ScriptTarget.ES2023,
-            lib: ["lib.es2023.d.ts"],
-            module: ts.ModuleKind.ESNext,
-            moduleResolution: ts.ModuleResolutionKind.Bundler,
-            strict: true,
-            noEmit: true,
-            skipLibCheck: true,
-            esModuleInterop: true,
-        });
+        const program = ts.createProgram(
+            Object.keys(contents).map((name) => path.join(runDir, name)),
+            {
+                target: ts.ScriptTarget.ES2023,
+                lib: ["lib.es2023.d.ts", ...(isView ? ["lib.dom.d.ts"] : [])],
+                module: ts.ModuleKind.ESNext,
+                moduleResolution: ts.ModuleResolutionKind.Bundler,
+                ...(isView ? { jsx: ts.JsxEmit.ReactJSX } : {}),
+                strict: true,
+                noEmit: true,
+                skipLibCheck: true,
+                esModuleInterop: true,
+            },
+        );
 
         const diagnostics = ts.getPreEmitDiagnostics(program).map((d) => {
             const msg = ts.flattenDiagnosticMessageText(d.messageText, "\n");
@@ -314,23 +335,6 @@ export function __wycoInvokePromise(capabilityId, input) {
     });
 }
 
-export function __wycoSubscribeStream(streamId) {
-    return new Observable((subscriber) => {
-        const req_id = crypto.randomUUID();
-        pending.set(req_id, {
-            onData: (v) => subscriber.next(v),
-            onComplete: () => subscriber.complete(),
-            onError: (err) => subscriber.error(err),
-        });
-        sendFrame({ type: "subscribe_stream", req_id, stream_id: streamId });
-        return () => {
-            if (pending.delete(req_id)) {
-                sendFrame({ type: "cancel", req_id });
-            }
-        };
-    });
-}
-
 export function __wycoNotify(level, message) {
     sendFrame({ type: "notify", level, message: String(message) });
 }
@@ -356,101 +360,44 @@ function buildServerShimSource(caps: readonly CapabilityUse[], bridgeImport: str
 }
 
 function buildVirtualModules(
-    { component, capabilities, streams, props_schema }: DescribedEnvironment,
+    { capabilities }: DescribedEnvironment,
     bridgeSource: string,
 ): Map<string, string> {
-    const modules = new Map<string, string>();
     const bridgeId = "@wyco/__bridge";
-    modules.set(bridgeId, bridgeSource);
-    modules.set(
-        "@wyco/core",
-        `import { __wycoNotify } from "${bridgeId}";\nexport const notify = __wycoNotify;\n`,
-    );
-
+    const modules = new Map([
+        [bridgeId, bridgeSource],
+        ["@wyco/core", `import { __wycoNotify } from "${bridgeId}";\nexport const notify = __wycoNotify;\n`],
+    ]);
     for (const [source, uses] of usesBySource(capabilities)) {
         modules.set(`@wyco/${source}`, buildServerShimSource(uses, bridgeId));
     }
-
-    if (component === "view") {
-        if (streams.length > 0) {
-            const lines = [
-                `import { __wycoSubscribeStream } from "${bridgeId}";`,
-                ...streams.map(
-                    ({ id }) => `export const ${id}$ = __wycoSubscribeStream(${JSON.stringify(id)});`,
-                ),
-            ];
-            modules.set("@wyco/app", lines.join("\n"));
-        } else if (props_schema) {
-            modules.set("@wyco/app", `export {};`);
-        }
-    }
-
     return modules;
 }
 
-/**
- * Typechecks and bundles a `watcher.ts` into a self-contained ESM bundle ready to run
- * inside `deno run --deny-all --no-remote --no-npm` with zero runtime imports.
- */
-export async function compileAndBundleWatcher(
-    environment: DescribedEnvironment,
-    sourceCode: string,
+/** Joins a unit's code with `entry`, which runs it, and with all that both import, into one script. */
+async function bundle(
+    unit: { fileName: string; source: string; modules: ReadonlyMap<string, string> },
+    entry: string,
+    options: esbuild.BuildOptions,
 ): Promise<BundleResult> {
-    const tc = typecheckWatcher(environment, sourceCode);
-    if (!tc.ok) {
-        return { ok: false, diagnostics: tc.diagnostics };
-    }
-
-    const virtualModules = buildVirtualModules(environment, DENO_IPC_BRIDGE_SOURCE);
-
-    const entrySource = `
-import { isObservable } from "rxjs";
-import { __wycoSendFrame } from "@wyco/__bridge";
-import watcher$ from "./watcher.ts";
-
-if (!isObservable(watcher$)) {
-    console.error("wyco watcher error: default export is not an RxJS Observable");
-    Deno.exit(1);
-}
-
-// Not at once: what the program does in finalize() comes after its end
-const exitSoon = (code) => queueMicrotask(() => Deno.exit(code));
-
-watcher$.subscribe({
-    next: (value) => {
-        __wycoSendFrame({ type: "emit", value });
-    },
-    error: (err) => {
-        console.error("wyco watcher stream error:", err instanceof Error ? err.stack ?? err.message : String(err));
-        exitSoon(1);
-    },
-    complete: () => exitSoon(0),
-});
-`.trim();
-
+    const loader = unit.fileName.endsWith(".tsx") ? "tsx" : "ts";
     const plugin: esbuild.Plugin = {
-        name: "wyco-watcher-virtual",
+        name: "wyco-virtual",
         setup(build) {
-            build.onResolve({ filter: /^@wyco\// }, (args) => {
-                if (virtualModules.has(args.path)) {
-                    return { path: args.path, namespace: "wyco-virtual" };
-                }
-                return {
-                    errors: [{ text: `Disallowed or undeclared capability module "${args.path}"` }],
-                };
-            });
-            build.onResolve({ filter: /^\.\/watcher\.ts$/ }, () => ({
-                path: "watcher.ts",
-                namespace: "wyco-watcher-src",
-            }));
-            build.onLoad({ filter: /.*/, namespace: "wyco-virtual" }, (args) => ({
-                contents: virtualModules.get(args.path) ?? "",
+            build.onResolve({ filter: /^@wyco\// }, ({ path: name }) =>
+                unit.modules.has(name)
+                    ? { path: name, namespace: "wyco-virtual" }
+                    : { errors: [{ text: `Disallowed or undeclared capability module "${name}"` }] },
+            );
+            build.onResolve({ filter: /^\.\/unit$/ }, () => ({ path: unit.fileName, namespace: "wyco-unit" }));
+            build.onLoad({ filter: /.*/, namespace: "wyco-virtual" }, ({ path: name }) => ({
+                contents: unit.modules.get(name) ?? "",
                 loader: "js",
                 resolveDir: DAEMON_PKG_ROOT,
             }));
-            build.onLoad({ filter: /.*/, namespace: "wyco-watcher-src" }, () => ({
-                contents: sourceCode,
-                loader: "ts",
+            build.onLoad({ filter: /.*/, namespace: "wyco-unit" }, () => ({
+                contents: unit.source,
+                loader,
                 resolveDir: DAEMON_PKG_ROOT,
             }));
         },
@@ -458,144 +405,76 @@ watcher$.subscribe({
 
     try {
         const res = await esbuild.build({
-            stdin: {
-                contents: entrySource,
-                loader: "ts",
-                resolveDir: DAEMON_PKG_ROOT,
-                sourcefile: "_wyco_worker_entry.ts",
-            },
+            ...options,
+            stdin: { contents: entry, loader, resolveDir: DAEMON_PKG_ROOT, sourcefile: `_wyco_entry.${loader}` },
             bundle: true,
             format: "esm",
-            platform: "neutral",
-            mainFields: ["module", "main"],
-            target: "es2022",
             write: false,
             plugins: [plugin],
         });
-
         const output = res.outputFiles?.[0]?.text;
-        if (!output) {
-            return { ok: false, diagnostics: ["esbuild produced no output"] };
-        }
-        return { ok: true, code: output, diagnostics: [] };
+        return output
+            ? { ok: true, code: output, diagnostics: [] }
+            : { ok: false, diagnostics: ["esbuild produced no output"] };
     } catch (err) {
-        return {
-            ok: false,
-            diagnostics: [err instanceof Error ? err.message : String(err)],
-        };
+        return { ok: false, diagnostics: [err instanceof Error ? err.message : String(err)] };
     }
 }
 
-/**
- * Typechecks a React `view.tsx` against its plan-generated `@wyco/*` `.d.ts`
- * and verifies that `export default` is a valid React component.
- */
-function typecheckView(
-    environment: DescribedEnvironment,
-    sourceCode: string,
-    libraries: readonly ViewLibrary[] = VIEW_LIBRARIES,
-): CompileDiagnosticResult {
-    const allowed = allowedImportsFor(environment, libraries);
-    const importErrors = checkImports("view.tsx", sourceCode, allowed);
-    if (importErrors.length > 0) {
-        return { ok: false, diagnostics: importErrors };
-    }
+const PROGRAM_ENTRY = `
+import { isObservable } from "rxjs";
+import { __wycoSendFrame } from "@wyco/__bridge";
+import unit from "./unit";
 
-    const env = generateComponentEnvironment(environment);
-    const runDir = path.join(TMP_BASE, crypto.randomUUID());
-    fs.mkdirSync(runDir, { recursive: true });
-
-    try {
-        const viewPath = path.join(runDir, "view.tsx");
-        const envPath = path.join(runDir, "wyco-env.d.ts");
-        const harnessPath = path.join(runDir, "_harness.tsx");
-
-        const propsSchema = environment.props_schema;
-        const harnessLines = [`import React from "react";`, `import View from "./view";`];
-        if (propsSchema) {
-            // Not createElement: it rejects `props?: ViewProps` and `Partial<ViewProps>`,
-            // which is how a view says that its props may arrive late
-            harnessLines.push(
-                `type ExpectedProps = ${jsonSchemaToTsType(propsSchema, "")};`,
-                `type Accepted = ((props: ExpectedProps) => React.ReactNode) | React.ComponentClass<ExpectedProps>;`,
-                `const _view: Accepted = View;`,
-                `void _view;`,
-            );
-        } else {
-            harnessLines.push(
-                `const _el: React.ReactElement = React.createElement(View);`,
-                `void _el;`,
-            );
-        }
-
-        fs.writeFileSync(viewPath, sourceCode, "utf8");
-        fs.writeFileSync(envPath, env.dts, "utf8");
-        fs.writeFileSync(harnessPath, harnessLines.join("\n"), "utf8");
-
-        const program = ts.createProgram([viewPath, envPath, harnessPath], {
-            target: ts.ScriptTarget.ES2023,
-            lib: ["lib.es2023.d.ts", "lib.dom.d.ts"],
-            module: ts.ModuleKind.ESNext,
-            moduleResolution: ts.ModuleResolutionKind.Bundler,
-            jsx: ts.JsxEmit.ReactJSX,
-            strict: true,
-            noEmit: true,
-            skipLibCheck: true,
-            esModuleInterop: true,
-            allowSyntheticDefaultImports: true,
-        });
-
-        const diagnostics = ts.getPreEmitDiagnostics(program).map((d) => {
-            const msg = ts.flattenDiagnosticMessageText(d.messageText, "\n");
-            if (d.file && d.start !== undefined) {
-                const { line, character } = d.file.getLineAndCharacterOfPosition(d.start);
-                return `${path.basename(d.file.fileName)}:${line + 1}:${character + 1} TS${d.code}: ${msg}`;
-            }
-            return `TS${d.code}: ${msg}`;
-        });
-
-        return { ok: diagnostics.length === 0, diagnostics };
-    } finally {
-        fs.rmSync(runDir, { recursive: true, force: true });
-    }
+const output$ = unit();
+if (!isObservable(output$)) {
+    console.error("The default export has to return an RxJS Observable");
+    Deno.exit(1);
 }
 
+// Not at once: what the program does in finalize() comes after its end
+const exitSoon = (code) => queueMicrotask(() => Deno.exit(code));
+
+output$.subscribe({
+    next: (value) => {
+        __wycoSendFrame({ type: "emit", value });
+    },
+    error: (err) => {
+        console.error(err instanceof Error ? err.stack ?? err.message : String(err));
+        exitSoon(1);
+    },
+    complete: () => exitSoon(0),
+});
+`.trim();
+
 /**
- * Typechecks and bundles a React `view.tsx` into a completely self-contained browser ESM
- * script (including React + ReactDOM mount + MessageChannel shims) ready for a
- * `default-src 'none'` sandboxed iframe with zero runtime network fetches.
+ * Checks and bundles a unit that runs in the background into one script without imports, ready for
+ * `deno run --deny-all --no-remote --no-npm`.
  */
-export async function bundleViewComponent(
+export async function compileProgram(
     environment: DescribedEnvironment,
     sourceCode: string,
-    libraries: readonly ViewLibrary[] = VIEW_LIBRARIES,
 ): Promise<BundleResult> {
-    const tc = typecheckView(environment, sourceCode, libraries);
-    if (!tc.ok) {
-        return { ok: false, diagnostics: tc.diagnostics };
+    const checked = typecheck(environment, sourceCode);
+    if (!checked.ok) {
+        return checked;
     }
 
-    const virtualModules = buildVirtualModules(environment, BROWSER_BRIDGE_SOURCE);
+    const modules = buildVirtualModules(environment, DENO_IPC_BRIDGE_SOURCE);
+    return bundle({ fileName: "unit.ts", source: sourceCode, modules }, PROGRAM_ENTRY, {
+        platform: "neutral",
+        mainFields: ["module", "main"],
+        target: "es2022",
+    });
+}
 
-    let css = "";
-    let warnings: string[] = [];
-    if (libraries.includes("tailwind")) {
-        const tailwind = await tailwindFor(sourceCode);
-        const colours = VIEW_COLORS.join(", ");
-
-        css = tailwind.css;
-        warnings = tailwind.unknown.map(
-            (name) => `view.tsx: class "${name}" has no effect. Colours are ${colours}.`,
-        );
-    }
-
-    const mountEntry = `
+const viewEntry = (css: string) => `
 const style = document.createElement("style");
 style.textContent = ${JSON.stringify(css)};
 document.head.append(style);
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import View from "./view.tsx";
+import View from "./unit";
 
 function WycoMountRoot() {
     const [props, setProps] = useState(() => (globalThis.__wycoProps ?? {}));
@@ -619,65 +498,40 @@ if (rootEl) {
 }
 `.trim();
 
-    const plugin: esbuild.Plugin = {
-        name: "wyco-view-virtual",
-        setup(build) {
-            build.onResolve({ filter: /^@wyco\// }, (args) => {
-                if (virtualModules.has(args.path)) {
-                    return { path: args.path, namespace: "wyco-virtual" };
-                }
-                return {
-                    errors: [{ text: `Disallowed or undeclared capability module "${args.path}"` }],
-                };
-            });
-            build.onResolve({ filter: /^\.\/view\.tsx$/ }, () => ({
-                path: "view.tsx",
-                namespace: "wyco-view-src",
-            }));
-            build.onLoad({ filter: /.*/, namespace: "wyco-virtual" }, (args) => ({
-                contents: virtualModules.get(args.path) ?? "",
-                loader: "js",
-                resolveDir: DAEMON_PKG_ROOT,
-            }));
-            build.onLoad({ filter: /.*/, namespace: "wyco-view-src" }, () => ({
-                contents: sourceCode,
-                loader: "tsx",
-                resolveDir: DAEMON_PKG_ROOT,
-            }));
-        },
-    };
-
-    try {
-        const res = await esbuild.build({
-            stdin: {
-                contents: mountEntry,
-                loader: "tsx",
-                resolveDir: DAEMON_PKG_ROOT,
-                sourcefile: "_wyco_view_mount.tsx",
-            },
-            bundle: true,
-            format: "esm",
-            platform: "browser",
-            jsx: "automatic",
-            define: {
-                "process.env.NODE_ENV": '"production"',
-            },
-            // Names are kept, so an error the render check reports still makes sense
-            minifyWhitespace: true,
-            minifySyntax: true,
-            write: false,
-            plugins: [plugin],
-        });
-
-        const output = res.outputFiles?.[0]?.text;
-        if (!output) {
-            return { ok: false, diagnostics: ["esbuild produced no view bundle"] };
-        }
-        return { ok: true, code: output, diagnostics: [], warnings };
-    } catch (err) {
-        return {
-            ok: false,
-            diagnostics: [err instanceof Error ? err.message : String(err)],
-        };
+/**
+ * Checks and bundles a React view into one script with React in it, ready for a sandboxed frame that
+ * can't load anything (`default-src 'none'`).
+ */
+export async function compileView(
+    environment: DescribedEnvironment,
+    sourceCode: string,
+    libraries: readonly ViewLibrary[] = VIEW_LIBRARIES,
+): Promise<BundleResult> {
+    const checked = typecheck(environment, sourceCode, libraries);
+    if (!checked.ok) {
+        return checked;
     }
+
+    let css = "";
+    let warnings: string[] = [];
+    if (libraries.includes("tailwind")) {
+        const tailwind = await tailwindFor(sourceCode);
+        const colours = VIEW_COLORS.join(", ");
+
+        css = tailwind.css;
+        warnings = tailwind.unknown.map(
+            (name) => `Class "${name}" has no effect. Colours are ${colours}.`,
+        );
+    }
+
+    const modules = buildVirtualModules(environment, BROWSER_BRIDGE_SOURCE);
+    const built = await bundle({ fileName: "unit.tsx", source: sourceCode, modules }, viewEntry(css), {
+        platform: "browser",
+        jsx: "automatic",
+        define: { "process.env.NODE_ENV": '"production"' },
+        // Names are kept, so an error the render check reports still makes sense
+        minifyWhitespace: true,
+        minifySyntax: true,
+    });
+    return { ...built, warnings };
 }

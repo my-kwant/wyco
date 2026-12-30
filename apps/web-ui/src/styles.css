@@ -1,7 +1,7 @@
 /*
  * --ask is reserved for wyco's own questions. Views can only paint inside their frame, so this
  * colour outside a frame always means wyco itself is asking. Do not use it for anything else.
- * --stopped is the same for apps that wyco has stopped.
+ * --stopped is the same for units that wyco has stopped.
  */
 :root {
     color-scheme: light dark;
@@ -63,17 +63,19 @@ summary { cursor: pointer; }
 .rail li button:not(.link, .needs-you, .remove) { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 36px; padding: 6px 10px; border-radius: 8px; }
 .rail li button:not(.link, .needs-you, .remove):hover { background: var(--hover); }
 .rail [aria-current="true"], .rail [aria-current="page"] { background: var(--panel); font-weight: 600; }
-.app-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.unit-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .running { width: 8px; height: 8px; border-radius: 50%; background: var(--running); flex: none; }
 .count { font-size: 13px; font-weight: 600; color: var(--accent); }
 .needs-you { background: var(--ask); color: var(--ask-ink); border-radius: 5px; padding: 1px 7px; font-size: 13px; font-weight: 600; }
 .stopped { background: var(--stopped); color: var(--stopped-ink); border-radius: 5px; padding: 1px 7px; font-size: 13px; font-weight: 600; }
 .examples { padding: 0 10px; font-size: 14px; display: grid; gap: 8px; }
-.apps li { position: relative; }
+.units li { position: relative; }
 .rail li .needs-you { position: absolute; inset-block-start: 50%; inset-inline-end: 36px; translate: 0 -50%; }
-.rail .apps li button:not(.needs-you, .remove) { padding-inline-end: 36px; }
-.rail .apps li:has(.needs-you) button:not(.needs-you, .remove) { padding-inline-end: 104px; }
-.apps .remove { position: absolute; inset-block-start: 3px; inset-inline-end: 3px; }
+.rail .units li button:not(.needs-you, .remove) { padding-inline-end: 36px; }
+.rail .units li:has(.needs-you) button:not(.needs-you, .remove) { padding-inline-end: 104px; }
+.rail .units li:has(.switch) button:not(.needs-you, .remove) { padding-inline-end: 76px; }
+.units .switch { position: absolute; inset-block-start: 50%; inset-inline-end: 36px; translate: 0 -50%; }
+.units .remove { position: absolute; inset-block-start: 3px; inset-inline-end: 3px; }
 .places { margin-top: auto; }
 .places button { justify-content: space-between; }
 
@@ -99,7 +101,7 @@ summary { cursor: pointer; }
 .typed input { height: 40px; padding: 0 10px; border: 1.5px solid var(--muted); border-radius: 8px; background: transparent; }
 .reasons { list-style: disc; padding-inline-start: 18px; font-size: 14px; }
 
-/* Over the whole shell, the app list too, where no app can draw. Only wyco opens it */
+/* Over the whole shell, the unit list too, where no unit can draw. Only wyco opens it */
 .panel { --card: var(--panel); width: min(840px, calc(100vw - 24px)); max-width: none; max-height: calc(100dvh - 48px); padding: 0; border: 2px solid var(--ask); border-radius: 14px; background: var(--card); color: var(--ink); overflow: hidden; box-shadow: 0 20px 70px rgb(0 0 0 / 0.45); }
 .panel[open] { display: flex; flex-direction: column; }
 .panel::backdrop { background: rgb(0 0 0 / 0.6); }
@@ -177,8 +179,8 @@ summary { cursor: pointer; }
 .inbox-head .link { font-size: 13px; }
 .note { padding: 12px 0; border-top: 1px solid var(--line); display: grid; gap: 4px; animation: arrive 0.25s ease-out; }
 .note header { display: flex; align-items: center; gap: 8px; }
-.note-app { flex: 1; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.note[data-unread="true"] .note-app { font-weight: 700; }
+.note-unit { flex: 1; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.note[data-unread="true"] .note-unit { font-weight: 700; }
 .note[data-level="alert"] strong { color: var(--bad); }
 .note p, .earlier { overflow-wrap: anywhere; }
 .note p strong { font-weight: 600; }

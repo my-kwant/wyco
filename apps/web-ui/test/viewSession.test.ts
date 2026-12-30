@@ -6,15 +6,15 @@ function setup() {
     const opened: string[] = [];
     const closed: string[] = [];
     const server = { refuses: false, isDown: false };
-    const session = new ViewSession("app", "key", {
-        open: async (appId, viewKey) => {
+    const session = new ViewSession("unit", "key", {
+        open: async (unitId, viewKey) => {
             if (server.isDown) {
                 throw new TypeError("Failed to fetch");
             }
             if (server.refuses) {
                 return null;
             }
-            opened.push(`${appId} ${viewKey}`);
+            opened.push(`${unitId} ${viewKey}`);
             return `ses_${opened.length}`;
         },
         close: async (id) => {
@@ -29,7 +29,7 @@ describe("View sessions (M7)", () => {
         const { opened, session } = setup();
         assert.deepEqual(opened, []);
         assert.deepEqual(await Promise.all([session.id(), session.id()]), ["ses_1", "ses_1"]);
-        assert.deepEqual(opened, ["app key"]);
+        assert.deepEqual(opened, ["unit key"]);
     });
 
     it("replaces an ended session once, however many calls notice", async () => {

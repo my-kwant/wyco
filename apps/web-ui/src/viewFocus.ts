@@ -115,7 +115,7 @@ export class ViewFocus {
         }, true);
     }
 
-    /** The view's own page reports on this port. The app's code can't reach it. */
+    /** The view's own page reports on this port. The unit's code can't reach it. */
     watch(view: HTMLIFrameElement, port: MessagePort): void {
         this.ports.set(view, port);
         port.onmessage = ({ data: { type, late } }: MessageEvent<ViewReport>) => {

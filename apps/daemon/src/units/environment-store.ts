@@ -1,19 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { ComponentName } from "@wyco/core";
-import {
-    EnvironmentSchema,
-    environmentId,
-    type Environment,
-    type Environments,
-} from "../gate/environments.js";
-import { RevisionError, readJson, writeJson, type Revision } from "./revisions.js";
+import { EnvironmentSchema, environmentId, type Environment } from "../gate/environments.js";
+import { RevisionError, readJson, writeJson } from "./revisions.js";
 
 const ENVIRONMENT_ID = /^env_[0-9a-f]{64}$/;
 
 /**
  * Every Environment that an update was saved with, under `<stateDir>/environments/`. The name of a
- * file is the digest of what it holds, so a file never changes, and updates of any app share it.
+ * file is the digest of what it holds, so a file never changes, and updates of any unit share it.
  */
 export class EnvironmentStore {
     private readonly dir: string;
@@ -22,29 +16,7 @@ export class EnvironmentStore {
         this.dir = path.join(stateDir, "environments");
     }
 
-    /** Returns only when each one can be read back. */
-    saveAll(environments: Environments): void {
-        for (const environment of Object.values(environments)) {
-            this.save(environment);
-        }
-    }
-
-    /**
-     * What each component of a revision may use. Throws if that cannot be read for all of them, and
-     * never makes up another.
-     */
-    of({ id: revisionId, manifest, environments = {} }: Revision): Environments {
-        const access: Environments = {};
-        for (const name of Object.keys(manifest.components) as ComponentName[]) {
-            const id = environments[name];
-            if (id === undefined) {
-                throw new RevisionError("CORRUPT", `"${revisionId}" has no record of what its ${name} may use`);
-            }
-            access[name] = this.get(id);
-        }
-        return access;
-    }
-
+    /** What a revision was saved with. Throws if that cannot be read, and never makes up another. */
     get(id: string): Environment {
         // IDs come from saved files, so one must never be able to name another path
         if (!ENVIRONMENT_ID.test(id)) {
@@ -65,7 +37,8 @@ export class EnvironmentStore {
         return parsed.data;
     }
 
-    private save(environment: Environment): void {
+    /** Returns only when it can be read back. */
+    save(environment: Environment): void {
         const id = environmentId(environment);
         if (!this.isIntact(id)) {
             fs.mkdirSync(this.dir, { recursive: true });

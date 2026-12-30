@@ -9,41 +9,51 @@ import {
     lineReader,
     type DaemonFrame,
     type NotificationLevel,
-    type Signal,
 } from "@wyco/core";
-import { Subject, type Subscription } from "rxjs";
-import { HeldAnswerError, type AppCallRefusal, type WycoGate } from "../gate/gate.js";
+import {
+    BehaviorSubject,
+    NEVER,
+    ReplaySubject,
+    Subject,
+    dematerialize,
+    materialize,
+    switchMap,
+    type Observable,
+    type Subscription,
+} from "rxjs";
+import { HeldAnswerError, type UnitCallRefusal, type WycoGate } from "../gate/gate.js";
 import type { SlotProvider } from "./slots.js";
 
-export interface WatcherNotification {
+export interface UnitNotification {
     id: string;
-    app_id: string;
+    unit_id: string;
     level: NotificationLevel;
     message: string;
     at: number;
 }
 
 export interface GatedErrorEntry {
-    app_id: string;
+    unit_id: string;
     source: "stderr" | "output_validation" | "protocol";
     message: string;
     at: number;
 }
 
 interface RunningWorker {
-    appId: string;
+    unitId: string;
     /** What the program acts as. Ends when it is stopped or replaced. */
     sessionId: string;
-    /** Another app may have the ID by the time that this program has stopped. */
+    /** Another unit may have the ID by the time that this program has stopped. */
     slot: SlotProvider;
+    /** What it sent, for those who follow it. */
+    output: ReplaySubject<unknown>;
     proc: ChildProcessWithoutNullStreams;
     bundlePath: string;
     activeRequests: Map<string, Subscription>;
     stopped: boolean;
 }
 
-export type StreamListener = (signal: Signal<unknown>) => void;
-export type NotificationListener = (notif: WatcherNotification) => void;
+export type NotificationListener = (notif: UnitNotification) => void;
 
 function resolveDenoBinary(): string {
     if (process.env.WYCO_DENO_BIN && fs.existsSync(process.env.WYCO_DENO_BIN)) {
@@ -56,78 +66,80 @@ function resolveDenoBinary(): string {
     return "deno";
 }
 
+/** How many of the latest values somebody gets who starts to follow a unit. */
+const KEPT_VALUES = 100;
+
 /**
- * Supervises default-deny Deno watcher workers (`deno run --deny-all --no-remote --no-npm`)
- * over `stdin`/`stdout` NDJSON IPC.
+ * Runs units in the background, each in a Deno process without any access of its own
+ * (`deno run --deny-all --no-remote --no-npm`), over `stdin`/`stdout` NDJSON IPC.
  * - Routes worker `invoke` frames through `WycoGate`.
- * - Validates worker `emit` frames against `output_schema` and fans out `Signal<O>` to subscribers.
+ * - Checks worker `emit` frames against the unit's output, and passes them on to those who follow it.
  * - Rate-limits `notify` frames and captures `stderr` in a Trusted-Shell-only gated error log.
  */
 export class WorkerSupervisor {
     private readonly gate: WycoGate;
     private readonly denoBin: string;
     private readonly workers = new Map<string, RunningWorker>();
-    private readonly streamListeners = new Map<string, Set<StreamListener>>();
-    private readonly recentEmissions = new Map<string, Signal<unknown>[]>();
-    private notifications: WatcherNotification[] = [];
+    /** The output of the latest run of each unit. */
+    private readonly outputs = new Map<string, BehaviorSubject<ReplaySubject<unknown> | null>>();
+    private notifications: UnitNotification[] = [];
     private readonly notificationListeners = new Set<NotificationListener>();
     private readonly errorLogs = new Map<string, GatedErrorEntry[]>();
     private readonly programChanges = new Subject<string>();
 
-    /** The app ID each time a program starts, stops or fails. */
+    private readonly ended = new Subject<string>();
+
+    /** The unit ID each time a program starts, stops or fails. */
     readonly programChanges$ = this.programChanges.asObservable();
+    /** The unit ID each time a program ends without having been stopped. */
+    readonly ended$ = this.ended.asObservable();
 
     constructor(gate: WycoGate, denoBin = resolveDenoBinary()) {
         this.gate = gate;
         this.denoBin = denoBin;
     }
 
-    isRunning(appId: string): boolean {
-        return this.workers.has(appId);
+    isRunning(unitId: string): boolean {
+        return this.workers.has(unitId);
     }
 
-    getNotifications(appId?: string): WatcherNotification[] {
+    getNotifications(unitId?: string): UnitNotification[] {
         return this.notifications
-            .filter((n) => !appId || n.app_id === appId)
+            .filter((n) => !unitId || n.unit_id === unitId)
             .map((n) => structuredClone(n));
     }
 
     /** Trusted-Shell-only runtime error log (never auto-returned to LLM). */
-    getGatedErrors(appId: string): GatedErrorEntry[] {
-        return (this.errorLogs.get(appId) ?? []).map((e) => structuredClone(e));
-    }
-
-    getRecentEmissions(appId: string, streamId = "watcher"): Signal<unknown>[] {
-        return (this.recentEmissions.get(`${appId}:${streamId}`) ?? []).map((s) =>
-            structuredClone(s),
-        );
+    getGatedErrors(unitId: string): GatedErrorEntry[] {
+        return (this.errorLogs.get(unitId) ?? []).map((e) => structuredClone(e));
     }
 
     /**
-     * Drops what an older version of a program sent. A newer view may not understand it, or may be
-     * allowed to send it on without asking.
+     * What a unit sends, now and after it was replaced by an update. Starts with the latest values of
+     * the run that goes on, and never with those of an earlier one: whoever follows a newer version may
+     * not understand them, or may be allowed to send them on without asking. Ends when the program
+     * ends by itself.
      */
-    forgetEmissions(appId: string): void {
-        this.recentEmissions.delete(`${appId}:watcher`);
+    output$(unitId: string): Observable<unknown> {
+        return this.outputOf(unitId).pipe(
+            switchMap((output: Observable<unknown> | null) => (output ?? NEVER).pipe(materialize())),
+            dematerialize(),
+        );
     }
 
-    /** Drops what the program of a removed app told the user. Another app may get the ID later. */
-    forgetMessages(appId: string): void {
-        this.errorLogs.delete(appId);
-        this.notifications = this.notifications.filter((n) => n.app_id !== appId);
-    }
-
-    subscribeStream(appId: string, streamId: string, listener: StreamListener): () => void {
-        const key = `${appId}:${streamId}`;
-        let set = this.streamListeners.get(key);
-        if (!set) {
-            set = new Set();
-            this.streamListeners.set(key, set);
+    private outputOf(unitId: string): BehaviorSubject<ReplaySubject<unknown> | null> {
+        let output = this.outputs.get(unitId);
+        if (!output) {
+            output = new BehaviorSubject<ReplaySubject<unknown> | null>(null);
+            this.outputs.set(unitId, output);
         }
-        set.add(listener);
-        return () => {
-            set?.delete(listener);
-        };
+        return output;
+    }
+
+    /** Drops what the program of a removed unit told the user. Another unit may get the ID later. */
+    forgetMessages(unitId: string): void {
+        this.errorLogs.delete(unitId);
+        this.notifications = this.notifications.filter((n) => n.unit_id !== unitId);
     }
 
     onNotification(listener: NotificationListener): () => void {
@@ -137,22 +149,19 @@ export class WorkerSupervisor {
         };
     }
 
-    startWatcher(appId: string, bundledCode: string): void {
-        const app = this.gate.getApp(appId);
-        if (!app?.active) {
-            throw new Error(`Application "${appId}" must be approved before starting watcher`);
+    start(unitId: string, bundledCode: string): void {
+        const unit = this.gate.getUnit(unitId);
+        if (unit?.active?.manifest.runs !== "background") {
+            throw new Error(`"${unitId}" has no approved version that runs in the background`);
         }
-        if (!app.active.manifest.components.watcher) {
-            throw new Error(`Application "${appId}" has no watcher component`);
-        }
-        if (this.workers.has(appId)) {
-            throw new Error(`Watcher for "${appId}" is already running`);
+        if (this.workers.has(unitId)) {
+            throw new Error(`"${unitId}" is already running`);
         }
 
-        const session = this.gate.openSession(appId, "watcher");
+        const session = this.gate.openSession(unitId);
         const bundleDir = path.join(os.tmpdir(), "wyco-workers");
         fs.mkdirSync(bundleDir, { recursive: true });
-        const bundlePath = path.join(bundleDir, `${appId}_${crypto.randomUUID()}.mjs`);
+        const bundlePath = path.join(bundleDir, `${unitId}_${crypto.randomUUID()}.mjs`);
         fs.writeFileSync(bundlePath, bundledCode, "utf8");
 
         const proc = spawn(
@@ -179,17 +188,19 @@ export class WorkerSupervisor {
         );
 
         const worker: RunningWorker = {
-            appId,
+            unitId,
             sessionId: session.id,
-            slot: app.slot,
+            slot: unit.slot,
+            output: new ReplaySubject(KEPT_VALUES),
             proc,
             bundlePath,
             activeRequests: new Map(),
             stopped: false,
         };
-        this.workers.set(appId, worker);
-        app.lifecycle = "running";
-        this.programChanges.next(appId);
+        this.workers.set(unitId, worker);
+        this.outputOf(unitId).next(worker.output);
+        unit.lifecycle = "running";
+        this.programChanges.next(unitId);
 
         const sendToWorker = (frame: DaemonFrame) => {
             if (worker.stopped || !proc.stdin.writable) return;
@@ -201,31 +212,41 @@ export class WorkerSupervisor {
         proc.stderr.on("data", (chunk: Buffer) => {
             const msg = chunk.toString("utf8").trim();
             if (msg.length > 0) {
-                this.recordError(appId, "stderr", msg);
+                this.recordError(unitId, "stderr", msg);
             }
         });
 
         // A write to a program that just ended must not take the daemon down
         proc.stdin.on("error", () => {});
-        proc.on("error", (err) => this.recordError(appId, "stderr", `Deno could not start: ${err.message}`));
+        proc.on("error", (err) => this.recordError(unitId, "stderr", `Deno could not start: ${err.message}`));
 
         // Not "exit": the last lines it wrote may still be unread then
         proc.on("close", (code) => {
             this.cleanupWorkerState(worker);
-            const currentApp = this.gate.getApp(appId);
+            const currentUnit = this.gate.getUnit(unitId);
             // A program that was slow to stop may already have a successor
-            if (currentApp?.slot === worker.slot && !this.workers.has(appId)) {
-                currentApp.lifecycle = worker.stopped || code === 0 ? "stopped" : "errored";
+            if (currentUnit?.slot === worker.slot && !this.workers.has(unitId)) {
+                currentUnit.lifecycle = worker.stopped || code === 0 ? "stopped" : "errored";
             }
-            this.programChanges.next(appId);
+            if (!worker.stopped) {
+                this.ended.next(unitId);
+                if (code === 0) {
+                    worker.output.complete();
+                } else {
+                    worker.output.error(new Error(`"${unitId}" stopped because of an error in its code`));
+                }
+            }
+            this.programChanges.next(unitId);
         });
     }
 
-    async stopWatcher(appId: string): Promise<void> {
-        const worker = this.workers.get(appId);
+    async stop(unitId: string): Promise<void> {
+        const worker = this.workers.get(unitId);
         if (!worker) return;
         worker.stopped = true;
         this.gate.endSession(worker.sessionId);
+        // Those who follow it wait for the next run
+        this.outputOf(unitId).next(null);
 
         for (const request of worker.activeRequests.values()) {
             request.unsubscribe();
@@ -251,15 +272,15 @@ export class WorkerSupervisor {
         });
 
         this.cleanupWorkerState(worker);
-        const app = this.gate.getApp(appId);
-        if (app?.slot === worker.slot) {
-            app.lifecycle = "stopped";
+        const unit = this.gate.getUnit(unitId);
+        if (unit?.slot === worker.slot) {
+            unit.lifecycle = "stopped";
         }
     }
 
     async shutdown(): Promise<void> {
         const ids = [...this.workers.keys()];
-        await Promise.all(ids.map((id) => this.stopWatcher(id)));
+        await Promise.all(ids.map((id) => this.stop(id)));
     }
 
     private cleanupWorkerState(worker: RunningWorker): void {
@@ -268,8 +289,8 @@ export class WorkerSupervisor {
         }
         worker.activeRequests.clear();
         this.gate.endSession(worker.sessionId);
-        if (this.workers.get(worker.appId) === worker) {
-            this.workers.delete(worker.appId);
+        if (this.workers.get(worker.unitId) === worker) {
+            this.workers.delete(worker.unitId);
         }
         try {
             fs.rmSync(worker.bundlePath, { force: true });
@@ -279,14 +300,14 @@ export class WorkerSupervisor {
     }
 
     private recordError(
-        appId: string,
+        unitId: string,
         source: GatedErrorEntry["source"],
         message: string,
     ): void {
-        const list = this.errorLogs.get(appId) ?? [];
-        list.push({ app_id: appId, source, message, at: Date.now() });
+        const list = this.errorLogs.get(unitId) ?? [];
+        list.push({ unit_id: unitId, source, message, at: Date.now() });
         if (list.length > 100) list.shift();
-        this.errorLogs.set(appId, list);
+        this.errorLogs.set(unitId, list);
     }
 
     private async handleWorkerLine(
@@ -299,9 +320,9 @@ export class WorkerSupervisor {
             frame = decodeClientFrame(line);
         } catch (err) {
             this.recordError(
-                worker.appId,
+                worker.unitId,
                 "protocol",
-                `Invalid frame from watcher: ${err instanceof Error ? err.message : String(err)}`,
+                `Invalid message from the program: ${err instanceof Error ? err.message : String(err)}`,
             );
             return;
         }
@@ -319,41 +340,26 @@ export class WorkerSupervisor {
             }
 
             case "emit": {
-                const validated = this.gate.validateWatcherEmission(worker.appId, frame.value);
-                if (!validated.ok) {
-                    this.recordError(
-                        worker.appId,
-                        "output_validation",
-                        `${validated.code}: ${validated.errors.join("; ")}`,
-                    );
-                    return;
-                }
-                const key = `${worker.appId}:watcher`;
-                const recent = this.recentEmissions.get(key) ?? [];
-                recent.push(validated.signal);
-                if (recent.length > 100) recent.shift();
-                this.recentEmissions.set(key, recent);
-
-                const listeners = this.streamListeners.get(key);
-                if (listeners) {
-                    for (const cb of listeners) {
-                        cb(structuredClone(validated.signal));
-                    }
+                const { ok, errors } = this.gate.checkOutput(worker.unitId, frame.value);
+                if (ok) {
+                    worker.output.next(frame.value);
+                } else {
+                    this.recordError(worker.unitId, "output_validation", errors.join("; "));
                 }
                 return;
             }
 
             case "notify": {
                 const decision = this.gate.checkNotify(
-                    worker.appId,
+                    worker.unitId,
                     frame.level,
                 );
                 if (!decision.allowed) {
                     return;
                 }
-                const notif: WatcherNotification = {
+                const notif: UnitNotification = {
                     id: crypto.randomUUID(),
-                    app_id: worker.appId,
+                    unit_id: worker.unitId,
                     level: frame.level,
                     message: frame.message,
                     at: Date.now(),
@@ -370,7 +376,7 @@ export class WorkerSupervisor {
                 const { req_id } = frame;
                 sendToWorker({ type: "status", req_id, status: "pending" });
 
-                const res = this.gate.callAsApp({
+                const res = this.gate.callAsUnit({
                     sessionId: worker.sessionId,
                     capabilityId: frame.capability_id,
                     input: frame.input,
@@ -389,7 +395,7 @@ export class WorkerSupervisor {
                     error: (err) => {
                         const isStream = this.gate.registry.get(frame.capability_id)?.descriptor.shape === "stream";
                         const detail = err instanceof Error ? err.message : String(err);
-                        console.error(`wyco: ${worker.appId}: ${frame.capability_id} failed: ${detail}`);
+                        console.error(`wyco: ${worker.unitId}: ${frame.capability_id} failed: ${detail}`);
                         if (err instanceof HeldAnswerError) {
                             sendToWorker({ type: "error", req_id, code: err.code, message: err.message });
                             return;
@@ -403,22 +409,12 @@ export class WorkerSupervisor {
                 request.add(() => worker.activeRequests.delete(req_id));
                 return;
             }
-
-            case "subscribe_stream": {
-                sendToWorker({
-                    type: "error",
-                    req_id: frame.req_id,
-                    code: "UNSUPPORTED",
-                    message: "Watcher-to-watcher stream subscription not supported in v1",
-                });
-                return;
-            }
         }
     }
 }
 
 /** Tells a program why its call did not run. */
-function refusalFrames(req_id: string, refusal: AppCallRefusal): DaemonFrame[] {
+function refusalFrames(req_id: string, refusal: UnitCallRefusal): DaemonFrame[] {
     switch (refusal.status) {
         case "awaiting_approval":
             return [

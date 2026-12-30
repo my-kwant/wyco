@@ -7,25 +7,17 @@ import {
     MIN_TILE_SPAN,
     SHELL_FRAME,
     WORKSPACE_COLUMNS,
+    unitTitle,
 } from "@wyco/core/shell";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import {
-    fetchAccess,
-    fetchAppStatus,
-    startApp,
-    stopApp,
-    type AccessOrigin,
-    type AppSummary,
-    type GatedErrorEntry,
-    type ViewBundle,
-    type ViewJsonEntry,
-} from "../api.js";
+import type { UnitSummary, ViewBundle, ViewJsonEntry } from "../api.js";
 import { capabilitiesOf, reachSummary, reveal } from "../describe.js";
 import { useViewUpdates } from "../useViewUpdates.js";
-import { Access } from "./Disclosure.js";
+import { Access, useOrigins } from "./Disclosure.js";
 import { Icon, Time } from "./Icon.js";
 import { RequestCard } from "./Questions.js";
 import { SandboxedViewHost } from "./SandboxedViewHost.js";
+import { Paused } from "./UnitPanel.js";
 import { Value } from "./Value.js";
 
 export interface TileLayout {
@@ -64,7 +56,6 @@ function TileFrame({
     title,
     isPaused = false,
     aside,
-    actions,
     above,
     children,
     contentHeight,
@@ -73,7 +64,6 @@ function TileFrame({
     title: string;
     isPaused?: boolean;
     aside?: ReactNode;
-    actions?: ReactNode;
     /** Trusted content between the title bar and the body, where a view cannot draw. */
     above?: ReactNode;
     children: ReactNode;
@@ -159,7 +149,6 @@ function TileFrame({
                 <h2>{title}</h2>
                 {aside}
                 <div className="tile-tools">
-                    {actions}
                     <button type="button" className="icon-button only-focus" aria-label="Move earlier" onClick={() => frame.onMove(-1)}>
                         <Icon name="left" />
                     </button>
@@ -212,165 +201,72 @@ function TileFrame({
     );
 }
 
-/** In place of the view: why wyco stopped the app, and how it can go on. */
-function Paused({ app, onReview }: { app: AppSummary; onReview: () => void }) {
-    let next = "It can't go on as it is. Ask your agent to update it.";
-    if (app.requires_reapproval) {
-        next = "It can go on if you allow this.";
-    } else if (app.last_update_declined) {
-        next = "You didn't allow this. Your agent can send you a version that does without it.";
-    }
-
-    return (
-        <div className="pad paused">
-            <p>Something it uses is no longer what you allowed, so wyco has stopped it:</p>
-            <ul className="reasons">
-                {app.paused_by.map((change) => (
-                    <li key={change}>{change}</li>
-                ))}
-            </ul>
-            <p>{next}</p>
-            {app.requires_reapproval && (
-                <button type="button" className="ask-button" onClick={onReview}>
-                    Review
-                </button>
-            )}
-            <p className="faint">
-                If the source goes back to how it was, the app goes on by itself once wyco is restarted.
-            </p>
-        </div>
-    );
-}
-
-export function AppTile({
-    app,
+export function UnitTile({
+    unit,
     bundle,
-    props,
+    input,
     catalogue,
     frame,
     asks,
     onDecided,
     onRequestConfirmation,
     onNotify,
-    onChanged,
     onReload,
     onReview,
 }: {
-    app: AppSummary;
+    unit: UnitSummary;
     bundle: ViewBundle | null;
-    props: Record<string, unknown>;
+    input: Record<string, unknown>;
     catalogue: ReadonlyMap<string, CapabilityDescriptor>;
     frame: TileFrameProps;
     asks: ApprovalRequest[];
     onDecided: (requestId: string, approved: boolean) => void;
     onRequestConfirmation: (
-        appId: string,
+        unitId: string,
         capabilityId: string,
         input: unknown,
         required: ConfirmationMode,
         requestId: string,
     ) => Promise<boolean>;
-    onNotify: (appId: string, level: string, message: string) => void;
-    onChanged: () => Promise<void>;
+    onNotify: (unitId: string, level: string, message: string) => void;
     /** Replaces the view with the one now in use. */
     onReload: () => Promise<void>;
     onReview: () => void;
 }) {
-    const [panel, setPanel] = useState<"access" | "problems" | null>(null);
+    const [showsAccess, setShowsAccess] = useState(false);
     const [contentHeight, setContentHeight] = useState<number>();
-    const [problems, setProblems] = useState<GatedErrorEntry[]>([]);
-    const [error, setError] = useState<string | null>(null);
-    const [origins, setOrigins] = useState<AccessOrigin[]>([]);
+    const origins = useOrigins(unit, showsAccess);
+    const title = unitTitle(unit.id);
     // What is approved is in force, and not what waits for a decision
-    const manifest = app.approved_manifest ?? app.manifest;
-    const access = app.approved_access ?? app.access;
+    const manifest = unit.approved_manifest ?? unit.manifest;
+    const access = unit.approved_access ?? unit.access;
     const caps = useMemo(() => capabilitiesOf(access, catalogue), [access, catalogue]);
-    const isPaused = app.paused_by.length > 0;
-
-    useEffect(() => {
-        if (!app.has_watcher_bundle) return;
-        const load = () =>
-            fetchAppStatus(app.id).then((s) => setProblems(s.gated_errors), () => {});
-        void load();
-        const timer = setInterval(load, 5000);
-        return () => clearInterval(timer);
-    }, [app.id, app.has_watcher_bundle]);
-
-    // Extra detail, so the panel shows without it if it cannot be loaded
-    useEffect(() => {
-        if (panel !== "access") {
-            return;
-        }
-
-        let isCurrent = true;
-        fetchAccess(app.id).then(
-            (latest) => {
-                if (isCurrent) {
-                    setOrigins(latest);
-                }
-            },
-            () => {},
-        );
-        return () => {
-            isCurrent = false;
-        };
-    }, [app.id, app.updated_at, panel]);
+    const isPaused = unit.paused_by.length > 0;
 
     const updates = useViewUpdates({
-        appId: app.id,
+        unitId: unit.id,
         open: bundle,
-        currentKey: app.view_key,
+        currentKey: unit.view_key,
         isPaused,
         onReload,
         onRemoved: frame.onClose,
     });
 
-    const toggleBackground = async () => {
-        setError(null);
-        try {
-            await (app.watcher_running ? stopApp(app.id) : startApp(app.id));
-        } catch (err) {
-            setError(err instanceof Error ? err.message : String(err));
-        }
-        await onChanged();
-    };
-    const toggle = (name: "access" | "problems") => setPanel(panel === name ? null : name);
-
     return (
         <TileFrame
             frame={frame}
-            title={manifest.name}
+            title={title}
             isPaused={isPaused}
             contentHeight={isPaused ? undefined : contentHeight}
             aside={
                 <button
                     type="button"
                     className="link reach"
-                    aria-expanded={panel === "access"}
-                    onClick={() => toggle("access")}
+                    aria-expanded={showsAccess}
+                    onClick={() => setShowsAccess(!showsAccess)}
                 >
                     {isPaused ? "Paused" : reachSummary(manifest, caps)}
                 </button>
-            }
-            actions={
-                <>
-                    {problems.length > 0 && (
-                        <button type="button" className="link bad" aria-expanded={panel === "problems"} onClick={() => toggle("problems")}>
-                            {problems.length} {problems.length === 1 ? "problem" : "problems"}
-                        </button>
-                    )}
-                    {app.has_watcher_bundle && !isPaused && (
-                        <label className="switch" title="Keeps running when this view is closed">
-                            <input
-                                type="checkbox"
-                                role="switch"
-                                checked={app.watcher_running}
-                                onChange={() => void toggleBackground()}
-                            />
-                            Background
-                        </label>
-                    )}
-                </>
             }
             above={
                 <>
@@ -379,7 +275,7 @@ export function AppTile({
                             key={r.id}
                             req={r}
                             caps={caps}
-                            appName={manifest.name}
+                            unitName={title}
                             onDecided={(ok) => onDecided(r.id, ok)}
                         />
                     ))}
@@ -393,8 +289,7 @@ export function AppTile({
                             </button>
                         </p>
                     )}
-                    {error && <p className="tile-panel bad" role="alert">{error}</p>}
-                    {panel === "access" && (
+                    {showsAccess && (
                         <div className="tile-panel">
                             <Access
                                 manifest={manifest}
@@ -405,30 +300,25 @@ export function AppTile({
                             />
                         </div>
                     )}
-                    {panel === "problems" && (
-                        <ul className="tile-panel problems">
-                            {problems.slice(-10).reverse().map((p, i) => (
-                                <li key={`${p.at}-${i}`}>
-                                    <Time at={p.at} /> {reveal(p.message)}
-                                </li>
-                            ))}
-                        </ul>
-                    )}
                 </>
             }
         >
-            {isPaused && <Paused app={app} onReview={onReview} />}
+            {isPaused && (
+                <div className="pad">
+                    <Paused unit={unit} onReview={onReview} />
+                </div>
+            )}
             {!isPaused && bundle === null && <p className="faint pad">Opening…</p>}
             {!isPaused && bundle && (
                 <SandboxedViewHost
-                    appId={app.id}
-                    title={manifest.name}
+                    unitId={unit.id}
+                    title={title}
                     bundleCode={bundle.code}
                     bundleKey={bundle.key}
-                    viewProps={props}
+                    viewProps={input}
                     capabilities={caps}
                     onRequestConfirmation={onRequestConfirmation}
-                    onIframeNotify={(level, message) => onNotify(app.id, level, message)}
+                    onIframeNotify={(level, message) => onNotify(unit.id, level, message)}
                     onContentHeight={setContentHeight}
                     onInput={updates.noteInput}
                 />

@@ -7,11 +7,11 @@ import {
     ApprovalBroker,
     AuditLog,
     DaemonAuth,
-    DiskAppStore,
+    DiskUnitStore,
     WycoGate,
     createDaemonApp,
 } from "../../dist/exports.js";
-import { submitStub } from "../helpers.ts";
+import { install, submit, view } from "../helpers.ts";
 
 type Json = Record<string, any>;
 
@@ -21,7 +21,7 @@ function setup(opts: { stateDir?: string; now?: () => number } = {}) {
         approvals: new ApprovalBroker({ now: opts.now }),
         ...(opts.stateDir
             ? {
-                  store: new DiskAppStore(opts.stateDir),
+                  store: new DiskUnitStore(opts.stateDir),
                   audit: new AuditLog(path.join(opts.stateDir, "audit.jsonl")),
               }
             : {}),
@@ -93,41 +93,34 @@ function setup(opts: { stateDir?: string; now?: () => number } = {}) {
     };
 }
 
-const manifest = (caps: string[]) => ({
-    id: "app",
-    name: "App",
-    version: "1",
-    purpose: "test",
-    capabilities: caps.map((id) => ({ id, used_by: ["view"] })),
-    components: { view: {} },
-});
+const unitUsing = (...ids: string[]) => ({ board: view(Object.fromEntries(ids.map((id) => [id, {}]))) });
 
 describe("M6.5 forged approval", () => {
     it("requires the shell role for every route that decides or reads runtime data", async () => {
         const { agent, shell, client, gate } = setup();
-        gate.planApp(manifest([]));
-        submitStub(gate, "app");
-        const digest = gate.approvalDigest(gate.getApp("app")!);
+        submit(gate, unitUsing());
+        const digest = gate.approvalDigest(gate.getUnit("board")!);
         const anonymous = client(null);
         const wrong = client("not-a-token");
 
         const shellOnly: Array<[string, string]> = [
-            ["POST", "/apps/app/approve"],
-            ["POST", "/apps/app/start"],
-            ["POST", "/apps/app/stop"],
-            ["GET", "/apps/app/status"],
-            ["GET", "/apps/app/view-bundle"],
-            ["POST", "/apps/app/sessions"],
+            ["POST", "/units/board/approve"],
+            ["POST", "/units/board/start"],
+            ["POST", "/units/board/stop"],
+            ["GET", "/units/board/status"],
+            ["GET", "/units/board/view-bundle"],
+            ["POST", "/units/board/sessions"],
             ["DELETE", "/sessions/x"],
-            ["GET", "/sessions/x/streams/watcher/sse"],
-            ["POST", "/invoke/app"],
-            ["POST", "/invoke/app/stream"],
+            ["POST", "/invoke/unit"],
+            ["POST", "/invoke/unit/stream"],
             ["GET", "/requests"],
             ["POST", "/requests/x/decide"],
             ["GET", "/view/json"],
             ["GET", "/events/sse"],
             ["GET", "/audit"],
-            ["GET", "/apps/app/access"],
+            ["GET", "/units/board/access"],
+            ["POST", "/units/board/decline"],
+            ["DELETE", "/units/board"],
             ["POST", "/shell/pair-code"],
             ["GET", "/some/future/route"],
         ];
@@ -137,9 +130,9 @@ describe("M6.5 forged approval", () => {
             assert.equal((await wrong(method, route, body)).status, 401, route);
             assert.equal((await agent(method, route, body)).status, 403, route);
         }
-        assert.equal(gate.getApp("app")!.active, null);
+        assert.equal(gate.getUnit("board")!.active, null);
 
-        assert.equal((await shell("POST", "/apps/app/approve", { digest })).status, 200);
+        assert.equal((await shell("POST", "/units/board/approve", { digest })).status, 200);
     });
 
     it("rejects foreign origins and rebound hosts even with shell credentials", async () => {
@@ -159,14 +152,12 @@ describe("M6.5 forged approval", () => {
 
     it("rejects an approval when the plan changed after it was displayed", async () => {
         const { shell, gate } = setup();
-        gate.planApp(manifest([]));
-        submitStub(gate, "app");
-        const seen = gate.approvalDigest(gate.getApp("app")!);
-        gate.planApp(manifest(["t.read"]));
-        submitStub(gate, "app");
-        assert.equal((await shell("POST", "/apps/app/approve", { digest: seen })).status, 409);
-        assert.equal((await shell("POST", "/apps/app/approve", {})).status, 400);
-        assert.equal(gate.getApp("app")!.active, null);
+        submit(gate, unitUsing());
+        const seen = gate.approvalDigest(gate.getUnit("board")!);
+        submit(gate, unitUsing("t.read"));
+        assert.equal((await shell("POST", "/units/board/approve", { digest: seen })).status, 409);
+        assert.equal((await shell("POST", "/units/board/approve", {})).status, 400);
+        assert.equal(gate.getUnit("board")!.active, null);
     });
 
     it("pairs a browser once per code and keeps it paired across restarts", async () => {
@@ -232,12 +223,10 @@ describe("M6.5 self-asserted confirmation", () => {
 
     it("binds a view confirmation to one exact call", async () => {
         const { shell, gate, calls } = setup();
-        gate.planApp(manifest(["t.wipe"]));
-        submitStub(gate, "app");
-        gate.approveApp("app");
-        const session_id = gate.openSession("app", "view").id;
+        install(gate, unitUsing("t.wipe"));
+        const session_id = gate.openSession("board").id;
         const invoke = (input: unknown, confirmation_id?: string) =>
-            shell("POST", "/invoke/app", {
+            shell("POST", "/invoke/unit", {
                 session_id,
                 capability_id: "t.wipe",
                 input,
@@ -358,23 +347,21 @@ describe("M6.5 no history dependence", () => {
     });
 });
 
-describe("M6.5 props steering and audit contents", () => {
-    it("holds props for privileged apps and keeps every value out of audit.jsonl", async () => {
+describe("M6.5 input steering and audit contents", () => {
+    it("holds input for privileged units and keeps every value out of audit.jsonl", async () => {
         const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "wyco-audit-"));
         try {
             const { agent, shell, gate } = setup({ stateDir });
-            gate.planApp(manifest(["t.read"]));
-            submitStub(gate, "app");
-            gate.approveApp("app");
+            install(gate, unitUsing("t.read"));
 
-            const res = await agent("POST", "/apps/app/open", { props: { q: "PRIVATE_PROP" } });
+            const res = await agent("POST", "/units/board/open", { input: { q: "PRIVATE_INPUT" } });
             assert.equal(res.status, 202);
-            assert.deepEqual(gate.getApp("app")!.props, {});
+            assert.deepEqual(gate.getUnit("board")!.input, {});
             await shell("POST", `/requests/${res.json.request_id}/decide`, {
                 stage: "confirmation",
                 decision: "approve",
             });
-            assert.deepEqual(gate.getApp("app")!.props, { q: "PRIVATE_PROP" });
+            assert.deepEqual(gate.getUnit("board")!.input, { q: "PRIVATE_INPUT" });
 
             const read = await agent("POST", "/invoke/agent", { capability_id: "t.read" });
             await shell("POST", `/requests/${read.json.request_id}/decide`, {
@@ -383,11 +370,11 @@ describe("M6.5 props steering and audit contents", () => {
             });
             await agent("POST", `/requests/${read.json.request_id}/collect`, {});
             await agent("POST", "/invoke/agent", { capability_id: "t.broken" });
-            gate.checkNotify("app", "alert");
+            gate.checkNotify("board", "alert");
 
             const audit = fs.readFileSync(path.join(stateDir, "audit.jsonl"), "utf8");
             assert.match(audit, /release:t\.read/);
-            assert.match(audit, /update_props:app/);
+            assert.match(audit, /update_input:board/);
             assert.doesNotMatch(audit, /PRIVATE/);
         } finally {
             fs.rmSync(stateDir, { recursive: true, force: true });
@@ -398,17 +385,14 @@ describe("M6.5 props steering and audit contents", () => {
         const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "wyco-restart-"));
         try {
             const { gate } = setup({ stateDir });
-            gate.planApp(manifest([]));
-            submitStub(gate, "app");
-            gate.approveApp("app");
-            gate.planApp(manifest(["t.read"]));
-            submitStub(gate, "app");
+            install(gate, unitUsing());
+            submit(gate, unitUsing("t.read"));
 
             const restarted = setup({ stateDir }).gate;
             restarted.hydrateFromStore();
-            const app = restarted.getApp("app")!;
-            assert.deepEqual(app.active!.manifest.capabilities, []);
-            assert.ok(app.waiting!.reasons.some((r) => r.includes("t.read")));
+            const unit = restarted.getUnit("board")!;
+            assert.deepEqual(unit.active!.manifest.uses, {});
+            assert.ok(unit.waiting!.reasons.some((r) => r.includes("t.read")));
         } finally {
             fs.rmSync(stateDir, { recursive: true, force: true });
         }
@@ -433,35 +417,27 @@ describe("M6.5 view egress", () => {
     });
 });
 
-describe("app listing", () => {
+describe("the list of units", () => {
     it("is short for agents and complete for the shell", async () => {
         const { gate, agent, shell } = setup();
-        gate.planApp({
-            id: "a1",
-            name: "Reader",
-            version: "1.0.0",
-            purpose: "Read",
-            capabilities: [{ id: "t.read", tier: "full", used_by: ["view"] }],
-            components: { view: { props_schema: { type: "object" } } },
-        });
-        submitStub(gate, "a1");
+        const input = { type: "object" };
+        submit(gate, { reader: view({ "t.read": {} }, { purpose: "Read", input }) });
         const expected = {
-            id: "a1",
-            name: "Reader",
-            version: "1.0.0",
+            id: "reader",
             purpose: "Read",
+            runs: "screen",
             lifecycle: "planned",
-            capabilities: [{ id: "t.read", tier: "full" }],
-            components: ["view"],
-            props_schema: { type: "object" },
+            uses: { "t.read": "full" },
+            input,
         };
-        const list = async (as: typeof agent) => (await as("GET", "/apps")).json.apps;
+        const list = async (as: typeof agent) => (await as("GET", "/units")).json.units;
         assert.deepEqual(await list(agent), [{ ...expected, awaiting_approval: true }]);
 
         const [full] = await list(shell);
         assert.equal(full.approved_manifest, null);
-        assert.ok(full.manifest.components.view);
-        gate.approveApp("a1", full.approval_digest);
+        assert.deepEqual(full.decided_with, ["reader"]);
+        gate.approveUnit("reader", full.approval_digest);
         assert.deepEqual(await list(agent), [{ ...expected, lifecycle: "approved" }]);
+        assert.deepEqual((await list(shell))[0].decided_with, []);
     });
 });

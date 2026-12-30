@@ -35,3 +35,10 @@ export const USUAL_TILE_WIDTHS = {
 
 /** A phone, or a tile the user made small. The shell allows less, but no view has to fit that. */
 export const NARROWEST_TILE_WIDTH = 280;
+
+/** What people read instead of the ID: "hot-shares" is "Hot shares". */
+export function unitTitle(id: string): string {
+    const words = id.replace(/([a-z0-9])([A-Z])/g, "$1 $2").split(/[-_\s]+/).filter(Boolean);
+    const text = words.join(" ");
+    return text.charAt(0).toUpperCase() + text.slice(1);
+}

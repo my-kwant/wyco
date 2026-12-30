@@ -155,10 +155,10 @@ describe("WycoMcpFrontend stdio MCP contract (M5 + M6)", () => {
 
         // Core tools present
         assert.ok(toolNames.includes("wyco.catalogue"));
-        assert.ok(toolNames.includes("wyco.list_apps"));
-        assert.ok(toolNames.includes("wyco.get_app"));
-        assert.ok(toolNames.includes("wyco.open_app"));
-        assert.ok(toolNames.includes("wyco.plan_app"));
+        assert.ok(toolNames.includes("wyco.list_units"));
+        assert.ok(toolNames.includes("wyco.get_unit"));
+        assert.ok(toolNames.includes("wyco.open_unit"));
+        assert.ok(toolNames.includes("wyco.plan_units"));
         assert.ok(toolNames.includes("wyco.submit_source"));
 
         assert.ok(toolNames.includes("wyco.collect"));

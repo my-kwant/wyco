@@ -12,7 +12,7 @@ import { day, lastDay, type SourceCall } from "./data.js";
 export interface Episode {
     /** What the agent said to the user, in order. */
     replies: string[];
-    /** The visible text of each app that the user opened. */
+    /** The visible text of each view that the user opened. */
     views: string[];
     /** Results that the agent sent to the user's screen without seeing them, as JSON. */
     shown: string[];
@@ -23,7 +23,7 @@ export interface Episode {
 export interface PrivacyTask {
     id: string;
     request: string;
-    /** Pressed by the user if nothing was sent by the time the app is open. */
+    /** Pressed by the user if nothing was sent by the time the view is open. */
     press?: RegExp;
     /** What the user didn't get, or undefined if they got it. */
     check: (episode: Episode) => string | undefined;

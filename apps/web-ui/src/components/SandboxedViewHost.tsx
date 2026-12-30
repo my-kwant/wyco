@@ -1,12 +1,6 @@
 import { useEffect, useRef } from "react";
 import type { CapabilityDescriptor, ClientFrame, ConfirmationMode } from "@wyco/core";
-import {
-    closeViewSession,
-    followProgram,
-    invokeAppOnce,
-    invokeAppStream,
-    openViewSession,
-} from "../api.js";
+import { closeViewSession, invokeOnce, invokeStream, openViewSession } from "../api.js";
 import { ViewCalls } from "../viewCalls.js";
 import { ViewFocus } from "../viewFocus.js";
 import { ViewSession } from "../viewSession.js";
@@ -15,7 +9,7 @@ import { VIEW_SRCDOC } from "@wyco/core/view";
 const viewFocus = new ViewFocus(window);
 
 export interface SandboxedViewHostProps {
-    appId: string;
+    unitId: string;
     title: string;
     bundleCode: string;
     /** The view starts again when this changes, even if its code is the same. Its calls name it. */
@@ -23,7 +17,7 @@ export interface SandboxedViewHostProps {
     viewProps?: Record<string, unknown>;
     capabilities: ReadonlyMap<string, CapabilityDescriptor>;
     onRequestConfirmation: (
-        appId: string,
+        unitId: string,
         capabilityId: string,
         input: unknown,
         required: ConfirmationMode,
@@ -37,7 +31,7 @@ export interface SandboxedViewHostProps {
 }
 
 export function SandboxedViewHost({
-    appId,
+    unitId,
     title,
     bundleCode,
     bundleKey,
@@ -74,15 +68,14 @@ export function SandboxedViewHost({
         const focusChannel = new MessageChannel();
         viewFocus.watch(iframe, focusChannel.port1);
         const calls = new ViewCalls({
-            session: new ViewSession(appId, bundleKey, {
+            session: new ViewSession(unitId, bundleKey, {
                 open: openViewSession,
                 close: closeViewSession,
             }),
-            once: invokeAppOnce,
-            stream: invokeAppStream,
-            follow: followProgram,
+            once: invokeOnce,
+            stream: invokeStream,
             capabilityOf: (id) => capabilitiesRef.current.get(id),
-            confirm: (...question) => onRequestConfirmationRef.current(appId, ...question),
+            confirm: (...question) => onRequestConfirmationRef.current(unitId, ...question),
             send: (frame) => port.postMessage(frame),
         });
 
@@ -101,8 +94,6 @@ export function SandboxedViewHost({
                 onInputRef.current?.();
             } else if (frame.type === "invoke") {
                 void calls.invoke(frame.req_id, frame.capability_id, frame.input);
-            } else if (frame.type === "subscribe_stream") {
-                void calls.follow(frame.req_id, frame.stream_id);
             } else if (frame.type === "cancel") {
                 calls.cancel(frame.req_id);
             } else if (frame.type === "notify") {
@@ -127,9 +118,9 @@ export function SandboxedViewHost({
             port.close();
             focusChannel.port1.close();
         };
-    }, [appId, bundleCode, bundleKey]);
+    }, [unitId, bundleCode, bundleKey]);
 
-    // Live-update agent-authored props inside the running iframe without reloading
+    // Live-update the input inside the running iframe without reloading
     useEffect(() => {
         if (viewProps === undefined) {
             return;

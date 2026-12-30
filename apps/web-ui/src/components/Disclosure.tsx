@@ -1,8 +1,6 @@
-import type {
-    ApplicationManifest,
-    CapabilityDescriptor,
-    ConfirmationMode,
-} from "@wyco/core";
+import type { CapabilityDescriptor, ConfirmationMode, UnitManifest } from "@wyco/core";
+import { useEffect, useState } from "react";
+import { fetchAccess, type AccessOrigin, type UnitAccess, type UnitSummary } from "../api.js";
 import {
     REACH_TITLE,
     accessOrigin,
@@ -13,11 +11,10 @@ import {
     humanField,
     quoted,
     reachOf,
-    type AppCapability,
+    type UnitCapability,
     type GrantDiff,
     type Reach,
 } from "../describe.js";
-import type { AccessOrigin, AppAccess } from "../api.js";
 
 type Caps = ReadonlyMap<string, CapabilityDescriptor>;
 
@@ -68,12 +65,14 @@ const ASKS: Record<ConfirmationMode, string> = {
 
 function Grant({
     diff: { grant, change, previousTier, previousAsks },
+    runs,
     cap,
     asks,
     origin,
 }: {
     diff: GrantDiff;
-    cap: AppCapability | undefined;
+    runs: UnitManifest["runs"];
+    cap: UnitCapability | undefined;
     asks: ConfirmationMode | undefined;
     origin: AccessOrigin | undefined;
 }) {
@@ -82,8 +81,8 @@ function Grant({
         ...factsOf(cap),
         ...(grant.max_calls_per_minute ? [`At most ${grant.max_calls_per_minute} times a minute`] : []),
         ...(grant.input_constraints ? ["Its input is limited"] : []),
-        ...(grant.used_by.includes("watcher") && asks && asks !== "none"
-            ? ["Won't work in the background, because it has to ask"]
+        ...(runs === "background" && asks && asks !== "none"
+            ? ["Won't work, because it has to ask and runs in the background"]
             : []),
     ];
     return (
@@ -119,7 +118,31 @@ function Grant({
 
 const ORDER: Reach[] = ["unknown", "changes", "outside", "private", "open"];
 
-/** What a program can reach, most consequential first, with changes since the last approval. */
+/** Which update gave a unit its access. Extra detail: empty if it can't be loaded. */
+export function useOrigins({ id, updated_at: updatedAt }: UnitSummary, isShown: boolean): AccessOrigin[] {
+    const [origins, setOrigins] = useState<AccessOrigin[]>([]);
+    useEffect(() => {
+        if (!isShown) {
+            return;
+        }
+
+        let isCurrent = true;
+        fetchAccess(id).then(
+            (latest) => {
+                if (isCurrent) {
+                    setOrigins(latest);
+                }
+            },
+            () => {},
+        );
+        return () => {
+            isCurrent = false;
+        };
+    }, [id, updatedAt, isShown]);
+    return origins;
+}
+
+/** What a unit can reach, most consequential first, with changes since the last approval. */
 export function Access({
     manifest,
     approved,
@@ -128,11 +151,11 @@ export function Access({
     catalogue,
     origins = [],
 }: {
-    manifest: ApplicationManifest;
-    approved: ApplicationManifest | null;
-    access: AppAccess[];
+    manifest: UnitManifest;
+    approved: UnitManifest | null;
+    access: UnitAccess[];
     /** What it may do now, to point out what an update changes. */
-    approvedAccess?: AppAccess[] | null;
+    approvedAccess?: UnitAccess[] | null;
     catalogue: Caps;
     /** Which update gave it each kind of access, when it already has it. */
     origins?: AccessOrigin[];
@@ -155,6 +178,7 @@ export function Access({
                             <Grant
                                 key={g.grant.id}
                                 diff={g}
+                                runs={manifest.runs}
                                 cap={caps.get(g.grant.id)}
                                 asks={access.find(({ id }) => id === g.grant.id)?.asks}
                                 origin={origins.find((o) => o.capability_id === g.grant.id)}

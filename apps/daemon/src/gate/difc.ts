@@ -20,7 +20,7 @@ export function maxConfirmation(a: ConfirmationMode, b: ConfirmationMode): Confi
 /**
  * What the user is asked before a call, whoever makes it, and which labels are a reason for it. `holds`
  * are those of everything that the caller can read, and not only of what it has read so far: wyco cannot
- * follow a value once a component has it. It never asks less than the author `wanted`.
+ * follow a value once a unit has it. It never asks less than the author `wanted`.
  *
  * - Private data could leave: a caller that holds `sensitive` data makes an `external` call.
  * - Outside text could cause a change: a caller that holds `untrusted` data makes a call with an effect.

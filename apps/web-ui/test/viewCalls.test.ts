@@ -73,25 +73,24 @@ class World {
             return this.session;
         };
         this.view = new ViewCalls({
-            session: new ViewSession("app", "key", { open, close: async () => {} }),
+            session: new ViewSession("unit", "key", { open, close: async () => {} }),
             once,
             stream,
-            follow: stream,
             capabilityOf: (id) => CAPABILITIES[id as keyof typeof CAPABILITIES],
             confirm: async () => true,
             send: (frame) => this.heard.push(textOf(frame)),
         });
     }
 
-    /** Streams of capabilities are cut off. The browser reconnects a program's by itself. */
+    /** Every open stream is cut off. */
     stop() {
         this.isUp = false;
         this.session = null;
         this.endStreams.splice(0).forEach((end) => end());
     }
 
-    /** What the browser is told once it has reconnected to a daemon that was restarted. */
-    refuseStreams() {
+    /** The daemon still runs, and ends the session with everything in it. */
+    endSession() {
         this.session = null;
         this.endStreams.splice(0).forEach((end) => end({ ...ENDED, wasOpen: true }));
     }
@@ -127,7 +126,7 @@ describe("Calls of a view while wyco is away", { timeout: 10_000 }, () => {
     beforeEach(() => mock.timers.enable({ apis: ["setTimeout"] }));
     afterEach(() => mock.timers.reset());
 
-    it("says that wyco is gone, and not that the app was updated", async () => {
+    it("says that wyco is gone, and not that the unit was updated", async () => {
         const world = new World();
         world.isUp = false;
         for (const name of ["read", "write", "deploy"]) {
@@ -154,7 +153,7 @@ describe("Calls of a view while wyco is away", { timeout: 10_000 }, () => {
     });
 
     it("does not repeat a stream that changes something either", async () => {
-        for (const end of ["stop", "refuseStreams"] as const) {
+        for (const end of ["stop", "endSession"] as const) {
             const world = new World();
             void world.view.invoke("1", "deploy", {});
             await pass(0);
@@ -166,12 +165,11 @@ describe("Calls of a view while wyco is away", { timeout: 10_000 }, () => {
         }
     });
 
-    it("says that the app was updated once the daemon refuses", async () => {
+    it("says that the unit was updated once the daemon refuses", async () => {
         const world = new World();
         world.isOutdated = true;
         await world.view.invoke("1", "read", {});
-        await world.view.follow("2", "watcher");
-        assert.deepEqual(world.heard, [UPDATED, UPDATED]);
+        assert.deepEqual(world.heard, [UPDATED]);
     });
 
     it("sends a call again with a new session after a restart, and asks the user again", async () => {
@@ -204,28 +202,24 @@ describe("Calls of a view while wyco is away", { timeout: 10_000 }, () => {
         const world = new World();
         world.isUp = false;
         void world.view.invoke("1", "watch", {});
-        void world.view.follow("2", "watcher");
         await pass(10_000);
         world.isUp = true;
         await pass(10_000);
-        assert.deepEqual(world.heard, ["live", "live"]);
+        assert.deepEqual(world.heard, ["live"]);
     });
 
-    it("follows the program with a new session after every restart", async () => {
+    it("starts a stream again with a new session whenever its own ends", async () => {
         const world = new World();
-        await world.view.invoke("1", "read", {});
-        world.refuseStreams();
-        // Its first connection is refused, because the session is from before the restart
-        void world.view.follow("2", "watcher");
+        void world.view.invoke("1", "watch", {});
         await pass(0);
-        world.refuseStreams();
-        await pass(0);
-        world.refuseStreams();
-        await pass(0);
-        assert.deepEqual(world.heard, ["value", "complete", "live", "live", "live"]);
+        for (const _ of [1, 2]) {
+            world.endSession();
+            await pass(0);
+        }
+        assert.deepEqual(world.heard, ["live", "live", "live"]);
     });
 
-    it("leaves the last value on screen if the app was updated meanwhile", async () => {
+    it("leaves the last value on screen if the unit was updated meanwhile", async () => {
         const world = new World();
         void world.view.invoke("1", "watch", {});
         await pass(0);
@@ -239,7 +233,7 @@ describe("Calls of a view while wyco is away", { timeout: 10_000 }, () => {
     it("says nothing about calls that the view gave up on, and stops trying", async () => {
         const world = new World();
         void world.view.invoke("1", "watch", {});
-        void world.view.follow("2", "watcher");
+        void world.view.invoke("2", "watch", {});
         world.isSlow = true;
         void world.view.invoke("3", "read", {});
         await pass(0);

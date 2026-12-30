@@ -1,6 +1,7 @@
 # wyco — v1 Design Specification
 
 > **Status:** Locked v1 baseline with the agent release policy in §4 (M6.5) and M7 revisions, the M7.5 Environments, and planned milestones M8–M10 in §7. Items marked **[OPEN]** are explicitly deferred beyond v1.
+> **Units (2026-12-29):** an app used to have one manifest for a view and a "watcher". Now each is a **unit** with a manifest of its own, and one can use the other. Sections 1 to 6 describe that. The milestones in §7 describe what was built and planned with the older form, and M8 to M10 have to be worked out again. [remodel.md](remodel.md) says what comes next.
 > **Date:** 2026-12-21
 
 ---
@@ -10,15 +11,15 @@
 **wyco** (*"with your consent, obviously"*) is a local-first consent boundary and persistent software layer for AI agents.
 
 1. **Intent ≠ Consent:** Current agent systems collapse task intent (*"help me plan a trip"*) into blanket data authorization (*"here is your calendar, contacts, and filesystem"*). wyco enforces a strict separation: **intent proposes, consent disposes.**
-2. **Agents as Software Builders, Not Data Sinks:** Instead of shipping private data to an inference provider every time a user wants something done, agents read *only capability schemas* and generate durable local **Applications** (React **Views** and Deno **Watchers**) that operate on private data locally—while wyco enforces what data leaves the machine.
+2. **Agents as Software Builders, Not Data Sinks:** Instead of shipping private data to an inference provider every time a user wants something done, agents read *only capability schemas* and generate durable local **units** (React views, and background programs in Deno) that operate on private data locally—while wyco enforces what data leaves the machine.
 
 **North Star Milestone (The NAS Demo):**
 A user writes a custom MCP server for their home NAS (`shares.list`, `files.read`, `metrics.watch`, `service.restart`) using `@wyco/sdk`. They ask an agent: *"Build me a NAS dashboard and alert me if any share hits 90% or temps exceed 75°C."*
 * The agent sees **only the NAS capability schemas**—zero bytes of actual files or share contents go to the LLM.
-* The agent submits a `wyco.json` plan, receives the daemon-generated `@wyco/*` TypeScript declarations, and generates `watcher.ts` and `view.tsx`.
-* The daemon typechecks (including tier-projected types and component `output_schema`) and bundles (`esbuild`) the application.
-* The user approves the frozen `wyco.json` in the **Trusted Shell**.
-* The dashboard renders live NAS metrics, files, and watcher alerts inside a strict-CSP sandboxed iframe via `MessageChannel`, the `--deny-all` Deno watcher alerts locally, and `service.restart` requires explicit confirmation in the Trusted Shell.
+* The agent plans two units, a program and a view that uses it. It receives the daemon-generated `@wyco/*` TypeScript declarations for each, and writes their code.
+* The daemon typechecks both (including tier-projected types and the program's output) and bundles them (`esbuild`).
+* The user approves both frozen manifests with one click in the **Trusted Shell**.
+* The dashboard renders live NAS metrics, files, and alerts inside a strict-CSP sandboxed iframe via `MessageChannel`, the `--deny-all` Deno program alerts locally, and `service.restart` requires explicit confirmation in the Trusted Shell.
 
 ---
 
@@ -26,10 +27,10 @@ A user writes a custom MCP server for their home NAS (`shares.list`, `files.read
 
 1. **Honest Boundary, Not Total Gate:** wyco only governs calls routed through it. Ambient harness access (e.g., an agent's direct shell/filesystem access) is *reported* via boundary attestation, never falsely claimed to be blocked.
 2. **DIFC Confidentiality vs. Integrity:** `sensitive` (confidentiality), `untrusted` (integrity), and `external` (egress sink) are strictly orthogonal. Labels are never cleared. A user may **release** one exact `sensitive` payload to an agent after previewing it (§4), which does not change the label on its source. Nobody can mark `untrusted` data as trusted (humans cannot reliably audit text for hidden prompt injections).
-3. **Vanilla TS/React/RxJS + Static Manifest (No Custom IR or DSL):** Agents write standard TypeScript, standard React, and standard RxJS paired with `wyco.json`. Custom DSLs, custom RxJS operators, and custom React hooks degrade quality on 27–35B local models and are intentionally avoided.
+3. **Vanilla TS/React/RxJS + Static Manifest (No Custom IR or DSL):** Agents write standard TypeScript, standard React, and standard RxJS paired with a manifest. Custom DSLs, custom RxJS operators, and custom React hooks degrade quality on 27–35B local models and are intentionally avoided.
 4. **The daemon enforces what it describes.** Generated `@wyco/*` modules guide authors. The daemon checks every call. M7.5 derives the modules, approval display and runtime checks from the same saved Environment.
-5. **Browser Isolation Over In-Iframe Crypto:** Never sign messages inside an iframe. Use `sandbox="allow-scripts"` (no `allow-same-origin`, `allow-popups`, or `allow-top-navigation`), strict `default-src 'none'` CSP, and a dedicated `MessageChannel` owned by the Trusted Shell for unforgeable `app_id` attribution.
-6. **Trusted Shell Owns Consent & Observability:** Approval modals, taint/provenance badges, runtime error logs, `/view/json` inspection, and watcher kill-switches *always* render in the Trusted Shell, never inside a generated iframe.
+5. **Browser Isolation Over In-Iframe Crypto:** Never sign messages inside an iframe. Use `sandbox="allow-scripts"` (no `allow-same-origin`, `allow-popups`, or `allow-top-navigation`), strict `default-src 'none'` CSP, and a dedicated `MessageChannel` owned by the Trusted Shell for unforgeable attribution to a unit.
+6. **Trusted Shell Owns Consent & Observability:** Approval modals, taint/provenance badges, runtime error logs, `/view/json` inspection, and the switches of background programs *always* render in the Trusted Shell, never inside a generated iframe.
 
 ---
 
@@ -40,7 +41,7 @@ flowchart TD
     AG[Agent / Harness] -->|HTTP / MCP| D[Node/TS Daemon: control plane + gate]
     AG -. "ambient: harness side-channels (attested, not blocked)" .-> DATA[(Person Data)]
     D -->|wyco.yaml stdio MCP| M[MCP Servers / @wyco/sdk NAS]
-    D -->|spawns --deny-all workers| DEN[Deno Workers: watchers]
+    D -->|spawns --deny-all workers| DEN[Deno Workers: background units]
     DEN <-->|"stdin/stdout NDJSON IPC (Signal<T>)"| D
     D -->|HTTP + SSE| SHELL[Trusted Shell: approvals, taint, /view/json, kill-switch]
     SHELL <-->|"MessageChannel (port1/port2)"| V["Generated View: sandboxed iframe (default-src 'none')"]
@@ -49,14 +50,14 @@ flowchart TD
 ### Daemon Functions (`apps/daemon`, TypeScript on Node + Hono)
 
 1. **Aggregator:** Spawns and manages `@wyco/sdk` servers and brownfield third-party MCP servers over uniform stdio transport via `wyco.yaml` using `@modelcontextprotocol/sdk`. *(Optional Unix-socket `~/.wyco/daemon.sock` auto-join deferred to v2.)*
-2. **Gate (PEP):** Enforces fail-closed `FieldMask`/reducer projections, the direct agent call policy and release requests (§4), application DIFC rules, frozen manifest scopes, component `output_schema` validation, and per-app rate limits.
-3. **Environment Codegen, Compiler & Supervisor:** Generates per-component `@wyco/*` `.d.ts` + runtime shims (with types narrowed to granted disclosure tiers), typechecks via the TypeScript compiler API (`tsc`) / `deno check`, bundles `view.tsx` and `watcher.ts` via `esbuild`, and supervises `--deny-all` Deno workers over `stdin`/`stdout` NDJSON IPC.
+2. **Gate (PEP):** Enforces fail-closed `FieldMask`/reducer projections, the direct agent call policy and release requests (§4), the DIFC rule, frozen manifest scopes, validation of what units send, and rate limits.
+3. **Environment Codegen, Compiler & Supervisor:** Generates `@wyco/*` `.d.ts` + runtime shims for each unit (with types narrowed to granted disclosure tiers), typechecks via the TypeScript compiler API (`tsc`) / `deno check`, bundles the code via `esbuild`, and supervises `--deny-all` Deno workers over `stdin`/`stdout` NDJSON IPC.
 4. **Attestor & Audit Authority:** Declares governed vs. ambient extent and logs every grant, approval, denial, and release to `DecisionRecord`.
 
 ### Runtime Choice Rationale
 
 * **TypeScript on Node (Hono) for `apps/daemon`:** Shares `@wyco/core` Zod schemas directly across the monorepo (zero cross-language struct drift), uses `@modelcontextprotocol/sdk` natively, handles dynamic JSON projection / JSON Schema validation / `.d.ts` generation idiomatically, and runs `esbuild` + `typescript` in-process. Security isolation comes from OS process boundaries (`--deny-all` Deno child workers) and browser sandboxed iframes—not the daemon's implementation language. *(Porting the daemon to a single Go binary remains a clean v2 option once contracts stabilize.)*
-* **Deno (`--deny-all`) for Background Watchers:** Provides mature default-deny containment (`--deny-all`), native TypeScript/V8/RxJS 7 execution, and zero-permission `stdin`/`stdout` NDJSON IPC.
+* **Deno (`--deny-all`) for Background Units:** Provides mature default-deny containment (`--deny-all`), native TypeScript/V8/RxJS 7 execution, and zero-permission `stdin`/`stdout` NDJSON IPC.
   * **Ruled out for workers:** `goja` (weak ES support, in-process containment risk), `Python` (polyglot schema boundary, loses TS/RxJS uniformity), `Bun` (weaker default-deny sandbox story), Node `--permission` (still experimental/coarser than Deno `--deny-all`).
   * **Fallback:** QuickJS sidecar or OS-level sandbox if Deno's permission model proves insufficient.
 
@@ -77,7 +78,7 @@ Capabilities are MCP tools enriched with three orthogonal axes:
   * **`FieldMask` Grammar:** Supports dot-paths (`disk.tempC`), nested array paths (`items[].name`), and implicit element-wise projection when the top-level output is an array (e.g., `shares.list` with `fields: ["name", "usedPct"]`). Unknown/missing paths are omitted (fail-closed; never falls back to full output).
 * **Input Constraints & Metadata Preservation (Input Narrowing):**
   * `@wyco/sdk` preserves all Zod `.describe(...)` text and validation bounds (`.min`, `.max`, `.regex`, `.default`, `enum`, etc.) into JSON Schema `input_schema` and `output_schema`.
-  * Users may further narrow capability inputs via optional `input_constraints` (JSON Schema overlay) in `wyco.yaml` overrides or `wyco.json` capability grants (e.g., capping `targetTempC` at `maximum: 80` or restricting `filesRead.path` via `pattern`).
+  * Users may further narrow capability inputs via optional `input_constraints` (JSON Schema overlay) in `wyco.yaml` overrides or in the manifest (e.g., capping `targetTempC` at `maximum: 80` or restricting `filesRead.path` via `pattern`).
   * Environment codegen emits descriptions and non-type JSON Schema constraints as **standard JSDoc** (`@minimum`, `@maximum`, `@pattern`, `@default`, etc.) directly into generated `@wyco/*` `.d.ts` files so agents see them during authoring.
   * The daemon gate validates every incoming `invoke` payload at runtime before prompting or forwarding to the MCP server: against `input_schema`, the limits in `wyco.yaml` and those in the grant, each by itself. An application can add limits but never loosen the user's.
 
@@ -86,7 +87,7 @@ Capabilities are MCP tools enriched with three orthogonal axes:
 | Caller | Governing Policy | Channel Semantics |
 | --- | --- | --- |
 | **Agent (direct MCP call)** | Direct agent call policy (§4) | `channel: "agent"` (returns projected data to LLM; `sensitive` results only through an approved release request) **or** `channel: "view_only"` (sends the result directly to Trusted Shell's built-in `/view/json` inspector; `effect: "none"` only; 0 bytes to LLM). |
-| **Application (`view.tsx` / `watcher.ts`)** | Frozen `wyco.json` manifest | Always local (0 bytes to LLM). No `channel` field in `wyco.json`. Watchers emit structured `Signal<O>` streams (validated against `output_schema`) and local notifications via `notify()`. |
+| **Unit** | Its frozen manifest | Always local (0 bytes to LLM). A manifest has no `channel`. Background units send structured `Signal<O>` streams (validated against their output schema) to the units that use them, and local notifications via `notify()`. |
 
 ### Authoring DX (`@wyco/sdk`)
 
@@ -139,7 +140,7 @@ await nas.serve(); // stdio MCP + wyco metadata in v1
 
 wyco does **not** require a big-bang migration of existing MCP configs:
 
-1. **Additive Day-1 Wedge (`@wyco/sdk`):** Users add `wyco` as one MCP server for sensitive local capabilities (e.g., home NAS, personal files/metrics) where schema-only local dashboards & watchers deliver immediate value with 0 bytes sent to the LLM.
+1. **Additive Day-1 Wedge (`@wyco/sdk`):** Users add `wyco` as one MCP server for sensitive local capabilities (e.g., home NAS, personal files/metrics) where schema-only local dashboards & alerts deliver immediate value with 0 bytes sent to the LLM.
 2. **Connect, then Manage** (not built yet, see [What 1.0 Needs](#what-10-needs))**:** wyco reads standard client configs (`claude_desktop_config.json`, `.cursor/mcp.json`, `~/.claude.json`). `wyco connect` starts wyco's own copy of the servers the user picks, so that applications can use them, and leaves the agent's direct tools alone. `wyco wrap <server>` also removes the direct entry, with a backup and `wyco unwrap`, so that the agent's own calls go through wyco. The Trusted Shell reports which servers the agent can still reach directly.
 3. **Auto-Mapped MCP Metadata + Just-in-Time Enrichment:** Brownfield servers automatically map standard MCP `ToolAnnotations` (`readOnlyHint` → `effect: "none"`, `destructiveHint` → `effect: "destructive"`, `openWorldHint` → `labels: ["untrusted", "external"]`) and MCP `outputSchema` when present, defaulting unannotated tools fail-closed to `["untrusted", "external"]` + `mutating`. All of them count as `sensitive` too, until the user says with `private: false` that the source returns nothing private. Users can refine tiers, labels, or `input_constraints` in `wyco.yaml`. Doing so from Trusted Shell approval modals is not built yet. Local `$ref`s in their schemas are inlined on arrival, so types, disclosure and sample data see the real shape. A tool that replies with `isError` fails the call; its text never reaches a view as data.
 
@@ -170,23 +171,23 @@ To keep generated code reliable across **27–35B local models and frontier mode
 
 ### Layer A: System, Wire & Trusted Shell Surface (`Observable<Signal<T>>`)
 
-* Every capability invocation (`request`, `stream`, `fire`) and every running watcher component is normalized by the daemon and worker host into `Observable<Signal<T>>` on the wire.
+* Every capability invocation (`request`, `stream`, `fire`), units included, is normalized by the daemon and worker host into `Observable<Signal<T>>` on the wire.
 * `Signal<T>` carries per-emission metadata (`value`, `sources[]`, `timestamp`), while stream lifecycle transitions (`pending`, `awaiting_approval`, `live`, `stale`, `rate_limited`, `completed`, `errored`) travel as wire control frames.
 * The **Trusted Shell** consumes `Signal<T>` + lifecycle frames directly to display provenance/taint badges, approval prompts, `/view/json`, and kill-switches.
-* Because `Signal<T>` is minted and verified strictly at the daemon/host boundary, untrusted JS inside generated components cannot forge provenance or strip labels.
+* Because `Signal<T>` is minted and verified strictly at the daemon/host boundary, untrusted JS inside generated units cannot forge provenance or strip labels.
 
 ### Layer B: Model-Authored Code Surface (Vanilla RxJS + Vanilla React)
 
 Generated `@wyco/*` shims unwrap `Signal<T>` → plain `T` so models only write standard TypeScript, `'rxjs'`, and `'react'` with a minimal import vocabulary:
 
-* **Imports:** `'rxjs'`, `'react'`, `'@wyco/<server>'`, `'@wyco/app'` (sibling watcher streams), and `'@wyco/core'` (`notify`). No custom RxJS operators or custom React hooks.
-* **Deterministic export naming:** Strip the `<server>.` prefix and `camelCase` dotted/snake/kebab segments (`shares.list` → `sharesList`, `metrics.watch` → `metricsWatch`, `files.read` → `filesRead`, `service.restart` → `serviceRestart`).
-* **Invokable Capabilities vs. Subscribable Component Streams:**
+* **Imports:** `'rxjs'`, `'react'`, `'@wyco/<server>'`, `'@wyco/units'` (the units that the manifest lists), and `'@wyco/core'` (`notify`). No custom RxJS operators or custom React hooks.
+* **Deterministic export naming:** Strip the `<server>.` prefix and `camelCase` dotted/snake/kebab segments (`shares.list` → `sharesList`, `metrics.watch` → `metricsWatch`, `files.read` → `filesRead`, `service.restart` → `serviceRestart`). A unit's ID has no server prefix (`nas-alerts` → `nasAlerts`).
+* **Everything is a function:**
   * `@wyco/<server>` exports **invokable functions** (`export function`): reads and streams return `Observable<T>`. Actions return a promise, because a second subscriber to an observable would repeat them: `Promise<T>` for a `request` with an effect, `Promise<void>` for `fire`. Output types are **already projected to the granted disclosure tier**, and descriptions + JSON Schema bounds (`@minimum`, `@maximum`, `@pattern`, `@default`) are emitted as JSDoc on functions and properties.
-  * `@wyco/app` exports **live hot streams** from sibling watcher components (`export const <component>$: Observable<Output>`), typed directly from `components.<name>.output_schema`—subscribable, not invokable.
+  * `@wyco/units` exports one function for each unit that this one uses. It returns an `Observable` of what that unit sends, typed from its output schema.
   * `@wyco/core` exports built-in daemon-governed utilities (e.g., `notify(level, message)` — rate-limited at the daemon).
 
-Example `.d.ts` returned to the agent by `POST /plan` for the NAS Demo `view.tsx`:
+Example `.d.ts` returned to the agent by `POST /units/plan` for the view of the NAS Demo:
 
 ```ts
 // @wyco/nas (invokable capabilities — types projected to granted tiers)
@@ -195,22 +196,23 @@ export function metricsWatch(input?: { intervalMs?: number }): Observable<{ cpuP
 export function filesRead(input: { path: string }): Observable<{ content: string }>;
 export function serviceRestart(input: { name: string }): Promise<{ ok: boolean; restartedAt: string }>;
 
-// @wyco/app (live hot stream from sibling watcher — subscribe, do not invoke)
-export const watcher$: Observable<{ kind: "temp" | "capacity"; message: string }>;
+// @wyco/units (the background unit that this view uses)
+export function nasAlerts(input?: {}): Observable<{ kind: "temp" | "capacity"; message: string }>;
 
 // @wyco/core
 export function notify(level: "info" | "warn" | "alert", message: string): void;
 ```
 
-### Programs (`watcher.ts`) & Component Output Validation
+### Code of a Unit & Output Validation
 
-* A watcher is a **long-lived reactive graph** that exports `export default <Observable<Output>>` using standard RxJS (`timer()`, `merge()`, `filter()`, `map()`, `switchMap()`, `throttleTime()`, `tap()`).
-* **Host-owned subscription:** The Deno worker host subscribes to `export default`, forwards emitted values to the daemon, and cleanly unsubscribes on kill.
-* **Compile-time output verification:** The daemon generates an internal check harness (`const _check: Observable<WatcherOutput> = watcher;`) from `components.watcher.output_schema` and typechecks it before approval.
-* **Runtime output validation:** The daemon validates every emission leaving `watcher.ts` against `output_schema` (strict, `additionalProperties: false` by default) before wrapping it into `Signal<WatcherOutput>` and routing it to `view.tsx` or downstream consumers.
+* **Every unit default-exports a function.** A view's is a React component that is given the unit's input. A background unit's takes nothing yet and returns an `Observable<Output>`, built with standard RxJS (`timer()`, `merge()`, `filter()`, `map()`, `switchMap()`, `throttleTime()`, `tap()`). `Input` and `Output` are types in the declarations.
+* **Host-owned subscription:** The Deno worker host calls the function, subscribes to the result, forwards emitted values to the daemon, and cleanly unsubscribes on kill.
+* **One run for all.** A background unit starts when the first unit follows it and ends shortly after the last one leaves. All of them share the run. The user can switch it on, and then it goes on without any.
+* **Compile-time output verification:** The daemon checks the default export against the output schema in the manifest before approval.
+* **Runtime output validation:** The daemon validates every value a unit sends against that schema before wrapping it into `Signal<Output>` and passing it on.
 
 ```ts
-// watcher.ts (Deno worker — pure standard RxJS)
+// nas-alerts (Deno worker — pure standard RxJS)
 import { filter, map, merge, switchMap, tap, throttleTime, timer } from "rxjs";
 import { metricsWatch, sharesList } from "@wyco/nas";
 import { notify } from "@wyco/core";
@@ -230,31 +232,30 @@ const shareAlerts$ = timer(0, 15 * 60 * 1000).pipe(
   }),
 );
 
-export default merge(tempAlerts$, shareAlerts$).pipe(
-  tap((a) => notify("alert", a.message)),
-);
+export default () =>
+  merge(tempAlerts$, shareAlerts$).pipe(tap((a) => notify("alert", a.message)));
 ```
 
-### Application lifecycle
+### Lifecycle of a unit
 
-1. **Discover and plan.** An agent reads capability schemas and submits a manifest. Under M7.5 the daemon resolves a candidate Environment for each component and returns its TypeScript declarations. Planning grants no access.
-2. **Build.** Verify and bundle the complete revision against those Environments. Use synthetic values for preview. The running revision stays in place.
-3. **Decide.** The Trusted Shell shows effective access on first install and changes thereafter. The daemon records the user's decision or the policy that permits an update automatically (§7, M7 and M7.5).
-4. **Run.** The installation selects the active revision. A view or program needs a current daemon session. A waiting update, a pause and whether a program is running are separate facts. An installed program can be stopped while its view remains open.
-5. **Remove.** Only the user can remove an application. Its view and program end, its folder goes in one step, and with it every revision, decision and environment that no other application uses. Its records stay in the audit log. Its ID is free again, and whoever uses it next inherits nothing.
+1. **Discover and plan.** An agent reads capability schemas and submits the manifests of one or more units. The daemon resolves a candidate Environment for each and returns its TypeScript declarations. Planning grants no access.
+2. **Build.** Verify and bundle all of them against those Environments, each after the ones that it uses. If one fails, nothing changes for any. Use synthetic values for preview. The running revision stays in place.
+3. **Decide.** The Trusted Shell shows effective access on first install and changes thereafter. Units that wait and need each other are decided together. The daemon records the user's decision or the policy that permits an update automatically (§7, M7 and M7.5).
+4. **Run.** The installation selects the active revision. A unit needs a current daemon session. A waiting update, a pause and whether a program is running are separate facts.
+5. **Remove.** Only the user can remove a unit. It ends, its folder goes in one step, and with it every revision, decision and environment that no other unit uses. Units that use it pause. Its records stay in the audit log. Its ID is free again, and whoever uses it next inherits nothing.
 
-* **Error-Log Gating:** Runtime errors and `console` output from `view.tsx` / `watcher.ts` surface only in the Trusted Shell—never auto-forwarded raw to the LLM (preventing sensitive data leakage via stack traces).
+* **Error-Log Gating:** Runtime errors and `console` output from generated code surface only in the Trusted Shell—never auto-forwarded raw to the LLM (preventing sensitive data leakage via stack traces).
 
 ---
 
-## 4. Agent Release Policy, Application DIFC & Security Controls
+## 4. Agent Release Policy, DIFC & Security Controls
 
 > **Status:** Implemented in M6.5 (§7). It replaces the v1 session-exposure model.
 
-wyco governs direct agent calls and running applications differently, because it controls different things in each case:
+wyco controls different things in a direct agent call and in a running unit. One rule says when either has to ask, but only an agent has to be given a result:
 
 * **Direct agent calls.** wyco sees only the calls routed through it. It cannot see the model's context or the harness's other tools, so it does not track what an agent has been exposed to. It decides each time data would leave the daemon.
-* **Applications.** Every input and output of a sandboxed component passes through the daemon, so information-flow rules can be enforced over the whole application.
+* **Units.** Every input and output of a sandboxed unit passes through the daemon, so information-flow rules can be enforced over everything it can reach, itself or through others.
 
 ### Direct Agent Call Policy
 
@@ -284,7 +285,7 @@ A release request replaces reading first and declassifying later. The user decid
 4. **Collect.** The agent collects a released payload once, using the request ID. The daemon then discards it.
 
 * The released bytes are the previewed bytes. The daemon never re-runs the call between preview and collection.
-* A request covers one fixed payload. A `stream` capability must be reduced to a single emission. Continuous access belongs in an application.
+* A request covers one fixed payload. A `stream` capability must be reduced to a single emission. Continuous access belongs in a unit.
 * Request IDs are unguessable and single-use. Held payloads stay in memory, expire after 10 minutes, and are lost on daemon restart. Results over 256 KB cannot be previewed and fail; use a narrower tier.
 * A declined or expired request reports only that status. Upstream error text may contain private values, so it goes to the Trusted Shell and the agent receives a generic failure.
 * Audit records name the capability, tier, purpose and outcome. They never contain the payload.
@@ -292,17 +293,18 @@ A release request replaces reading first and declassifying later. The user decid
 
 Release is final. Once an agent has a payload, wyco cannot recall it or govern where the harness sends it.
 
-### Application-Level DIFC & Sandbox Controls
+### DIFC for Units & Sandbox Controls
 
-* **Application DIFC:** Two rules, one for each label, decide when an app's call needs `per_invocation`:
-  * **Integrity.** If any part of the app can read `untrusted` data, every `mutating` or `destructive` call asks. Others may have steered what it does.
-  * **Confidentiality.** If any part of the app can read `sensitive` data, every `external` call asks, reads included. Private data may be in what it sends.
+* **One rule for every caller** decides when a call needs `per_invocation`, with one part for each label:
+  * **Integrity.** If the caller can read `untrusted` data, every `mutating` or `destructive` call asks. Others may have steered what it does.
+  * **Confidentiality.** If the caller can read `sensitive` data, every `external` call asks, reads included. Private data may be in what it sends.
   * A `destructive` call always needs `typed_confirm`. For the others a click is enough (since 2026-12-29). The manifest can ask for more, never for less.
-  * A direct agent call goes by the same rule, as if the agent could read both: it may have read anything before.
-  * **"Can read", not "has read".** wyco cannot follow a value inside a component, so it goes by what the app may read. The approval screen can then say in advance which calls will ask. An app that may still hold such data after an update counts too: its open view and its program's output are dropped when an update changes what asks, and saved data keeps its labels (M8).
-  * **A program cannot ask.** Nobody is there to answer, so such a call fails in a program and is recorded as denied. The approval screen says so beforehand, and so do the instructions for agents.
-* **No Declassification:** Users cannot clear an application's `sensitive` or `untrusted` labels. From M8, a user decides whether what they enter themselves is private. That choice never clears a label inherited from a source.
-* **Props Updates:** An agent may freely update `props` on a view whose app holds no privileged capability. Updating `props` on an app that holds a `sensitive`, `external`, `mutating` or `destructive` capability always requires `per_invocation` approval showing the new values, so an injected agent cannot silently steer privileged inputs.
+  * An agent's direct call goes by the same rule, as if the agent could read both: it may have read anything before.
+  * **Labels go along.** What a unit gets from another one has the labels of everything that the other can read. So a view that uses a private program is private too, and two views side by side don't affect each other.
+  * **"Can read", not "has read".** wyco cannot follow a value inside a unit, so it goes by what the unit may read. The approval screen can then say in advance which calls will ask. A unit that may still hold such data after an update counts too: an open view and a program's output are dropped when an update changes what asks, and saved data keeps its labels (M8).
+  * **A background unit cannot ask.** Nobody is there to answer, so such a call fails and is recorded as denied. The approval screen says so beforehand, and so do the instructions for agents.
+* **No Declassification:** Users cannot clear a unit's `sensitive` or `untrusted` labels. From M8, a user decides whether what they enter themselves is private. That choice never clears a label inherited from a source.
+* **Inputs:** An agent may freely change the `input` of a view that holds no privileged capability. If the view holds a `sensitive`, `external`, `mutating` or `destructive` one, that always requires `per_invocation` approval showing the new values, so an injected agent cannot silently steer privileged calls.
 * **Purpose:** A human-readable reason shown at approval and recorded in the audit log. It is the agent's claim, not a security boundary.
 * **Iframe Isolation:** `sandbox="allow-scripts"` (no `allow-same-origin`, `allow-popups`, `allow-top-navigation`) + CSP `default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline'; img-src data: blob:; form-action 'none';` + dedicated `MessageChannel`.
 * **Keyboard:** Only a press or the Tab key moves the focus into a view. The sandbox does not ensure this, and neither does a modal dialog, so the shell does (F6 in [current-state.md](current-state.md)).
@@ -317,20 +319,19 @@ Release is final. Once an agent has a payload, wyco cannot recall it or govern w
 ### Core Domain Types
 
 * **`CapabilityDescriptor`:** `id`, `server_id`, `description`, `shape` (`request | stream | fire`), `labels` (`sensitive | untrusted | external`), `effect` (`none | mutating | destructive`), `input_schema`, `output_schema`, `tiers` (`{ reduce } | { fields }`), `tier_order`, `attested`.
-* **`ApplicationManifest` (`wyco.json`):** `id`, `name`, `version`, `purpose`, `capabilities[]` (`id`, `tier`, `used_by`, `confirm?`, `max_calls_per_minute?`, `input_constraints?`), `components` (`view?` with `allowed_streams?`, `props_schema?`; `watcher?` with `output_schema`). `entry` and `runtime` follow from a component's name and may be left out.
+* **`UnitManifest`:** `purpose`, `runs` (`screen | background`), `uses` (by ID of a capability or another unit: `tier`, `confirm?`, `max_calls_per_minute?`, `input_constraints?`), `input?` (a JSON Schema, only with `screen`), `output?` (`shape`, `schema`, only with `background`). The unit's ID is not part of it. **`UnitPlan`** is what an agent submits: `units`, a map from ID to manifest.
 * **`SignalSource`:** `capability_id`, `disclosure_tier_id`, `labels` (`("sensitive" | "untrusted")[]`).
 * **`Signal<T>`:** `value`, `sources: SignalSource[]`, `timestamp`.
 * **`StreamStatus`:** `idle | pending | awaiting_approval | live | stale | rate_limited | completed | errored`.
-* **`ApprovalRequest`** (Trusted Shell only): `id`, `kind` (`agent_call | app_call | props`), `status` (`awaiting_confirmation | running | awaiting_release | released | collected | declined | failed | expired`), `required`, `target`, `disclosure_tier_id?`, `channel?`, `labels`, `actor_id`, `purpose`, `input`, `payload?`, `shell_error?`, `created_at`, `expires_at`. It carries private values, so it is held in memory and never returned to an agent or audited. Agents see only `pending`, `released`, `collected`, `declined`, `failed` or `expired`.
-* **`DecisionRecord`:** `id`, `at`, `actor` (`agent | app | user | policy`), `actor_id`, `purpose`, `action`, `outcome` (`granted | denied`), `requested_by?` (`actor`, `actor_id`), `trace?`, `details?`. The actor is the agent or app that made a call, or whoever decided: `policy` is wyco following its own rules without asking. `requested_by` names who had asked, where somebody else decided. A release is recorded as a `granted` or `denied` decision with a `release:<capability_id>` action.
+* **`ApprovalRequest`** (Trusted Shell only): `id`, `kind` (`agent_call | unit_call | input`), `status` (`awaiting_confirmation | running | awaiting_release | released | collected | declined | failed | expired`), `required`, `target`, `disclosure_tier_id?`, `channel?`, `labels`, `actor_id`, `purpose`, `input`, `payload?`, `shell_error?`, `created_at`, `expires_at`. It carries private values, so it is held in memory and never returned to an agent or audited. Agents see only `pending`, `released`, `collected`, `declined`, `failed` or `expired`.
+* **`DecisionRecord`:** `id`, `at`, `actor` (`agent | unit | user | policy`), `actor_id`, `purpose`, `action`, `outcome` (`granted | denied`), `requested_by?` (`actor`, `actor_id`), `trace?`, `details?`. The actor is the agent or unit that made a call, or whoever decided: `policy` is wyco following its own rules without asking. `requested_by` names who had asked, where somebody else decided. A release is recorded as a `granted` or `denied` decision with a `release:<capability_id>` action.
 
 ### Unified Wire Frame Protocol
 
 Shared across Deno `stdin`/`stdout` NDJSON IPC, Trusted Shell ↔ Iframe `MessageChannel`, and Daemon ↔ Trusted Shell HTTP POST + SSE:
 
 * **Client → Daemon:**
-  * `{ "type": "invoke", "req_id": "...", "capability_id": "...", "input": {} }`
-  * `{ "type": "subscribe_stream", "req_id": "...", "stream_id": "..." }` (e.g., `view` subscribing to `watcher$`)
+  * `{ "type": "invoke", "req_id": "...", "capability_id": "...", "input": {} }` (also for following another unit, by its ID)
   * `{ "type": "cancel", "req_id": "..." }`
   * `{ "type": "emit", "value": ... }` (Deno worker host forwarding `export default` emission for daemon validation + `Signal<O>` wrapping)
   * `{ "type": "notify", "level": "info" | "warn" | "alert", "message": "..." }`
@@ -342,33 +343,40 @@ Shared across Deno `stdin`/`stdout` NDJSON IPC, Trusted Shell ↔ Iframe `Messag
 
 ---
 
-## 6. Reference Spec: NAS Demo `wyco.json`
+## 6. Reference Spec: Plan of the NAS Demo
 
 ```json
 {
-  "id": "app_nas_control_v1",
-  "name": "Home NAS Dashboard & Disk Watcher",
-  "version": "1.0.0",
-  "purpose": "Monitor share capacity, browse local files, and restart NAS services",
-  "capabilities": [
-    { "id": "nas.shares.list", "tier": "metadata_only", "used_by": ["view", "watcher"] },
-    { "id": "nas.metrics.watch", "tier": "full", "used_by": ["view", "watcher"] },
-    { "id": "nas.files.read", "tier": "full", "used_by": ["view"] },
-    { "id": "nas.service.restart", "tier": "full", "used_by": ["view"], "confirm": "per_invocation", "max_calls_per_minute": 2 }
-  ],
-  "components": {
-    "view": {
-      "allowed_streams": ["watcher"]
+  "units": {
+    "nas-alerts": {
+      "purpose": "Tell me when a share is nearly full or the NAS gets hot",
+      "runs": "background",
+      "uses": {
+        "nas.shares.list": { "tier": "metadata_only" },
+        "nas.metrics.watch": { "tier": "full" }
+      },
+      "output": {
+        "shape": "stream",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "kind": { "type": "string", "enum": ["temp", "capacity"] },
+            "message": { "type": "string" }
+          },
+          "required": ["kind", "message"],
+          "additionalProperties": false
+        }
+      }
     },
-    "watcher": {
-      "output_schema": {
-        "type": "object",
-        "properties": {
-          "kind": { "type": "string", "enum": ["temp", "capacity"] },
-          "message": { "type": "string" }
-        },
-        "required": ["kind", "message"],
-        "additionalProperties": false
+    "nas-dashboard": {
+      "purpose": "Monitor share capacity, browse local files, and restart NAS services",
+      "runs": "screen",
+      "uses": {
+        "nas.shares.list": { "tier": "metadata_only" },
+        "nas.metrics.watch": { "tier": "full" },
+        "nas.files.read": { "tier": "full" },
+        "nas.service.restart": { "tier": "full", "confirm": "per_invocation", "max_calls_per_minute": 2 },
+        "nas-alerts": { "tier": "full" }
       }
     }
   }
@@ -977,7 +985,7 @@ The risk is often in a combination: reading private files is fine, and so is sen
 
 ### Private State (M8)
 
-**Status — planned for 1.0,** apart from step 4 of the order of work. An application can remember what its user enters. An agent can build and later revise it without seeing that information. The manifest defines what the application may retain. Private values belong to the installation and survive changes of revision, daemon restart, and change of authoring agent.
+**Status — planned for 1.0,** apart from step 4 of the order of work. To be worked out again for units, where a saved document is [a unit of its own](remodel.md#files). An application can remember what its user enters. An agent can build and later revise it without seeing that information. The manifest defines what the application may retain. Private values belong to the installation and survive changes of revision, daemon restart, and change of authoring agent.
 
 #### Must-do — typed documents for views and programs
 
@@ -1129,7 +1137,7 @@ Start with plain files, not a database. One file for each document holds its val
 
 ### Combined Applications (M8.5)
 
-**Status — planned.** An application can contain other applications. The user approves them together, and they share information through saved state. A home overview can hold the NAS app the user already has, next to a new one for this computer, and both follow the same limits.
+**Status — replaced by the [remodel](remodel.md#composition),** where a unit uses other units. An application can contain other applications. The user approves them together, and they share information through saved state. A home overview can hold the NAS app the user already has, next to a new one for this computer, and both follow the same limits.
 
 A combination is an application like any other, so it needs no format of its own: one more field, `apps`. It replaces an earlier plan in which one application could have any number of named views and programs.
 
@@ -1310,6 +1318,6 @@ A **copy** is a named set of an application's documents, including the agent's. 
 2. **[OPEN]** Federated annotation trust / cryptographic vouching (v1 defaults unattested brownfield servers to `untrusted` + `external`).
 3. **[OPEN]** Local Unix-socket `~/.wyco/daemon.sock` auto-join for externally launched host apps (v1 uses uniform `wyco.yaml` stdio spawning).
 4. **[OPEN]** Networked capability registry vs. local-only federation (v1 is local-only).
-5. **[OPEN]** Parameterized/callable program components (`input_schema` → `export default (input) => Observable<Output>`).
+5. Parameterized/callable programs: planned in the [remodel](remodel.md#step-2-planned), as units with an input.
 6. **[OPEN]** Porting `apps/daemon` to a standalone Go binary if idle memory footprint or zero-runtime distribution becomes a priority.
-7. **[OPEN]** User styling for views, in two parts. *Tokens*: the user sets values for the CSS variables views already use (colours, corner radius, font, density), and the shell applies them to every view, including existing ones, without regenerating code. The Tailwind theme in M6.7 uses the same variables. Accept validated values only, never raw CSS, and never expose the colour reserved for wyco's own questions. *Guidelines*: short text about layout and tone that `wyco.plan_app` returns to agents. It only affects newly written code, and agents can read it, so the shell must say so.
+7. **[OPEN]** User styling for views, in two parts. *Tokens*: the user sets values for the CSS variables views already use (colours, corner radius, font, density), and the shell applies them to every view, including existing ones, without regenerating code. The Tailwind theme in M6.7 uses the same variables. Accept validated values only, never raw CSS, and never expose the colour reserved for wyco's own questions. *Guidelines*: short text about layout and tone that `wyco.plan_units` returns to agents. It only affects newly written code, and agents can read it, so the shell must say so.

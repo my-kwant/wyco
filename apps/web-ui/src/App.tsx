@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ConfirmationMode } from "@wyco/core";
+import { unitTitle } from "@wyco/core/shell";
 import {
     NotPairedError,
     decideRequest,
-    fetchApps,
     fetchRequests,
+    fetchUnits,
     fetchViewBundle,
     pairShell,
-    planApp,
-    submitAppSource,
-    type AppSummary,
+    planUnits,
+    startUnit,
+    stopUnit,
+    submitSources,
+    type UnitSummary,
     type ViewBundle,
 } from "./api.js";
 import { Icon } from "./components/Icon.js";
@@ -18,14 +21,15 @@ import { HistoryPage, SourcesPage } from "./components/Pages.js";
 import { RemovePanel } from "./components/RemovePanel.js";
 import { ReviewPanel } from "./components/ReviewPanel.js";
 import {
-    AppTile,
     DEFAULT_LAYOUT,
     ResultTile,
+    UnitTile,
     type TileFrameProps,
     type TileLayout,
 } from "./components/Tile.js";
-import { DEMOS, type Demo } from "./demos.js";
-import { whyClosed } from "./describe.js";
+import { UnitPanel } from "./components/UnitPanel.js";
+import { DEMOS, mainUnitOf, type Demo } from "./demos.js";
+import { mainOf, reviewsOf, withUnits } from "./describe.js";
 import { useDaemon } from "./useDaemon.js";
 import { usePersisted } from "./usePersisted.js";
 
@@ -83,9 +87,15 @@ export default function App() {
 interface OpenView {
     /** Null while it loads for the first time. */
     bundle: ViewBundle | null;
-    props: Record<string, unknown>;
+    input: Record<string, unknown>;
 }
 type Page = "workspace" | "sources" | "history";
+
+/** What is open over the shell. A question keeps the units as they were then. */
+type OpenPanel =
+    | { shows: "review"; unitId: string; review: UnitSummary[] }
+    | { shows: "remove"; unitId: string; unit: UnitSummary }
+    | { shows: "unit"; unitId: string };
 
 const without = <T,>(record: Record<string, T>, key: string) =>
     Object.fromEntries(Object.entries(record).filter(([k]) => k !== key));
@@ -94,10 +104,10 @@ const message = (err: unknown) => (err instanceof Error ? err.message : String(e
 function Shell({ onUnpaired }: { onUnpaired: () => void }) {
     const [page, setPage] = useState<Page>("workspace");
     const [error, setError] = useState<string | null>(null);
-    /** What the open panel asks, and the app as it was then. Only a click may set it. */
-    const [panel, setPanel] = useState<{ asks: "review" | "remove"; app: AppSummary } | null>(null);
+    /** Only a click may set it. */
+    const [panel, setPanel] = useState<OpenPanel | null>(null);
     const closePanel = useCallback(
-        (appId: string) => setPanel((p) => (p?.app.id === appId ? null : p)),
+        (unitId: string) => setPanel((p) => (p?.unitId === unitId ? null : p)),
         [],
     );
 
@@ -126,41 +136,41 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
     const viewsRef = useRef(views);
     viewsRef.current = views;
 
-    const loadView = useCallback(async (appId: string) => {
-        const bundle = await fetchViewBundle(appId);
+    const loadView = useCallback(async (unitId: string) => {
+        const bundle = await fetchViewBundle(unitId);
         setViews((v) => {
-            const view = v[appId];
+            const view = v[unitId];
             // Closed while loading: stay closed. Loaded twice: don't start it again
             if (!view || (bundle && view.bundle?.key === bundle.key)) {
                 return v;
             }
-            return { ...v, [appId]: { ...view, bundle } };
+            return { ...v, [unitId]: { ...view, bundle } };
         });
     }, []);
 
     const openView = useCallback(
-        async (appId: string, props?: Record<string, unknown>, focus = true) => {
+        async (unitId: string, input?: Record<string, unknown>, focus = true) => {
             setViews((v) => ({
                 ...v,
-                [appId]: { bundle: v[appId]?.bundle ?? null, props: props ?? v[appId]?.props ?? {} },
+                [unitId]: { bundle: v[unitId]?.bundle ?? null, input: input ?? v[unitId]?.input ?? {} },
             }));
-            setOrder((o) => (o.includes(appId) ? o : [...o, appId]));
+            setOrder((o) => (o.includes(unitId) ? o : [...o, unitId]));
             if (focus) {
                 setPage("workspace");
-                setMaximized((m) => (m && m !== appId ? null : m));
+                setMaximized((m) => (m && m !== unitId ? null : m));
                 requestAnimationFrame(() =>
-                    document.getElementById(`tile-${appId}`)?.scrollIntoView({ block: "nearest" }),
+                    document.getElementById(`tile-${unitId}`)?.scrollIntoView({ block: "nearest" }),
                 );
             }
             // Already open: its tile follows updates, and asks before it discards anything entered
-            if (viewsRef.current[appId]?.bundle) {
+            if (viewsRef.current[unitId]?.bundle) {
                 return;
             }
             try {
-                await loadView(appId);
+                await loadView(unitId);
             } catch (err) {
-                setViews((v) => without(v, appId));
-                setOrder((o) => o.filter((id) => id !== appId));
+                setViews((v) => without(v, unitId));
+                setOrder((o) => o.filter((id) => id !== unitId));
                 setError(`Couldn't open this app: ${message(err)}`);
             }
         },
@@ -168,18 +178,18 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
     );
 
     const daemon = useDaemon(onUnpaired, {
-        onOpenApp: (appId, props) => void openView(appId, props),
-        onAppProps: (appId, props) =>
-            setViews((v) => (v[appId] ? { ...v, [appId]: { ...v[appId], props } } : v)),
+        onOpenUnit: (unitId, input) => void openView(unitId, input),
+        onUnitInput: (unitId, input) =>
+            setViews((v) => (v[unitId] ? { ...v, [unitId]: { ...v[unitId], input } } : v)),
     });
-    const { apps, caps, pending, refresh } = daemon;
-    const appMap = useMemo(() => new Map((apps ?? []).map((a) => [a.id, a])), [apps]);
-    const nameOf = useCallback((id: string) => appMap.get(id)?.manifest.name ?? id, [appMap]);
+    const { units, caps, pending, refresh } = daemon;
+    const unitMap = useMemo(() => new Map((units ?? []).map((u) => [u.id, u])), [units]);
+    const catalogue = useMemo(() => withUnits(caps, units ?? []), [caps, units]);
 
-    // The view of a paused app is closed. Its tile stays, and says why
+    // The view of a paused unit is closed. Its tile stays, and says why
     useEffect(() => {
         const isClosed = (id: string, view: OpenView) =>
-            view.bundle !== null && (appMap.get(id)?.paused_by.length ?? 0) > 0;
+            view.bundle !== null && (unitMap.get(id)?.paused_by.length ?? 0) > 0;
         setViews((v) => {
             if (!Object.entries(v).some(([id, view]) => isClosed(id, view))) {
                 return v;
@@ -188,17 +198,17 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
                 Object.entries(v).map(([id, view]) => [id, isClosed(id, view) ? { ...view, bundle: null } : view]),
             );
         });
-    }, [appMap]);
+    }, [unitMap]);
 
-    // Reopen the views from last time, once the app list is known
+    // Reopen the views from last time, once the unit list is known
     const restored = useRef(false);
     useEffect(() => {
-        if (!apps || restored.current) return;
+        if (!units || restored.current) return;
         restored.current = true;
-        const known = order.filter((id) => appMap.get(id)?.frozen && appMap.get(id)?.has_view_bundle);
+        const known = order.filter((id) => unitMap.get(id)?.approved_manifest?.runs === "screen");
         setOrder(known);
-        for (const id of known) void openView(id, appMap.get(id)!.props, false);
-    }, [apps, appMap, order, openView, setOrder]);
+        for (const id of known) void openView(id, unitMap.get(id)!.input, false);
+    }, [units, unitMap, order, openView, setOrder]);
 
     // --- Questions from open views -----------------------------------------------------------
     const waiting = useMemo(
@@ -241,7 +251,7 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
             setMaximized((m) => (m === id ? null : m));
             // Nothing is left to receive the answer
             for (const r of waiting) {
-                if (r.kind !== "app_call" || r.actor_id !== id) continue;
+                if (r.kind !== "unit_call" || r.actor_id !== id) continue;
                 void decideRequest(r.id, "confirmation", "decline").then(refresh, () => {});
                 settle(r.id, false);
             }
@@ -249,12 +259,12 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
         [refresh, setOrder, settle, waiting],
     );
 
-    // What this browser keeps of a removed app goes with it: another app may get its ID later
+    // What this browser keeps of a removed unit goes with it: another unit may get its ID later
     const listed = useRef([...order, ...Object.keys(clearedAt), ...muted]);
     useEffect(() => {
-        if (!apps) return;
-        const gone = listed.current.filter((id) => !appMap.has(id));
-        listed.current = [...appMap.keys()];
+        if (!units) return;
+        const gone = listed.current.filter((id) => !unitMap.has(id));
+        listed.current = [...unitMap.keys()];
         for (const id of gone) {
             closeTile(id);
             closePanel(id);
@@ -262,7 +272,7 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
             setClearedAt((c) => without(c, id));
             setMuted((m) => m.filter((x) => x !== id));
         }
-    }, [apps, appMap, closePanel, closeTile, setClearedAt, setLayouts, setMuted]);
+    }, [units, unitMap, closePanel, closeTile, setClearedAt, setLayouts, setMuted]);
 
     // --- Tiles -------------------------------------------------------------------------------
     const results = daemon.results
@@ -320,10 +330,10 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
     });
 
     // --- Inbox and notifications ---------------------------------------------------------------
-    const reviews = (apps ?? []).filter((a) => a.requires_reapproval);
-    const paused = useMemo(() => (apps ?? []).filter((a) => a.paused_by.length > 0), [apps]);
-    const notifications = daemon.notifications.filter((n) => n.at > (clearedAt[n.app_id] ?? 0));
-    const unread = notifications.filter((n) => n.at > readAt && !muted.includes(n.app_id));
+    const reviews = useMemo(() => reviewsOf(units ?? []), [units]);
+    const paused = useMemo(() => (units ?? []).filter((u) => u.paused_by.length > 0), [units]);
+    const notifications = daemon.notifications.filter((n) => n.at > (clearedAt[n.unit_id] ?? 0));
+    const unread = notifications.filter((n) => n.at > readAt && !muted.includes(n.unit_id));
     const questionCount = waiting.length + reviews.length;
     const lastNoteAt = notifications[0]?.at ?? 0;
 
@@ -348,8 +358,8 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
     const announced = useRef(new Set<string>());
     const pausedAtStart = useRef<string[] | null>(null);
     useEffect(() => {
-        const pauses = paused.map((a) => ({ id: `${a.id}:${a.paused_by.join()}`, name: a.manifest.name }));
-        if (apps) pausedAtStart.current ??= pauses.map(({ id }) => id);
+        const pauses = paused.map((u) => ({ id: `${u.id}:${u.paused_by.join()}`, name: unitTitle(u.id) }));
+        if (units) pausedAtStart.current ??= pauses.map(({ id }) => id);
         const fresh = [
             ...pauses
                 .filter(({ id }) => !pausedAtStart.current?.includes(id))
@@ -357,14 +367,14 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
             ...waiting.map((r) => ({ id: `${r.id}:${r.status}`, at: r.created_at, text: "wyco is waiting for your answer" })),
             ...unread
                 .filter((n) => n.level !== "info")
-                .map((n) => ({ id: n.id, at: n.at, text: `New message from ${nameOf(n.app_id)}` })),
+                .map((n) => ({ id: n.id, at: n.at, text: `New message from ${unitTitle(n.unit_id)}` })),
         ].filter((x) => x.at > startedAt.current && !announced.current.has(x.id));
         for (const x of fresh) announced.current.add(x.id);
         if (fresh.length === 0 || !desktopAlerts || !document.hidden) return;
         if (!("Notification" in window) || Notification.permission !== "granted") return;
         const note = new Notification("wyco", { body: fresh[0]!.text, tag: "wyco" });
         note.onclick = () => window.focus();
-    }, [apps, paused, waiting, unread, desktopAlerts, nameOf]);
+    }, [units, paused, waiting, unread, desktopAlerts]);
 
     const toggleDesktopAlerts = async () => {
         if (desktopAlerts) return setDesktopAlerts(false);
@@ -388,38 +398,52 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
     }, [toastId, toastLevel]);
 
     // --- Actions -------------------------------------------------------------------------------
-    const review = (appId: string) => {
-        const app = reviews.find(({ id }) => id === appId);
-        setPanel(app ? { asks: "review", app } : null);
+    const reviewFor = (unitId: string) => reviews.find((r) => r.some(({ id }) => id === unitId));
+    const usersOf = (unitId: string) =>
+        (units ?? []).filter(({ approved_manifest: approved, manifest }) => unitId in (approved ?? manifest).uses);
+    const openReview = (unitId: string) => {
+        const review = reviewFor(unitId);
+        setPanel(review ? { shows: "review", unitId: mainOf(review).id, review } : null);
     };
-    const openApp = (app: AppSummary) => {
-        const isPaused = app.paused_by.length > 0;
-        if (isPaused && app.has_view_bundle) {
-            // Its tile says why, and leads to the review
-            void openView(app.id);
-        } else if (app.view_key) {
-            void openView(app.id, views[app.id]?.props ?? app.props);
-        } else if (app.requires_reapproval) {
-            review(app.id);
-        } else if (!app.frozen || isPaused) {
-            setError(whyClosed(app));
+    const openUnit = (unit: UnitSummary) => {
+        if (unit.approved_manifest?.runs === "screen") {
+            // The tile of one that is paused says why, and leads to the review
+            void openView(unit.id, views[unit.id]?.input ?? unit.input);
+        } else if (!unit.approved_manifest && reviewFor(unit.id)) {
+            openReview(unit.id);
+        } else {
+            setPanel({ shows: "unit", unitId: unit.id });
         }
+    };
+    const switchUnit = async ({ id, switched_on: isOn }: UnitSummary) => {
+        setError(null);
+        try {
+            await (isOn ? stopUnit(id) : startUnit(id));
+        } catch (err) {
+            setError(message(err));
+        }
+        await refresh();
     };
     const addDemo = async (demo: Demo) => {
         setError(null);
+        const ids = Object.keys(demo);
         try {
-            await planApp(demo.manifest);
-            await submitAppSource(demo.manifest.id, demo.source);
+            await planUnits(Object.fromEntries(ids.map((id) => [id, demo[id]!.manifest])));
+            await submitSources(Object.fromEntries(ids.map((id) => [id, { source: demo[id]!.source }])));
             await refresh();
-            const added = (await fetchApps()).find(({ id }) => id === demo.manifest.id);
+            const added = reviewsOf(await fetchUnits()).find((r) => r.some(({ id }) => ids.includes(id)));
             // The user may have opened another panel in the meantime
-            if (added?.requires_reapproval) setPanel((p) => p ?? { asks: "review", app: added });
+            if (added) setPanel((p) => p ?? { shows: "review", unitId: mainOf(added).id, review: added });
         } catch (err) {
             setError(`Couldn't add the example: ${message(err)}`);
         }
     };
     const demos = DEMOS.filter(
-        (d) => !appMap.has(d.manifest.id) && d.manifest.capabilities.every((c) => caps.has(c.id)),
+        (demo) =>
+            !Object.keys(demo).some((id) => unitMap.has(id)) &&
+            Object.values(demo).every(({ manifest }) =>
+                Object.keys(manifest.uses).every((id) => caps.has(id) || id in demo),
+            ),
     );
     const emptyWorkspace = viewIds.length === 0 && results.length === 0;
 
@@ -427,39 +451,56 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
         <div className="shell" data-inbox={inboxOpen}>
             <nav className="rail" aria-label="Apps">
                 <div className="brand">wyco</div>
-                <ul className="apps">
-                    {(apps ?? []).map((app) => {
-                        const isPaused = app.paused_by.length > 0;
-                        const needsReview = app.requires_reapproval && !isPaused;
-                        const count = unread.filter((n) => n.app_id === app.id).length;
+                <ul className="units">
+                    {(units ?? []).map((unit) => {
+                        const title = unitTitle(unit.id);
+                        const isPaused = unit.paused_by.length > 0;
+                        const needsReview = unit.decided_with.length > 0 && !isPaused;
+                        const count = unread.filter((n) => n.unit_id === unit.id).length;
+                        const hasSwitch =
+                            unit.approved_manifest?.runs === "background" && !isPaused && !needsReview;
                         return (
-                            <li key={app.id}>
+                            <li key={unit.id}>
                                 <button
                                     type="button"
-                                    aria-current={page === "workspace" && Boolean(views[app.id])}
-                                    onClick={() => openApp(app)}
+                                    aria-current={page === "workspace" && Boolean(views[unit.id])}
+                                    onClick={() => openUnit(unit)}
                                 >
-                                    <span className="app-name">{app.manifest.name}</span>
+                                    <span className="unit-name">{title}</span>
                                     {isPaused && <span className="stopped">Paused</span>}
+                                    {!isPaused && unit.problems > 0 && <span className="bad">Problem</span>}
                                     {!isPaused && !needsReview && count > 0 && <span className="count" aria-label={`${count} new`}>{count}</span>}
-                                    {app.watcher_running && <span className="running" title="Running in the background" />}
+                                    {unit.running && !unit.switched_on && (
+                                        <span className="running" title="Running while something uses it" />
+                                    )}
                                 </button>
                                 {needsReview && (
                                     <button
                                         type="button"
                                         className="needs-you"
-                                        aria-label={`Review ${app.manifest.name}`}
-                                        onClick={() => review(app.id)}
+                                        aria-label={`Review ${title}`}
+                                        onClick={() => openReview(unit.id)}
                                     >
                                         Review
                                     </button>
+                                )}
+                                {hasSwitch && (
+                                    <label className="switch" title="Keep it running in the background">
+                                        <input
+                                            type="checkbox"
+                                            role="switch"
+                                            aria-label={`Keep ${title} running`}
+                                            checked={unit.switched_on}
+                                            onChange={() => void switchUnit(unit)}
+                                        />
+                                    </label>
                                 )}
                                 <button
                                     type="button"
                                     className="icon-button remove"
                                     title="Remove"
-                                    aria-label={`Remove ${app.manifest.name}`}
-                                    onClick={() => setPanel({ asks: "remove", app })}
+                                    aria-label={`Remove ${title}`}
+                                    onClick={() => setPanel({ shows: "remove", unitId: unit.id, unit })}
                                 >
                                     <Icon name="remove" />
                                 </button>
@@ -469,10 +510,10 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
                 </ul>
                 {demos.length > 0 && (
                     <ul className="examples">
-                        {demos.map((d) => (
-                            <li key={d.manifest.id}>
-                                <button type="button" className="link" onClick={() => void addDemo(d)}>
-                                    Try the {d.manifest.name} example
+                        {demos.map((demo) => (
+                            <li key={mainUnitOf(demo)}>
+                                <button type="button" className="link" onClick={() => void addDemo(demo)}>
+                                    Try the {unitTitle(mainUnitOf(demo))} example
                                 </button>
                             </li>
                         ))}
@@ -520,15 +561,15 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
                 {page === "sources" && (
                     <SourcesPage sources={daemon.sources} caps={caps} access={pending.agent_access} attestation={daemon.attestation} />
                 )}
-                {page === "history" && <HistoryPage apps={apps ?? []} caps={caps} />}
+                {page === "history" && <HistoryPage units={units ?? []} caps={catalogue} />}
 
                 {/* Hidden rather than removed, so views keep running while another page is shown */}
                 <div className="workspace" hidden={page !== "workspace"}>
-                    {apps && emptyWorkspace && (
+                    {units && emptyWorkspace && (
                         <div className="empty">
-                            <h1>{apps.length > 0 ? "Open an app to start" : "Ask your agent to build something"}</h1>
+                            <h1>{units.length > 0 ? "Open an app to start" : "Ask your agent to build something"}</h1>
                             <p>
-                                {apps.length > 0
+                                {units.length > 0
                                     ? "Open several at once, drag them by the title and resize them from the corner."
                                     : "Describe a small tool you'd use. The agent builds it, you decide what it can reach, and it opens here. The agent never sees your data unless you hand it over."}
                             </p>
@@ -539,27 +580,26 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
                             <ResultTile key={r.id} entry={r} cap={caps.get(r.capability_id)} frame={frameFor(r.id, true)} />
                         ))}
                         {viewIds.map((id) => {
-                            const app = appMap.get(id);
+                            const unit = unitMap.get(id);
                             const view = views[id];
-                            if (!app || !view) return null;
+                            if (!unit || !view) return null;
                             return (
-                                <AppTile
+                                <UnitTile
                                     key={id}
-                                    app={app}
+                                    unit={unit}
                                     bundle={view.bundle}
-                                    props={view.props}
-                                    catalogue={caps}
+                                    input={view.input}
+                                    catalogue={catalogue}
                                     frame={frameFor(id)}
-                                    asks={waiting.filter((r) => r.kind === "app_call" && r.actor_id === id)}
+                                    asks={waiting.filter((r) => r.kind === "unit_call" && r.actor_id === id)}
                                     onDecided={(requestId, ok) => {
                                         settle(requestId, ok);
                                         void refresh();
                                     }}
                                     onRequestConfirmation={onRequestConfirmation}
                                     onNotify={daemon.addViewNote}
-                                    onChanged={refresh}
                                     onReload={() => loadView(id)}
-                                    onReview={() => review(id)}
+                                    onReview={() => openReview(id)}
                                 />
                             );
                         })}
@@ -573,18 +613,17 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
                     reviews={reviews}
                     errors={pending.errors}
                     notifications={notifications}
-                    apps={appMap}
-                    caps={caps}
+                    units={unitMap}
+                    caps={catalogue}
                     readAt={readAt}
                     muted={muted}
                     onReview={(id) => {
-                        review(id);
+                        openReview(id);
                         if (window.innerWidth <= 1100) setInboxOpen(false);
                     }}
-                    onShowApp={(id) => {
-                        const app = appMap.get(id);
-                        if (app && app.paused_by.length > 0) openApp(app);
-                        else if (app?.frozen) void openView(id, views[id]?.props ?? app.props);
+                    onShowUnit={(id) => {
+                        const unit = unitMap.get(id);
+                        if (unit) openUnit(unit);
                         if (window.innerWidth <= 1100) setInboxOpen(false);
                     }}
                     onDecided={() => void refresh()}
@@ -602,13 +641,14 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
                 />
             )}
 
-            {panel?.asks === "remove" && (
+            {panel?.shows === "remove" && (
                 <RemovePanel
-                    key={panel.app.id}
-                    app={panel.app}
-                    onClose={() => closePanel(panel.app.id)}
+                    key={panel.unitId}
+                    unit={panel.unit}
+                    users={usersOf(panel.unitId)}
+                    onClose={() => closePanel(panel.unitId)}
                     onDone={async (name, filesDeleted) => {
-                        closePanel(panel.app.id);
+                        closePanel(panel.unitId);
                         if (!filesDeleted) {
                             setError(`${name} is removed, but some of its files couldn't be deleted. wyco tries again when it starts.`);
                         }
@@ -616,25 +656,36 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
                     }}
                 />
             )}
-            {panel?.asks === "review" && (
+            {panel?.shows === "review" && (
                 <ReviewPanel
-                    key={panel.app.id}
-                    opened={panel.app}
-                    latest={reviews.find(({ id }) => id === panel.app.id)}
-                    caps={caps}
-                    onClose={() => closePanel(panel.app.id)}
-                    onDone={async ({ id, props }, open) => {
-                        closePanel(id);
+                    key={panel.unitId}
+                    opened={panel.review}
+                    latest={reviewFor(panel.unitId)}
+                    catalogue={catalogue}
+                    onClose={() => closePanel(panel.unitId)}
+                    onDone={async (view) => {
+                        closePanel(panel.unitId);
                         await refresh();
-                        if (open) await openView(id, props);
+                        if (view) await openView(view.id, view.input);
                     }}
+                />
+            )}
+            {panel?.shows === "unit" && unitMap.has(panel.unitId) && (
+                <UnitPanel
+                    key={panel.unitId}
+                    unit={unitMap.get(panel.unitId)!}
+                    users={usersOf(panel.unitId)}
+                    catalogue={catalogue}
+                    onSwitch={() => void switchUnit(unitMap.get(panel.unitId)!)}
+                    onReview={() => openReview(panel.unitId)}
+                    onClose={() => closePanel(panel.unitId)}
                 />
             )}
 
             {toast && (
                 <div className="toast" data-level={toast.level} role="status">
                     <button type="button" className="toast-text" onClick={() => setInboxOpen(true)}>
-                        <strong>{nameOf(toast.app_id)}</strong>
+                        <strong>{unitTitle(toast.unit_id)}</strong>
                         {toast.message}
                     </button>
                     <button

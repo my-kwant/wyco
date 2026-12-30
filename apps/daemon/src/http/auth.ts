@@ -115,10 +115,11 @@ export class DaemonAuth {
 /** The only routes an agent credential may use. Anything not listed needs the shell role. */
 const AGENT_ROUTES: ReadonlyArray<readonly [method: string, pattern: RegExp]> = [
     ["GET", /^\/catalogue$/],
-    ["GET", /^\/apps$/],
-    ["GET", /^\/apps\/[^/]+$/],
-    ["POST", /^\/apps\/plan$/],
-    ["POST", /^\/apps\/[^/]+\/(source|open)$/],
+    ["GET", /^\/units$/],
+    ["GET", /^\/units\/[^/]+$/],
+    ["POST", /^\/units\/plan$/],
+    ["POST", /^\/units\/source$/],
+    ["POST", /^\/units\/[^/]+\/open$/],
     ["POST", /^\/invoke\/agent$/],
     ["POST", /^\/requests\/[^/]+\/collect$/],
 ];

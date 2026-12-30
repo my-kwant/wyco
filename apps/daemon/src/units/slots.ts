@@ -1,18 +1,17 @@
 import crypto from "node:crypto";
-import type { ComponentName } from "@wyco/core";
 import { BehaviorSubject, distinctUntilChanged, map, type Observable } from "rxjs";
-import type { RecordedApp } from "../gate/access.js";
-import type { CapabilityUse, Environments } from "../gate/environments.js";
+import type { RecordedUnit } from "../gate/access.js";
+import type { CapabilityUse, Environment } from "../gate/environments.js";
 import { canonicalJson, type Revision } from "./revisions.js";
 
 /** The parts of a revision needed to run it. */
 export interface RunnableRevision
     extends Pick<
         Revision,
-        "id" | "installation_id" | "number" | "parent_id" | "submitted_by" | "manifest" | "files" | "view_check"
+        "id" | "installation_id" | "number" | "parent_id" | "submitted_by" | "manifest" | "code" | "view_check"
     > {
-    /** What each component may use, as it was saved with the revision. */
-    access: Environments;
+    /** What it may use, as it was saved with the revision. */
+    access: Environment;
 }
 
 export interface WaitingUpdate {
@@ -21,27 +20,26 @@ export interface WaitingUpdate {
     reasons: string[];
 }
 
-export interface ActiveComponent {
-    name: ComponentName;
+/** What there is to run. */
+export interface CurrentVersion {
     revisionId: string;
     /**
-     * Stays the same across revisions that change neither the component's code, nor its access, nor
-     * what the user is asked before its calls. That last one can depend on other components: a view
-     * may hold private values it got from the program, after the program can no longer read them.
+     * Stays the same across revisions that change neither the unit's code, nor its access, nor what the
+     * user is asked before its calls. Then nothing that runs is interrupted.
      */
     key: string;
 }
 
 /**
- * The place an application occupies: its revisions come and go, the slot stays until the user
- * removes the app. Each stream gives the current value on subscribe, then every change. While the app
- * is paused it has no components, so all that follows one stops as if an update had removed it.
+ * The place a unit occupies: its revisions come and go, the slot stays until the user removes the
+ * unit. Each stream gives the current value on subscribe, then every change. While the unit is paused
+ * there is nothing to run, so all that follows it stops as if an update had removed the code.
  *
  * Following a slot is how the parts of wyco keep up with an update. It does not grant access: every
  * call is still checked against the active revision.
  */
 export interface SlotProvider {
-    readonly appId: string;
+    readonly unitId: string;
 
     /** The revision in use. Changes only when an update is allowed, not when one is saved. */
     readonly active$: Observable<RunnableRevision | null>;
@@ -61,9 +59,9 @@ export interface SlotProvider {
     /** The same, also if a source changed since it was made, so that they can't decide on it. */
     readonly proposed: WaitingUpdate | null;
 
-    /** One component of the active revision. Emits only when its key changes. */
-    component$(name: ComponentName): Observable<ActiveComponent | null>;
-    component(name: ComponentName): ActiveComponent | null;
+    /** Null while there is nothing to run. Emits only when its key changes. */
+    readonly current$: Observable<CurrentVersion | null>;
+    readonly current: CurrentVersion | null;
 }
 
 export interface SlotState {
@@ -71,24 +69,24 @@ export interface SlotState {
     waiting: WaitingUpdate | null;
 }
 
-/** What the user's settings and the sources make of an app at this moment. */
+/** What the user's settings and the sources make of a unit at this moment. */
 export interface SourceRules {
     /** What each call that it may make goes by, by capability ID. */
-    accessInForce(app: RecordedApp): ReadonlyMap<string, CapabilityUse>;
+    accessInForce(unit: RecordedUnit): ReadonlyMap<string, CapabilityUse>;
     /** Why it can't go on as it was approved. Empty if it can. */
-    changesAtSource(app: RecordedApp): string[];
+    changesAtSource(unit: RecordedUnit): string[];
+    /** The same if every update that waits were in use. */
+    changesOnceApproved(unit: RecordedUnit): string[];
 }
 
 /** Whether two revisions differ only in what their sources said when each was made. */
-function isSameApp(a: RunnableRevision, b: RunnableRevision): boolean {
-    const [first, second] = [a, b].map(({ manifest, files }) =>
-        canonicalJson([manifest, Object.entries(files).map(([name, { source }]) => [name, source])]),
-    );
+function isSameUnit(a: RunnableRevision, b: RunnableRevision): boolean {
+    const [first, second] = [a, b].map(({ manifest, code }) => canonicalJson([manifest, code.source]));
     return first === second;
 }
 
 /** The gate's own side of a slot. Everything else receives it as a `SlotProvider`. */
-export class AppSlot implements SlotProvider {
+export class UnitSlot implements SlotProvider {
     // One subject for both, so nobody can see an update as active and still waiting
     private readonly state = new BehaviorSubject<SlotState>({ active: null, waiting: null });
 
@@ -104,9 +102,13 @@ export class AppSlot implements SlotProvider {
         map(() => this.waiting),
         distinctUntilChanged(),
     );
+    readonly current$ = this.state.pipe(
+        map(() => this.current),
+        distinctUntilChanged((before, after) => before?.key === after?.key),
+    );
 
     constructor(
-        readonly appId: string,
+        readonly unitId: string,
         private readonly rules: SourceRules,
     ) {}
 
@@ -120,23 +122,18 @@ export class AppSlot implements SlotProvider {
 
     get proposed(): WaitingUpdate | null {
         const { active, waiting } = this.state.value;
-        // Offered while the app was paused, and of no use once the source is back to what it was
-        const isUndone =
-            active && waiting && isSameApp(active, waiting.revision) && this.pausedBy.length === 0;
-        return isUndone ? null : waiting;
+        if (!active || !waiting || !isSameUnit(active, waiting.revision)) {
+            return waiting;
+        }
+        // Built again only for a change in what it uses, and of no use once that is taken back
+        const isNeeded = this.pausedBy.length > 0 || this.rules.changesOnceApproved(active).length > 0;
+        return isNeeded ? waiting : null;
     }
 
     get waiting(): WaitingUpdate | null {
         const { proposed } = this;
-        const isOutdated = proposed && this.rules.changesAtSource(proposed.revision).length > 0;
+        const isOutdated = proposed && this.rules.changesOnceApproved(proposed.revision).length > 0;
         return isOutdated ? null : proposed;
-    }
-
-    component$(name: ComponentName): Observable<ActiveComponent | null> {
-        return this.state.pipe(
-            map(() => this.component(name)),
-            distinctUntilChanged((before, after) => before?.key === after?.key),
-        );
     }
 
     /** Call this only after the change is saved: subscribers act on it at once. */
@@ -150,20 +147,16 @@ export class AppSlot implements SlotProvider {
     }
 
     /** Worked out each time, so that nobody has to be told first before a call is refused. */
-    component(name: ComponentName): ActiveComponent | null {
+    get current(): CurrentVersion | null {
         const revision = this.active;
-        const file = revision?.files[name];
-        const component = revision?.manifest.components[name];
-        if (!revision || !file || !component || this.pausedBy.length > 0) {
+        if (!revision || this.pausedBy.length > 0) {
             return null;
         }
 
-        // Only its own: what else the app uses is of no concern to this component
-        const inForce = this.rules.accessInForce(revision);
-        const uses = revision.access[name]?.capabilities.map(({ id }) => inForce.get(id));
-
-        const content = canonicalJson([component, uses, file.source]);
+        const { runs, input, output } = revision.manifest;
+        const uses = [...this.rules.accessInForce(revision).values()];
+        const content = canonicalJson([runs, input, output, uses, revision.code.source]);
         const key = crypto.createHash("sha256").update(content).digest("hex");
-        return { name, revisionId: revision.id, key };
+        return { revisionId: revision.id, key };
     }
 }

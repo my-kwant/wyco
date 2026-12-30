@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { Subject } from "rxjs";
 import {
     CapabilityRegistry,
     DaemonAuth,
@@ -11,7 +12,7 @@ import {
     projectJsonSchema,
     projectValue,
 } from "../../dist/exports.js";
-import { submitStub } from "../helpers.ts";
+import { install, program, view } from "../helpers.ts";
 
 function buildNasGate(): WycoGate {
     const gate = new WycoGate();
@@ -200,68 +201,48 @@ describe("FieldMask & reducer projector (fail-closed)", () => {
     });
 });
 
-describe("Environment codegen (.d.ts with JSDoc constraints & tier narrowing)", () => {
-    it("emits JSDoc @minimum/@maximum/@default and merges manifest input_constraints", () => {
-        const gate = buildNasGate();
-        const plan = gate.planApp({
-            id: "app_fan_ctrl",
-            name: "Fan Control",
-            version: "1.0.0",
-            purpose: "Monitor shares and safely adjust fan target temp",
-            capabilities: [
-                { id: "nas.shares.list", tier: "metadata_only", used_by: ["view", "watcher"] },
-                {
-                    id: "nas.fan.setTargetTemp",
-                    tier: "full",
-                    used_by: ["view"],
-                    input_constraints: {
-                        properties: {
-                            targetTempC: {
-                                maximum: 80,
-                                description: "User cap: never exceed 80°C",
-                            },
-                        },
-                    },
-                },
-            ],
-            components: {
-                view: {
-                    entry: "view.tsx",
-                    runtime: "browser_iframe",
-                    allowed_streams: ["watcher"],
-                },
-                watcher: {
-                    entry: "watcher.ts",
-                    runtime: "deno_worker",
-                    output_schema: {
-                        type: "object",
-                        properties: { alert: { type: "string" } },
-                        required: ["alert"],
-                        additionalProperties: false,
-                    },
-                },
+describe("The declarations an agent writes against", () => {
+    const FAN_LIMIT = { targetTempC: { maximum: 80, description: "User cap: never exceed 80°C" } };
+    const ALERT = { type: "object", properties: { alert: { type: "string" } }, required: ["alert"] };
+
+    it("have only what the unit may use and receives, with its limits", () => {
+        const { board, alerts } = buildNasGate().planUnits({
+            units: {
+                board: view({
+                    "nas.shares.list": { tier: "metadata_only" },
+                    "nas.fan.setTargetTemp": { input_constraints: { properties: FAN_LIMIT } },
+                    alerts: {},
+                }),
+                alerts: program(
+                    { "nas.shares.list": { tier: "metadata_only" } },
+                    { output: { shape: "stream", schema: ALERT } },
+                ),
             },
         });
 
-        const viewDts = plan.environments.view!.dts;
-        const watcherDts = plan.environments.watcher!.dts;
+        // The tier leaves out some fields
+        assert.match(alerts!.declarations, /sharesList/);
+        assert.doesNotMatch(alerts!.declarations, /mountPath|quotaBytes/);
+        // What another unit may use is not there
+        assert.doesNotMatch(alerts!.declarations, /fanSetTargetTemp/);
 
-        // Tier narrowing: mountPath and quotaBytes must NOT appear in generated .d.ts
-        assert.match(watcherDts, /sharesList/);
-        assert.doesNotMatch(watcherDts, /mountPath/);
-        assert.doesNotMatch(watcherDts, /quotaBytes/);
-        // Per-component least privilege: watcher cannot see fanSetTargetTemp
-        assert.doesNotMatch(watcherDts, /fanSetTargetTemp/);
+        for (const bound of [/@minimum 30/, /@maximum 80/, /@default 55/, /User cap: never exceed 80°C/]) {
+            assert.match(board!.declarations, bound);
+        }
+    });
 
-        // JSDoc constraints: user cap tightened 100 -> 80 and preserved @minimum 30 / @default 55
-        assert.match(viewDts, /@minimum 30/);
-        assert.match(viewDts, /@maximum 80/);
-        assert.match(viewDts, /@default 55/);
-        assert.match(viewDts, /User cap: never exceed 80°C/);
-        // Sibling watcher stream exposed as non-invokable const watcher$
-        assert.match(viewDts, /export const watcher\$: Observable/);
-
-        assert.ok(plan.environments.watcher!.outputHarness?.includes("const _assertOutput: Observable<WatcherOutput>"));
+    it("say what a unit is given, what it has to return, and how others call it", () => {
+        const input = { type: "object", properties: { room: { type: "string" } }, required: ["room"] };
+        const { board, alerts } = buildNasGate().planUnits({
+            units: {
+                board: view({ alerts: {} }, { input }),
+                alerts: program({}, { output: { shape: "stream", schema: ALERT } }),
+            },
+        });
+        assert.match(board!.declarations, /type Input = \{\s+room: string;\s+\}/);
+        assert.match(board!.declarations, /declare module "@wyco\/units"/);
+        assert.match(board!.declarations, /export function alerts\(.*\): Observable<\{\s+alert: string;\s+\}>/);
+        assert.match(alerts!.declarations, /type Output = \{\s+alert: string;\s+\}/);
     });
 });
 
@@ -343,139 +324,73 @@ function confirmOf(policy: ReturnType<typeof agentCallPolicy>): string | undefin
     return policy.allowed ? policy.confirm : undefined;
 }
 
-describe("WycoGate runtime enforcement, rate limits, output_schema, and wyco.yaml", () => {
-    it("enforces input_constraints, rate limits, app-level DIFC, and watcher output_schema", async () => {
+describe("WycoGate runtime enforcement, rate limits, output, and wyco.yaml", () => {
+    it("enforces input limits, rate limits, what each unit may use, and what it may return", async () => {
         const gate = buildNasGate();
-        gate.planApp({
-            id: "app_combined",
-            name: "Combined App",
-            version: "1.0.0",
-            purpose: "Test gate controls",
-            capabilities: [
-                { id: "nas.shares.list", tier: "metadata_only", used_by: ["view", "watcher"] },
-                {
-                    id: "nas.fan.setTargetTemp",
-                    tier: "full",
-                    used_by: ["view"],
+        const alert = {
+            type: "object",
+            properties: { kind: { type: "string" }, message: { type: "string" } },
+            required: ["kind", "message"],
+        };
+        const units = {
+            board: view({
+                "nas.fan.setTargetTemp": {
                     max_calls_per_minute: 1,
                     input_constraints: { properties: { targetTempC: { maximum: 80 } } },
                 },
-                { id: "webhook.post", tier: "full", used_by: ["view"] },
-            ],
-            components: {
-                view: {
-                    entry: "view.tsx",
-                    runtime: "browser_iframe",
-                },
-                watcher: {
-                    entry: "watcher.ts",
-                    runtime: "deno_worker",
-                    output_schema: {
-                        type: "object",
-                        properties: { kind: { type: "string" }, message: { type: "string" } },
-                        required: ["kind", "message"],
-                    },
-                },
-            },
-        });
-        submitStub(gate, "app_combined");
-        gate.approveApp("app_combined");
-        const view = gate.openSession("app_combined", "view").id;
-        const watcher = gate.openSession("app_combined", "watcher").id;
+                "webhook.post": {},
+                alerts: {},
+            }),
+            alerts: program(
+                { "nas.shares.list": { tier: "metadata_only" } },
+                { output: { shape: "stream", schema: alert } },
+            ),
+        };
+        install(gate, units);
+        const [board, alerts] = ["board", "alerts"].map((id) => gate.openSession(id).id);
+        const setFan = (targetTempC: number, nowMs: number) =>
+            gate.invokeAsUnit({
+                sessionId: board!,
+                capabilityId: "nas.fan.setTargetTemp",
+                input: { targetTempC },
+                nowMs,
+            });
 
-        // 1. Input constraint rejects 85°C (> user cap 80°C)
-        const tooHot = await gate.invokeAsApp({
-            sessionId: view,
-            capabilityId: "nas.fan.setTargetTemp",
-            input: { targetTempC: 85 },
-            nowMs: 1_000,
-        });
-        assert.equal(tooHot.status, "error");
-        assert.equal(tooHot.code, "INVALID_INPUT");
+        assert.equal((await setFan(85, 1_000)).code, "INVALID_INPUT");
+        assert.equal((await setFan(75, 1_000)).status, "ok");
+        assert.equal((await setFan(70, 2_000)).status, "rate_limited");
 
-        // 2. Valid 75°C succeeds once, then hits max_calls_per_minute = 1
-        const ok1 = await gate.invokeAsApp({
-            sessionId: view,
-            capabilityId: "nas.fan.setTargetTemp",
-            input: { targetTempC: 75 },
-            nowMs: 1_000,
-        });
-        assert.equal(ok1.status, "ok");
+        // The view gets private data through the other unit, so what it sends asks
+        const post = { capabilityId: "webhook.post", input: { body: "ping" } };
+        const sent = await gate.invokeAsUnit({ sessionId: board!, ...post });
+        assert.deepEqual([sent.status, sent.required_confirmation], ["awaiting_approval", "per_invocation"]);
+        assert.equal((await gate.invokeAsUnit({ sessionId: alerts!, ...post })).code, "FORBIDDEN_CAPABILITY");
 
-        const rlHit = await gate.invokeAsApp({
-            sessionId: view,
-            capabilityId: "nas.fan.setTargetTemp",
-            input: { targetTempC: 70 },
-            nowMs: 2_000,
-        });
-        assert.equal(rlHit.status, "rate_limited");
+        // More than it said it would return
+        const message = { kind: "temp", message: "80C" };
+        assert.equal(gate.checkOutput("alerts", { ...message, leakedMount: "/mnt/secret" }).ok, false);
+        assert.equal(gate.checkOutput("alerts", message).ok, true);
 
-        // 3. App-level DIFC: app holds sensitive (nas.shares.list) + external (webhook.post)
-        // -> forces per_invocation confirmation even though manifest omitted confirm!
-        const extUnconfirmed = await gate.invokeAsApp({
-            sessionId: view,
-            capabilityId: "webhook.post",
-            input: { body: "ping" },
-        });
-        assert.equal(extUnconfirmed.status, "awaiting_approval");
-        assert.equal(extUnconfirmed.required_confirmation, "per_invocation");
+        const wider = program({ "nas.shares.list": {} }, { output: units.alerts.output });
+        const { alerts: replan } = gate.planUnits({ units: { alerts: wider } });
+        assert.equal(replan!.requires_reapproval, true);
+        assert.match(replan!.escalation_reasons.join(), /Widened disclosure tier/);
+    });
 
-        // 4. Component least-privilege: watcher cannot invoke webhook.post
-        const forbidden = await gate.invokeAsApp({
-            sessionId: watcher,
-            capabilityId: "webhook.post",
-            input: { body: "sneak" },
-        });
-        assert.equal(forbidden.status, "error");
-        assert.equal(forbidden.code, "FORBIDDEN_CAPABILITY");
+    it("says what the values of a unit were made from", async () => {
+        const gate = buildNasGate();
+        const signals: unknown[] = [];
+        const values = new Subject<unknown>();
+        gate.runUnitsWith(() => values);
+        install(gate, { board: view({ alerts: {} }), alerts: program({ "nas.shares.list": { tier: "count" } }) });
 
-        // 5. Watcher output_schema rejects extra undeclared properties (additionalProperties: false)
-        const badEmit = gate.validateWatcherEmission("app_combined", {
-            kind: "temp",
-            message: "ok",
-            leakedMount: "/mnt/secret",
-        });
-        assert.equal(badEmit.ok, false);
-
-        const goodEmit = gate.validateWatcherEmission("app_combined", {
-            kind: "temp",
-            message: "80C",
-        });
-        assert.equal(goodEmit.ok, true);
-        if (goodEmit.ok) {
-            assert.equal(goodEmit.signal.sources[0].capability_id, "nas.shares.list");
-            assert.deepEqual(goodEmit.signal.sources[0].labels, ["sensitive"]);
-        }
-
-        // 6. Manifest modification escalation detects tier widening (metadata_only -> full)
-        const replan = gate.planApp({
-            id: "app_combined",
-            name: "Combined App",
-            version: "1.0.1",
-            purpose: "Test gate controls",
-            capabilities: [
-                { id: "nas.shares.list", tier: "full", used_by: ["view", "watcher"] },
-                { id: "nas.fan.setTargetTemp", tier: "full", used_by: ["view"], max_calls_per_minute: 1 },
-                { id: "webhook.post", tier: "full", used_by: ["view"] },
-            ],
-            components: {
-                view: {
-                    entry: "view.tsx",
-                    runtime: "browser_iframe",
-                },
-                watcher: {
-                    entry: "watcher.ts",
-                    runtime: "deno_worker",
-                    output_schema: {
-                        type: "object",
-                        properties: { kind: { type: "string" }, message: { type: "string" } },
-                        required: ["kind", "message"],
-                    },
-                },
-            },
-        });
-        assert.equal(replan.requires_reapproval, true);
-        assert.ok(replan.escalation_reasons.some((r) => r.includes("Widened disclosure tier")));
+        const sessionId = gate.openSession("board").id;
+        const call = gate.callAsUnit({ sessionId, capabilityId: "alerts", input: {} });
+        assert.ok(call.status === "ok");
+        call.signal$.subscribe(({ value, sources }) => signals.push([value, sources]));
+        values.next({ text: "full" });
+        const sources = [{ capability_id: "nas.shares.list", disclosure_tier_id: "count", labels: ["sensitive"] }];
+        assert.deepEqual(signals, [[{ text: "full" }, sources]]);
     });
 
     it("applies brownfield wyco.yaml defaults and overrides cleanly", () => {
@@ -525,8 +440,14 @@ servers:
 
         const catRes = await app.request("/catalogue", { headers });
         assert.equal(catRes.status, 200);
-        const catBody = (await catRes.json()) as { capabilities: unknown[] };
-        assert.equal(catBody.capabilities.length, 5);
+        const { capabilities } = (await catRes.json()) as { capabilities: unknown[] };
+        assert.equal(capabilities.length, 5);
+        // Units are listed elsewhere, and agents can't call them
+        install(gate, { alerts: program() });
+        const again = await app.request("/catalogue", { headers });
+        assert.deepEqual(((await again.json()) as { capabilities: unknown[] }).capabilities, capabilities);
+        const direct = { capabilityId: "alerts", channel: "agent" as const, input: {}, purpose: "" };
+        assert.equal((await gate.invokeAsAgent(direct)).code, "UNIT_NOT_CALLABLE");
 
         const res = await app.request("/invoke/agent", {
             method: "POST",

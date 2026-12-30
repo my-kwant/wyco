@@ -61,9 +61,20 @@ const ServerConfigSchema = z
     .strict();
 export type ServerConfig = z.infer<typeof ServerConfigSchema>;
 
+/** The source of the capabilities that the user's own units offer. */
+export const UNITS = "units";
+
+/** Code imports from `@wyco/<source>`, so no server can have the name of a module of wyco's own. */
+const RESERVED = [UNITS, "core"];
+
 const WycoYamlSchema = z
     .object({
-        servers: z.record(z.string().min(1), ServerConfigSchema).default({}),
+        servers: z
+            .record(
+                z.string().min(1).refine((name) => !RESERVED.includes(name), "wyco uses this name itself"),
+                ServerConfigSchema,
+            )
+            .default({}),
     })
     .strict();
 export type WycoYamlConfig = z.infer<typeof WycoYamlSchema>;
@@ -82,6 +93,9 @@ export interface RegisteredCapability {
     agentAccess?: AgentAccess;
     invoker?: CapabilityInvoker;
 }
+
+/** Where to look up what a unit wants to use. Not always the registry: some of it may still wait. */
+export type FindCapability = (id: string) => RegisteredCapability | undefined;
 
 /** A capability as its source describes it, and how to call it. */
 export interface OfferedCapability {
@@ -220,8 +234,19 @@ export class CapabilityRegistry {
         invoker?: CapabilityInvoker,
         declared: Declared = rawDescriptor,
     ): CapabilityDescriptor {
+        const registered = this.describe(rawDescriptor, invoker, declared);
+        this.connected.add(rawDescriptor.server_id);
+        this.entries.set(rawDescriptor.id, registered);
+        return registered.descriptor;
+    }
+
+    /** What a capability would be registered as. */
+    describe(
+        rawDescriptor: CapabilityDescriptor,
+        invoker?: CapabilityInvoker,
+        declared: Declared = rawDescriptor,
+    ): RegisteredCapability {
         const { id, server_id: source } = rawDescriptor;
-        this.connected.add(source);
         const override = this.overrideFor(source, id);
         const assumed = assume(rawDescriptor, declared);
         const { labels, effect, ...settings } = this.settingsFor({ id, source }, assumed, declared);
@@ -254,16 +279,14 @@ export class CapabilityRegistry {
             }
         }
 
-        this.entries.set(validated.id, {
+        return {
             descriptor: validated,
             assumed,
             declared: { ...declared, tiers: rawDescriptor.tiers },
             inputConstraints: settings.inputConstraints,
             agentAccess: access,
             invoker,
-        });
-
-        return validated;
+        };
     }
 
     /** Registers what a source offers when wyco starts. Throws on a mistake in the user's settings. */
@@ -309,9 +332,7 @@ export class CapabilityRegistry {
         }
     }
 
-    get(id: string): RegisteredCapability | undefined {
-        return this.entries.get(id);
-    }
+    readonly get: FindCapability = (id) => this.entries.get(id);
 
     /** Whether a source has said what it offers, so that what is missing is gone and not offline. */
     isConnected(source: string): boolean {
@@ -326,8 +347,11 @@ export class CapabilityRegistry {
         return map;
     }
 
+    /** What the sources offer. Units are listed by themselves: agents can use them, and not call them yet. */
     catalogue(): CapabilityDescriptor[] {
-        return [...this.entries.values()].map((e) => structuredClone(e.descriptor));
+        return [...this.entries.values()]
+            .filter(({ descriptor }) => descriptor.server_id !== UNITS)
+            .map(({ descriptor }) => structuredClone(descriptor));
     }
 
     /** User-configured agent access, for display in the Trusted Shell. */
@@ -340,7 +364,7 @@ export class CapabilityRegistry {
     }
 
     attestation(): BoundaryAttestation {
-        const count = this.entries.size;
+        const count = this.catalogue().length;
         return {
             governed_capabilities: count,
             ambient_warning: `wyco governs ${count} registered capability(ies). Ambient harness channels (direct filesystem, shell, or browser access outside wyco) are not blocked or observed. An agent with shell access as your OS user may be able to read wyco's own files and credentials.`,

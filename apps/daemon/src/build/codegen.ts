@@ -1,4 +1,4 @@
-import { capabilityExportName, isAction, type ComponentName, type JsonSchema } from "@wyco/core";
+import { capabilityExportName, isAction, type JsonSchema } from "@wyco/core";
 import { usesBySource, type DescribedEnvironment } from "../gate/environments.js";
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -212,22 +212,22 @@ function isInputOptional(schema: JsonSchema): boolean {
     return required.length === 0;
 }
 
-export interface GeneratedComponentEnvironment {
-    component: ComponentName;
-    dts: string;
-    outputHarness?: string;
-}
-
 /**
- * Generates `@wyco/*` ambient `.d.ts` declarations for one component from its resolved environment.
+ * Generates ambient `.d.ts` declarations of all that a unit can use, from its resolved environment.
  * Descriptions and the bounds of a schema become JSDoc. A saved environment has no descriptions, so
  * its declarations have the same types and bounds without them.
  */
-export function generateComponentEnvironment(
-    environment: DescribedEnvironment,
-): GeneratedComponentEnvironment {
-    const { component, capabilities, streams, props_schema, output_schema } = environment;
+export function generateDeclarations({ runs, capabilities, input, output }: DescribedEnvironment): string {
     const blocks: string[] = [];
+
+    if (input) {
+        blocks.push(`/** What your default export is given. */\ntype Input = ${jsonSchemaToTsType(input)};`);
+    }
+    if (output) {
+        blocks.push(
+            `/** What the Observable that your default export returns sends. */\ntype Output = ${jsonSchemaToTsType(output.schema)};`,
+        );
+    }
 
     for (const [source, uses] of usesBySource(capabilities)) {
         const decls: string[] = [];
@@ -237,8 +237,8 @@ export function generateComponentEnvironment(
 
         for (const use of uses) {
             const fnName = capabilityExportName(use.id, source);
-            const { user, app } = use.input_limits;
-            const input = mergeConstraintSchemas(mergeConstraintSchemas(use.input_schema, user), app);
+            const { user, unit } = use.input_limits;
+            const input = mergeConstraintSchemas(mergeConstraintSchemas(use.input_schema, user), unit);
 
             const extraTags = [`@shape ${use.shape}`, `@effect ${use.effect}`, `@tier ${use.tier}`];
             if (use.labels.length > 0) {
@@ -268,25 +268,6 @@ export function generateComponentEnvironment(
         blocks.push(`declare module "@wyco/${source}" {\n${decls.join("\n\n")}\n}`);
     }
 
-    // What a view gets from the app itself: the program's streams, and its props
-    const appDecls: string[] = [];
-    if (streams.length > 0) {
-        appDecls.push(`    import type { Observable } from "rxjs";`);
-    }
-    for (const { id, schema } of streams) {
-        appDecls.push(
-            `    /** Live hot stream emitted by the ${id} component. Subscribe directly; do not invoke. */\n    export const ${id}$: Observable<${jsonSchemaToTsType(schema, "    ")}>;`,
-        );
-    }
-    if (props_schema) {
-        appDecls.push(
-            `    /** Validated agent-supplied props passed to your default-exported View component. */\n    export type ViewProps = ${jsonSchemaToTsType(props_schema, "    ")};`,
-        );
-    }
-    if (appDecls.length > 0) {
-        blocks.push(`declare module "@wyco/app" {\n${appDecls.join("\n\n")}\n}`);
-    }
-
     // Built-in `@wyco/core` utilities
     blocks.push(
         [
@@ -298,7 +279,7 @@ export function generateComponentEnvironment(
     );
 
     // React 18 -> 19 compatibility shim so generated views using `: JSX.Element` typecheck cleanly
-    if (component === "view") {
+    if (runs === "screen") {
         blocks.push(
             [
                 `declare namespace JSX {`,
@@ -308,19 +289,5 @@ export function generateComponentEnvironment(
         );
     }
 
-    const dts = blocks.join("\n\n");
-
-    if (output_schema) {
-        const outputTs = jsonSchemaToTsType(output_schema, "");
-        const outputHarness = [
-            `import type { Observable } from "rxjs";`,
-            `import watcher from "./watcher";`,
-            `type WatcherOutput = ${outputTs};`,
-            `const _assertOutput: Observable<WatcherOutput> = watcher;`,
-            `void _assertOutput;`,
-        ].join("\n");
-        return { component, dts, outputHarness };
-    }
-
-    return { component, dts };
+    return blocks.join("\n\n");
 }

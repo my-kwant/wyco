@@ -32,8 +32,6 @@ export interface ViewCallsOptions {
     session: ViewSession;
     once: SendCall<CapabilityCall>;
     stream: SendCall<CapabilityCall>;
-    /** Follows what the app's program sends. */
-    follow: SendCall<{ stream_id: string }>;
     capabilityOf: (id: string) => Pick<CapabilityDescriptor, "shape" | "effect"> | undefined;
     /** Asks the user. */
     confirm: (
@@ -118,11 +116,6 @@ export class ViewCalls {
             return this.run(reqId, attempt, OUTCOME_UNKNOWN);
         }
         return this.run(reqId, attempt, isStream ? null : GONE);
-    }
-
-    follow(reqId: string, streamId: string): Promise<void> {
-        const { follow } = this.options;
-        return this.run(reqId, (id, ...rest) => follow({ session_id: id, stream_id: streamId }, ...rest), null);
     }
 
     /** The view gave up on it. */

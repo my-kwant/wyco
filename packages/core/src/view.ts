@@ -24,17 +24,17 @@ export const VIEW_CLASSES = [
  */
 export function viewGuide(libraries: readonly ViewLibrary[] = VIEW_LIBRARIES): string[] {
     const rules = [
-        "Write `export default function View(props)` in React 19. Import only from react, rxjs, @wyco/core, the @wyco modules in the declarations, and the libraries named here. A view cannot reach the network, load images or fonts from the web, or use localStorage.",
-        "Capabilities that read return an Observable, which makes the call when it is subscribed to. Subscribe in useEffect and unsubscribe in its cleanup. Those with an effect return a Promise: call them from a click.",
+        "Write `export default function View(props: Input)` in React 19, or without props if the unit has no input. Import only from react, rxjs, @wyco/core, the @wyco modules in the declarations, and the libraries named here. A view cannot reach the network, load images or fonts from the web, or use localStorage.",
+        "Capabilities that read, and other units, return an Observable, which makes the call when it is subscribed to. Subscribe in useEffect and unsubscribe in its cleanup. Those with an effect return a Promise: call them from a click.",
         "wyco asks the user to confirm a call by itself, above the view, so do not build your own confirmation. Disable the button until the Promise settles. It rejects if the user declines or the call fails.",
         `The view is one tile among others. It is usually ${USUAL_TILE_WIDTHS.from} to ${USUAL_TILE_WIDTHS.to}px wide, and has to work from ${NARROWEST_TILE_WIDTH}px up to the whole window. It grows with its content up to ${MAX_AUTO_TILE_HEIGHT}px high and then scrolls, so put what matters most at the top.`,
-        "The title bar above the view shows the app's name, what it can reach, the Background switch if it has a watcher, and buttons to resize, maximize and close. Do not repeat them, and add a header of your own only if the user wants one.",
+        "The title bar above the view shows the unit's name, what it can reach, and buttons to resize, maximize and close. Do not repeat them, and add a header of your own only if the user wants one.",
         `Let the number of columns follow the width: the class grid alone makes as many columns of at least ${MIN_COLUMN_WIDTH}px as fit. Do not add a fixed number of columns to it.`,
         "Do not set a page background, a min-height, or a height that depends on the window.",
         "Views already have base styles that follow the user's light or dark setting, so write plain HTML elements and few inline styles. Classes: row, grid, card, big (large number), muted, good, warn, bad; on buttons: quiet, danger.",
         `Colours are CSS variables: ${VIEW_COLORS.map((c) => `--${c}`).join(", ")}. Use only these, so the view is readable in light and dark.`,
         "Forms cannot be submitted in the sandbox: use onClick and onKeyDown.",
-        "Props can arrive or change after the view opens. Handle missing props, and do not copy props into useState.",
+        "The props are the unit's input. They can arrive or change after the view opens, so handle missing ones, and do not copy them into useState.",
     ];
     if (libraries.includes("tailwind")) {
         rules.push(
@@ -105,7 +105,7 @@ ul,ol{padding-inline-start:20px;margin:0 0 12px}
  * - sandbox="allow-scripts" (opaque null origin; NO allow-same-origin/allow-popups/allow-top-navigation)
  * - The shell page's own `frame-src 'none'` stops the view navigating its frame to a URL.
  * - CSP default-src 'none' blocks fetch, WebSocket, <img>, <link>, CSS url(), and <form> egress.
- * - Dedicated MessageChannel port transferred from Trusted Shell gives unforgeable app_id attribution.
+ * - Dedicated MessageChannel port transferred from Trusted Shell tells for certain which view a call comes from.
  */
 export const VIEW_SRCDOC = `<!doctype html>
 <html>
@@ -119,7 +119,7 @@ export const VIEW_SRCDOC = `<!doctype html>
   <div id="root"></div>
   <script>
     // Tells the shell whether the user went here, so that no view can take the keyboard. Runs before
-    // the app's code, which can't reach this port or make an event that is trusted.
+    // the view's code, which can't reach this port or make an event that is trusted.
     function reportFocus(port) {
       const report = port.postMessage.bind(port);
       const now = performance.now.bind(performance);

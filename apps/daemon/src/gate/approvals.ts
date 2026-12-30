@@ -47,11 +47,11 @@ interface StoredRequest {
     /** Serialized once, so the released bytes are the previewed bytes. */
     payloadJson?: string;
     shellError?: string;
-    /** For `app_call`: identifies the one call a confirmation is good for. */
+    /** For `unit_call`: identifies the one call a confirmation is good for. */
     binding?: string;
-    /** For `app_call`: the open view that asked. */
+    /** For `unit_call`: the open view that asked. */
     sessionId?: string;
-    /** The version of the app that asked, or whose props would change. */
+    /** The version of the unit that asked, or whose input would change. */
     trace?: RevisionTrace;
     createdAt: number;
     expiresAt: number;
@@ -232,7 +232,7 @@ export class ApprovalBroker {
         this.sweep();
         const req = this.requests.get(id);
         // View confirmations belong to the shell-hosted iframe, never to an agent
-        if (!req || req.kind === "app_call") return undefined;
+        if (!req || req.kind === "unit_call") return undefined;
         if (req.status !== "released") return { status: req.status };
 
         const payload =
@@ -241,13 +241,13 @@ export class ApprovalBroker {
         return { status: "released", payload };
     }
 
-    /** Uses up a confirmed app call. True at most once, and only for the exact call confirmed. */
-    consumeAppConfirmation(id: string | undefined, binding: string): boolean {
+    /** Uses up a confirmed unit call. True at most once, and only for the exact call confirmed. */
+    consumeUnitConfirmation(id: string | undefined, binding: string): boolean {
         this.sweep();
         const req = id ? this.requests.get(id) : undefined;
         if (
             !req ||
-            req.kind !== "app_call" ||
+            req.kind !== "unit_call" ||
             req.status !== "running" ||
             req.binding !== binding
         ) {

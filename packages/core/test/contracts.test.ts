@@ -1,19 +1,20 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
-    ApplicationManifestSchema,
     ApprovalRequestSchema,
     CapabilityDescriptorSchema,
     ClientFrameSchema,
     DaemonFrameSchema,
     DecisionRecordSchema,
+    UnitManifestSchema,
+    UnitPlanSchema,
     capabilityExportName,
     decodeClientFrame,
     encodeFrame,
-    grantsOf,
     lineReader,
     parseMessage,
 } from "../dist/index.js";
+import { unitTitle } from "../dist/shell.js";
 
 describe("CapabilityDescriptorSchema & capabilityExportName", () => {
     it("accepts a valid NAS shares.list capability with ordered tiers", () => {
@@ -67,132 +68,60 @@ describe("CapabilityDescriptorSchema & capabilityExportName", () => {
     });
 });
 
-describe("ApplicationManifestSchema (wyco.json)", () => {
-    const nasDemoManifest = {
-        id: "app_nas_control_v1",
-        name: "Home NAS Dashboard & Disk Watcher",
-        version: "1.0.0",
-        purpose: "Monitor share capacity, browse local files, and restart NAS services",
-        capabilities: [
-            { id: "nas.shares.list", tier: "metadata_only", used_by: ["view", "watcher"] },
-            { id: "nas.metrics.watch", tier: "full", used_by: ["view", "watcher"] },
-            { id: "nas.files.read", tier: "full", used_by: ["view"] },
-            {
-                id: "nas.service.restart",
-                tier: "full",
-                used_by: ["view"],
-                confirm: "per_invocation",
-                max_calls_per_minute: 2,
-            },
-        ],
-        components: {
-            view: { allowed_streams: ["watcher"] },
-            watcher: {
-                output_schema: {
-                    type: "object",
-                    properties: {
-                        kind: { type: "string", enum: ["temp", "capacity"] },
-                        message: { type: "string" },
-                    },
-                    required: ["kind", "message"],
-                    additionalProperties: false,
-                },
-            },
+describe("UnitManifestSchema", () => {
+    const view = {
+        purpose: "Show how full the shares are, and restart services",
+        runs: "screen",
+        uses: {
+            "nas.shares.list": { tier: "metadata_only" },
+            "nas.service.restart": { tier: "full", confirm: "per_invocation", max_calls_per_minute: 2 },
+            "hot-shares": { tier: "full" },
         },
+        input: { type: "object", properties: { limit: { type: "number" } } },
     };
+    const program = {
+        purpose: "Watch the temperature",
+        runs: "background",
+        uses: { "nas.metrics.watch": { tier: "full" } },
+        output: { shape: "stream", schema: { type: "object", properties: { tempC: { type: "number" } } } },
+    };
+    const problemsOf = (manifest: object) =>
+        UnitManifestSchema.safeParse(manifest).error?.issues.map(({ path }) => path.join(".")) ?? [];
 
-    it("validates the canonical NAS Demo wyco.json", () => {
-        const parsed = ApplicationManifestSchema.parse(nasDemoManifest);
-        assert.equal(parsed.id, "app_nas_control_v1");
-        assert.equal(parsed.components.watcher?.runtime, "deno_worker");
-        assert.equal(parsed.components.view?.runtime, "browser_iframe");
+    it("accepts a view and a program, and nothing to use at all", () => {
+        assert.deepEqual(UnitManifestSchema.parse(view), view);
+        assert.deepEqual(UnitManifestSchema.parse(program), program);
+        assert.deepEqual(UnitManifestSchema.parse({ purpose: "A calculator", runs: "screen" }).uses, {});
     });
 
-    it("fills in what the name of a component already says", () => {
-        const { view, watcher } = nasDemoManifest.components;
-        assert.deepEqual(
-            ApplicationManifestSchema.parse({
-                ...nasDemoManifest,
-                components: {
-                    view: { ...view, entry: "view.tsx", runtime: "browser_iframe" },
-                    watcher: { ...watcher, entry: "watcher.ts", runtime: "deno_worker" },
-                },
-            }),
-            ApplicationManifestSchema.parse(nasDemoManifest),
-        );
+    it("rejects a use without a tier, instead of taking it to mean everything", () => {
+        assert.deepEqual(problemsOf({ ...view, uses: { "nas.shares.list": {} } }), ["uses.nas.shares.list.tier"]);
     });
 
-    it("rejects a capability that no component uses, or one the app doesn't have", () => {
-        const usedBy = (names: string[], components: object = nasDemoManifest.components) => () =>
-            ApplicationManifestSchema.parse({
-                ...nasDemoManifest,
-                capabilities: [{ id: "nas.shares.list", tier: "full", used_by: names }],
-                components,
-            });
-        assert.throws(usedBy([]), /leave out a capability that nothing uses/);
-        assert.throws(usedBy(["sidebar"]), /used_by/);
-        assert.throws(usedBy(["watcher"], { view: {} }), /the app has no .*watcher/);
+    it("rejects what it does not know, also in a use", () => {
+        assert.throws(() => UnitManifestSchema.parse({ ...view, name: "NAS" }));
+        const uses = { "nas.shares.list": { tier: "full", channel: "agent" } };
+        assert.throws(() => UnitManifestSchema.parse({ ...view, uses }));
     });
 
-    it("lists the capabilities of one component, and reads used_by as a set", () => {
-        const parsed = ApplicationManifestSchema.parse({
-            ...nasDemoManifest,
-            capabilities: [
-                { id: "a", tier: "full", used_by: ["watcher", "view", "watcher"] },
-                { id: "b", tier: "full", used_by: ["view"] },
-            ],
-        });
-        assert.deepEqual(parsed.capabilities[0].used_by, ["view", "watcher"]);
-        assert.deepEqual(grantsOf(parsed, "view").map(({ id }) => id), ["a", "b"]);
-        assert.deepEqual(grantsOf(parsed, "watcher").map(({ id }) => id), ["a"]);
+    it("rejects an input or output that nothing could give or receive yet", () => {
+        assert.deepEqual(problemsOf({ ...view, output: program.output }), ["output"]);
+        assert.deepEqual(problemsOf({ ...program, input: view.input }), ["input"]);
+        const once = { ...program, output: { ...program.output, shape: "request" } };
+        assert.deepEqual(problemsOf(once), ["output"]);
     });
 
-    it("rejects a capability without a tier, instead of taking it to mean everything", () => {
-        const { success, error } = ApplicationManifestSchema.safeParse({
-            ...nasDemoManifest,
-            capabilities: [{ id: "nas.shares.list", used_by: ["view"] }],
-        });
-        assert.equal(success, false);
-        assert.deepEqual(error?.issues.map(({ path }) => path), [["capabilities", 0, "tier"]]);
+    it("takes several units by ID, and no ID that could be a capability", () => {
+        assert.ok(UnitPlanSchema.safeParse({ units: { "nas-panel": view, hotShares: program } }).success);
+        for (const id of ["nas.shares", "1st", "", "a b", "x".repeat(65)]) {
+            assert.ok(!UnitPlanSchema.safeParse({ units: { [id]: view } }).success, id);
+        }
     });
 
-    it("rejects view referencing watcher stream when watcher component is missing", () => {
-        const broken = {
-            ...nasDemoManifest,
-            components: {
-                view: nasDemoManifest.components.view,
-            },
-        };
-        assert.throws(() => ApplicationManifestSchema.parse(broken), /no watcher component/);
-    });
-
-    it("rejects view referencing unknown stream names (e.g. alerts instead of watcher)", () => {
-        const broken = structuredClone(nasDemoManifest);
-        broken.components.view.allowed_streams = ["alerts"];
-        assert.throws(() => ApplicationManifestSchema.parse(broken), /unknown stream/);
-    });
-
-    it("accepts optional input_constraints narrowing on capability grants", () => {
-        const narrowed = structuredClone(nasDemoManifest);
-        (narrowed.capabilities[3] as Record<string, unknown>).input_constraints = {
-            type: "object",
-            properties: {
-                name: { type: "string", enum: ["smb", "plex"] },
-            },
-        };
-        const parsed = ApplicationManifestSchema.parse(narrowed);
-        assert.deepEqual(parsed.capabilities[3].input_constraints, {
-            type: "object",
-            properties: {
-                name: { type: "string", enum: ["smb", "plex"] },
-            },
-        });
-    });
-
-    it("rejects unknown fields on capability grants (such as legacy channel)", () => {
-        const legacy = structuredClone(nasDemoManifest);
-        (legacy.capabilities[0] as Record<string, unknown>).channel = "agent";
-        assert.throws(() => ApplicationManifestSchema.parse(legacy));
+    it("makes a title from the ID", () => {
+        assert.equal(unitTitle("hot-shares"), "Hot shares");
+        assert.equal(unitTitle("nas_control_panel"), "Nas control panel");
+        assert.equal(unitTitle("hotShares2"), "Hot Shares2");
     });
 });
 
@@ -219,8 +148,8 @@ describe("ApprovalRequest, DecisionRecord, and Wire Frames", () => {
         const record = DecisionRecordSchema.parse({
             id: "dec_1",
             at: 1734819000000,
-            actor: "app",
-            actor_id: "app_nas_control_v1",
+            actor: "unit",
+            actor_id: "nas-control",
             purpose: "Monitor share capacity",
             action: "approve_manifest",
             outcome: "granted",
@@ -235,10 +164,10 @@ describe("ApprovalRequest, DecisionRecord, and Wire Frames", () => {
             actor: "policy",
             actor_id: "policy",
             purpose: "",
-            action: "activate_revision:app",
+            action: "activate_revision:panel",
             outcome: "granted",
         };
-        for (const actor of ["agent", "app", "user"]) {
+        for (const actor of ["agent", "unit", "user"]) {
             const requested_by = { actor, actor_id: "someone" };
             assert.deepEqual(DecisionRecordSchema.parse({ ...record, requested_by }).requested_by, requested_by);
         }
@@ -250,7 +179,6 @@ describe("ApprovalRequest, DecisionRecord, and Wire Frames", () => {
     it("round-trips ClientFrame and DaemonFrame NDJSON lines", () => {
         const clientFrames = [
             { type: "invoke", req_id: "r1", capability_id: "nas.shares.list", input: {} },
-            { type: "subscribe_stream", req_id: "r2", stream_id: "watcher" },
             { type: "cancel", req_id: "r1" },
             { type: "emit", value: { kind: "temp", message: "78C" } },
             { type: "notify", level: "alert", message: "NAS temp critical: 78°C" },

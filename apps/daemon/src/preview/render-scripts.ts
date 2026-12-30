@@ -495,7 +495,7 @@ export const HOST = `(({ doc, bundle, props, data, width }) => {
     const timesCalled = {};
 
     const answer = (request) => {
-        const id = request.capability_id ?? request.stream_id;
+        const id = request.capability_id;
         called.add(id);
 
         const send = (message, delay) => {
@@ -530,7 +530,7 @@ export const HOST = `(({ doc, bundle, props, data, width }) => {
     port.onmessage = ({ data: request }) => {
         if (request.type === "cancel") {
             cancelled.add(request.req_id);
-        } else if (request.type === "invoke" || request.type === "subscribe_stream") {
+        } else if (request.type === "invoke") {
             answer(request);
         }
     };

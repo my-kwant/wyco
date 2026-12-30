@@ -1,20 +1,21 @@
-import type { ApplicationManifest, CapabilityLabel, ComponentName, RevisionRef } from "@wyco/core";
-import { canonicalJson, type AccessGrant } from "../apps/revisions.js";
-import { strictestEffect, type CapabilityRegistry } from "../sources/registry.js";
-import { approvedAccess, type ApprovedUse, type RecordedApp } from "./access.js";
+import type { CapabilityLabel, RevisionRef, UnitManifest } from "@wyco/core";
+import {
+    UNITS,
+    strictestEffect,
+    type CapabilityRegistry,
+    type FindCapability,
+} from "../sources/registry.js";
+import { canonicalJson, type AccessGrant } from "../units/revisions.js";
+import { approvedAccess, type ApprovedUse, type RecordedUnit } from "./access.js";
 import { maxConfirmation } from "./difc.js";
+import { withoutWording } from "./environments.js";
 import { showsMore } from "./tiers.js";
 
-/** A version of an app, and what it was or would be approved for, by capability ID. */
-export interface ComparedApp {
-    manifest: ApplicationManifest;
+/** A version of a unit, and what it was or would be approved for, by capability ID. */
+export interface ComparedUnit {
+    manifest: UnitManifest;
     access: ReadonlyMap<string, ApprovedUse>;
 }
-
-const COMPONENT_TITLE: Record<ComponentName, string> = {
-    view: "view",
-    watcher: "background program",
-};
 
 const LABEL_MEANING: Record<CapabilityLabel, string> = {
     sensitive: "returning private data",
@@ -59,51 +60,63 @@ function changedMeaning(before: ApprovedUse, after: ApprovedUse): string[] {
     if (after.effect !== "none" && canonicalJson(before.input_schema) !== canonicalJson(after.input_schema)) {
         reasons.push(`"${id}" takes other input now`);
     }
-    for (const label of before.labels.filter((l) => !after.labels.includes(l))) {
+    // Of a unit, wyco knows by itself what it can read, from what the user approved
+    const lost = after.source === UNITS ? [] : before.labels.filter((l) => !after.labels.includes(l));
+    for (const label of lost) {
         reasons.push(`"${id}" no longer counts as ${LABEL_MEANING[label]}`);
     }
     return reasons;
 }
 
 /**
- * Why a version of an app can't go on as it was approved: what its sources say now that the user
+ * Why a version of a unit can't go on as it was approved: what its sources say now that the user
  * never agreed to. Empty while it can. A source that is not connected says nothing, and one that says
- * less than before takes no protection away.
+ * less than before takes no protection away. Pass `find` to ask about something other than what is
+ * in use now.
  */
-export function changesAtSource(app: RecordedApp, registry: CapabilityRegistry): string[] {
-    return [...approvedAccess(app, registry).values()].flatMap((approved) => {
-        const current = registry.get(approved.id)?.descriptor;
-        if (current) {
-            return graverMeaning(approved, { ...current, source: current.server_id });
+export function changesAtSource(
+    unit: RecordedUnit,
+    registry: CapabilityRegistry,
+    find: FindCapability = registry.get,
+): string[] {
+    return [...approvedAccess(unit, registry).values()].flatMap((approved) => {
+        const current = find(approved.id)?.descriptor;
+        if (!current) {
+            return registry.isConnected(approved.source) ? [`"${approved.id}" is not available`] : [];
         }
-        const isGone = registry.isConnected(approved.source);
-        return isGone ? [`"${approved.source}" no longer offers "${approved.id}"`] : [];
+
+        const reasons = graverMeaning(approved, { ...current, source: current.server_id });
+        // Its code was made for the old one. Other sources may add fields at any time
+        const output = withoutWording(current.output_schema);
+        if (approved.source === UNITS && canonicalJson(output) !== canonicalJson(approved.output_schema)) {
+            reasons.push(`"${approved.id}" returns something else now`);
+        }
+        return reasons;
     });
 }
 
 /** Why an update needs a decision by the user. Empty if it asks for no more than was approved. */
-export function diffManifestEscalation(before: ComparedApp, after: ComparedApp): string[] {
+export function escalationReasons(before: ComparedUnit, after: ComparedUnit): string[] {
     const { manifest: previous } = before;
     const { manifest: next } = after;
     const reasons: string[] = [];
-    const prevCaps = new Map(previous.capabilities.map((c) => [c.id, c]));
 
-    for (const nextCap of next.capabilities) {
-        const prevCap = prevCaps.get(nextCap.id);
-        const prevUse = before.access.get(nextCap.id);
-        const nextUse = after.access.get(nextCap.id);
+    if (previous.runs !== next.runs) {
+        reasons.push(
+            next.runs === "background"
+                ? "Runs in the background now, also when you don't look at it"
+                : "Runs on the screen now",
+        );
+    }
 
-        if (!prevCap || !prevUse || !nextUse) {
-            reasons.push(`Added new capability "${nextCap.id}"`);
+    for (const [id, nextGrant] of Object.entries(next.uses)) {
+        const prevGrant = previous.uses[id];
+        const prevUse = before.access.get(id);
+        const nextUse = after.access.get(id);
+
+        if (!prevGrant || !prevUse || !nextUse) {
+            reasons.push(`Added new capability "${id}"`);
             continue;
-        }
-
-        const { used_by: prevUsers, ...prevTerms } = prevCap;
-        const { used_by: nextUsers, ...nextTerms } = nextCap;
-        for (const name of nextUsers) {
-            if (!prevUsers.includes(name)) {
-                reasons.push(`Lets the ${COMPONENT_TITLE[name]} use "${nextCap.id}"`);
-            }
         }
 
         reasons.push(...changedMeaning(prevUse, nextUse));
@@ -111,106 +124,59 @@ export function diffManifestEscalation(before: ComparedApp, after: ComparedApp):
         // For a tier that only counts, what is saved says nothing about what was counted
         if (showsMore(prevUse.shows, nextUse.shows, prevUse.returns ?? prevUse.output_schema)) {
             reasons.push(
-                prevCap.tier === nextCap.tier
-                    ? `The tier "${nextCap.tier}" of "${nextCap.id}" shows more now`
-                    : `Widened disclosure tier on "${nextCap.id}" from "${prevCap.tier}" to "${nextCap.tier}"`,
+                prevGrant.tier === nextGrant.tier
+                    ? `The tier "${nextGrant.tier}" of "${id}" shows more now`
+                    : `Widened disclosure tier on "${id}" from "${prevGrant.tier}" to "${nextGrant.tier}"`,
             );
         }
-        if (nextUse.effect !== "none" && JSON.stringify(prevTerms) !== JSON.stringify(nextTerms)) {
-            reasons.push(`Modified grant for ${nextUse.effect} capability "${nextCap.id}"`);
+        if (nextUse.effect !== "none" && canonicalJson(prevGrant) !== canonicalJson(nextGrant)) {
+            reasons.push(`Modified grant for ${nextUse.effect} capability "${id}"`);
         }
 
-        const prevConfirm = prevCap.confirm ?? "none";
-        const nextConfirm = nextCap.confirm ?? "none";
-        if (maxConfirmation(nextConfirm, prevConfirm) !== nextConfirm) {
-            reasons.push(`Asks you less often before using "${nextCap.id}"`);
+        const nextConfirm = nextGrant.confirm ?? "none";
+        if (maxConfirmation(nextConfirm, prevGrant.confirm ?? "none") !== nextConfirm) {
+            reasons.push(`Asks you less often before using "${id}"`);
         }
-
+        if ((nextGrant.max_calls_per_minute ?? Infinity) > (prevGrant.max_calls_per_minute ?? Infinity)) {
+            reasons.push(`Raised rate limit on "${id}"`);
+        }
         if (
-            nextCap.max_calls_per_minute !== prevCap.max_calls_per_minute &&
-            (nextCap.max_calls_per_minute === undefined ||
-                (prevCap.max_calls_per_minute !== undefined &&
-                    nextCap.max_calls_per_minute > prevCap.max_calls_per_minute))
+            canonicalJson(prevGrant.input_constraints ?? null) !==
+            canonicalJson(nextGrant.input_constraints ?? null)
         ) {
-            reasons.push(`Raised rate limit on "${nextCap.id}"`);
-        }
-
-        if (
-            JSON.stringify(prevCap.input_constraints ?? null) !==
-            JSON.stringify(nextCap.input_constraints ?? null)
-        ) {
-            reasons.push(`Changed input_constraints on "${nextCap.id}"`);
+            reasons.push(`Changed input_constraints on "${id}"`);
         }
     }
 
-    for (const compName of ["view", "watcher"] as const) {
-        if (!previous.components[compName] && next.components[compName]) {
-            reasons.push(`Added "${compName}" component`);
-        }
+    // Having one, or none any more, is not a change to what others already get from it
+    if (previous.output && next.output && canonicalJson(previous.output) !== canonicalJson(next.output)) {
+        reasons.push("Returns something else to the units that use it");
     }
-
-    const prevView = previous.components.view;
-    const nextView = next.components.view;
-    if (prevView && nextView) {
-        const prevStreams = new Set(prevView.allowed_streams);
-        for (const streamId of nextView.allowed_streams ?? []) {
-            if (!prevStreams.has(streamId)) {
-                reasons.push(`Expanded view.allowed_streams with "${streamId}"`);
-            }
-        }
-    }
-
-    // Removing the program, or adding one, is not a change to what an existing one may output
-    const prevWatcher = previous.components.watcher;
-    const nextWatcher = next.components.watcher;
-    if (
-        prevWatcher &&
-        nextWatcher &&
-        JSON.stringify(prevWatcher.output_schema) !== JSON.stringify(nextWatcher.output_schema)
-    ) {
-        reasons.push("Changed watcher.output_schema");
-    }
-
     return reasons;
 }
 
-/**
- * Whether an update widened what one component may do with a capability, by the rules that decide when
- * to ask.
- */
-function widensAccess(
-    previous: ComparedApp,
-    next: ComparedApp,
-    capabilityId: string,
-    component: ComponentName,
-): boolean {
-    const [before, after] = [previous, next].map(({ manifest, access }) => {
-        const capabilities = manifest.capabilities
-            .filter(({ id, used_by: users }) => id === capabilityId && users.includes(component))
-            .map((grant) => ({ ...grant, used_by: [component] }));
-        return { manifest: { ...manifest, capabilities, components: {} }, access };
-    });
-    return diffManifestEscalation(before, after).length > 0;
+/** Whether an update widened what a unit may do with one capability, by the rules that decide when to ask. */
+function widensAccess(previous: ComparedUnit, next: ComparedUnit, id: string): boolean {
+    const [before, after] = [previous, next].map(({ manifest: { purpose, uses }, access }) => ({
+        manifest: { purpose, runs: "screen" as const, uses: uses[id] ? { [id]: uses[id] } : {} },
+        access,
+    }));
+    return escalationReasons(before, after).length > 0;
 }
 
 /**
- * Which update gave each component its access: this one where it widened it, and otherwise the one that
- * had given it before. `previous` is null for an app that had no access yet. What is missing in its
+ * Which update gave a unit its access: this one where it widened it, and otherwise the one that had
+ * given it before. `previous` is null for a unit that had no access yet. What is missing in its
  * `grants` is not known, and stays so until an update widens it.
  */
 export function traceGrants(
     revision: RevisionRef,
-    next: ComparedApp,
-    previous: { app: ComparedApp; grants: readonly AccessGrant[] } | null,
+    next: ComparedUnit,
+    previous: { unit: ComparedUnit; grants: readonly AccessGrant[] } | null,
 ): AccessGrant[] {
-    const uses = next.manifest.capabilities.flatMap(({ id, used_by: users }) =>
-        users.map((component) => ({ component, capability_id: id })),
+    return Object.keys(next.manifest.uses).flatMap((id) =>
+        !previous || widensAccess(previous.unit, next, id)
+            ? [{ capability_id: id, ...revision }]
+            : previous.grants.filter((grant) => grant.capability_id === id),
     );
-    return uses.flatMap((use) => {
-        const { component, capability_id: id } = use;
-        if (!previous || widensAccess(previous.app, next, id, component)) {
-            return [{ ...use, ...revision }];
-        }
-        return previous.grants.filter((g) => g.component === component && g.capability_id === id);
-    });
 }

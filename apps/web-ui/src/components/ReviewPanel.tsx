@@ -1,79 +1,163 @@
 import type { CapabilityDescriptor } from "@wyco/core";
+import { unitTitle } from "@wyco/core/shell";
 import { useState } from "react";
-import { approveApp, declineUpdate, startApp, type AppSummary } from "../api.js";
-import { quoted, reveal, sinceRead } from "../describe.js";
+import { approveUnits, declineUpdates, startUnit, type UnitSummary } from "../api.js";
+import { mainOf, namesOf, quoted, reveal, sinceRead } from "../describe.js";
 import { Access } from "./Disclosure.js";
 import { Panel } from "./Panel.js";
 import { Value } from "./Value.js";
 
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
-/** Approval of a new app, or of an update that changes what an approved one may reach. */
+function titleOf(review: UnitSummary[]): string {
+    const names = namesOf(review, quoted);
+    if (review.some((unit) => unit.paused_by.length > 0)) {
+        return `Let ${names} go on?`;
+    }
+    if (review.some((unit) => unit.approved_manifest)) {
+        return `${names} ${review.length > 1 ? "want" : "wants"} different access`;
+    }
+    return `Allow ${names}?`;
+}
+
+/** What one of the units would be able to do. */
+function ReviewedUnit({
+    unit,
+    catalogue,
+    keepsRunning,
+    onKeepRunning,
+}: {
+    unit: UnitSummary;
+    catalogue: ReadonlyMap<string, CapabilityDescriptor>;
+    keepsRunning: boolean;
+    onKeepRunning: (isOn: boolean) => void;
+}) {
+    const { manifest, approved_manifest: approved } = unit;
+    // The access list below already shows these two
+    const otherReasons = unit.escalation_reasons.filter(
+        (reason) => !/^(Added new capability|Widened disclosure tier)/.test(reason),
+    );
+
+    return (
+        <>
+            <p className="quote">The agent says: {quoted(manifest.purpose)}</p>
+            {unit.approval_lost && (
+                <p>
+                    You allowed this before, but wyco no longer has a record of what that covered. It has
+                    stopped until you allow it again.
+                </p>
+            )}
+            {!approved && <p>If you allow it, it can:</p>}
+            {approved && unit.paused_by.length > 0 && (
+                <p>
+                    Something it uses has changed, so it has stopped until you decide. What is different from
+                    what you allowed is marked.
+                </p>
+            )}
+            {approved && unit.paused_by.length === 0 && (
+                <p>Changes are marked. It keeps its current access until you decide.</p>
+            )}
+            {otherReasons.length > 0 && (
+                <ul className="reasons">
+                    {otherReasons.map((reason) => (
+                        <li key={reason}>{reason}</li>
+                    ))}
+                </ul>
+            )}
+            <Access
+                manifest={manifest}
+                approved={approved}
+                access={unit.access}
+                approvedAccess={unit.approved_access}
+                catalogue={catalogue}
+            />
+            {manifest.runs === "background" && !unit.switched_on && (
+                <label className="switch">
+                    <input
+                        type="checkbox"
+                        role="switch"
+                        checked={keepsRunning}
+                        onChange={(event) => onKeepRunning(event.target.checked)}
+                    />
+                    Keep it running in the background, also when you don't look at it
+                </label>
+            )}
+            {unit.view_check === "not_checked" && (
+                <p>wyco couldn't test this view before showing it to you, so it may not work.</p>
+            )}
+            {Object.keys(unit.input).length > 0 && (
+                <details>
+                    <summary>Starting values the agent gave it</summary>
+                    <Value value={unit.input} />
+                </details>
+            )}
+            <details>
+                <summary>Full manifest</summary>
+                <pre>{reveal(JSON.stringify(manifest, null, 2))}</pre>
+            </details>
+        </>
+    );
+}
+
+/**
+ * Approval of new units, or of updates that change what approved ones may reach. Those that use each
+ * other are one question, because none of them would work without the others.
+ */
 export function ReviewPanel({
     opened,
     latest,
-    caps,
+    catalogue,
     onDone,
     onClose,
 }: {
-    /** The app as it was when the user opened this. */
-    opened: AppSummary;
-    /** The app as it is now, or undefined if nothing about it waits any more. */
-    latest: AppSummary | undefined;
-    caps: ReadonlyMap<string, CapabilityDescriptor>;
-    /** Called after the daemon accepted the decision, with the version it was about. */
-    onDone: (decided: AppSummary, open: boolean) => Promise<void>;
+    /** The units as they were when the user opened this. */
+    opened: UnitSummary[];
+    /** The units as they are now, or undefined if nothing about them waits any more. */
+    latest: UnitSummary[] | undefined;
+    catalogue: ReadonlyMap<string, CapabilityDescriptor>;
+    /** Called after the daemon accepted the decision, with the view to open, if there is one. */
+    onDone: (view: UnitSummary | null) => Promise<void>;
     onClose: () => void;
 }) {
     // What the user is reading stays as it is until they ask for the new version
     const [read, setRead] = useState(opened);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    /** What the user said about each program. Nothing runs one that no other unit uses, so it starts on. */
+    const [keep, setKeep] = useState<Record<string, boolean>>({});
 
     const since = sinceRead(read, latest);
-    const app = since === "same" && latest ? latest : read;
-    const { manifest, approved_manifest: approved } = app;
-    const background = app.has_watcher_bundle;
-    const isPaused = app.paused_by.length > 0;
-    // The access list below already shows these two
-    const otherReasons = app.escalation_reasons.filter(
-        (r) => !/^(Added new capability|Widened disclosure tier)/.test(r),
-    );
+    const review = since === "same" && latest ? latest : read;
+    const main = mainOf(review);
+    const keepsRunning = ({ id }: UnitSummary) =>
+        keep[id] ?? !review.some(({ manifest }) => id in manifest.uses);
+    const view = main.manifest.runs === "screen" ? main : null;
 
-    const name = quoted(manifest.name, 60);
-    let title = `Allow ${name}?`;
-    if (approved) {
-        title = isPaused ? `Let ${name} go on?` : `${name} wants different access`;
-    }
-
-    const decide = async (work: () => Promise<boolean>) => {
+    const decide = async (work: () => Promise<UnitSummary | null>) => {
         setBusy(true);
         setError(null);
         try {
-            await onDone(app, await work());
+            await onDone(await work());
         } catch (err) {
             setError(message(err));
             setBusy(false);
         }
     };
-    const approve = (start: boolean) =>
+    const approve = () =>
         decide(async () => {
-            await approveApp(app.id, app.approval_digest);
-            if (start && background && !app.watcher_running) await startApp(app.id);
-            return start && app.has_view_bundle;
+            await approveUnits(main.id, main.approval_digest);
+            for (const unit of review) {
+                if (unit.manifest.runs === "background" && !unit.switched_on && keepsRunning(unit)) {
+                    await startUnit(unit.id);
+                }
+            }
+            return view;
         });
     const decline = () =>
         decide(async () => {
-            await declineUpdate(app.id, app.approval_digest);
-            return false;
+            await declineUpdates(main.id, main.approval_digest);
+            return null;
         });
-
-    let allow = "Allow and open";
-    if (approved && app.watcher_running) {
-        allow = "Allow";
-    } else if (background) {
-        allow = "Allow and start";
-    }
 
     const answers = (
         <>
@@ -83,13 +167,8 @@ export function ReviewPanel({
             <button type="button" className="secondary" disabled={busy} onClick={() => void decline()}>
                 Decline
             </button>
-            {background && !app.watcher_running && (
-                <button type="button" className="secondary" disabled={busy} onClick={() => void approve(false)}>
-                    Allow without starting
-                </button>
-            )}
-            <button type="button" disabled={busy} onClick={() => void approve(true)}>
-                {allow}
+            <button type="button" disabled={busy} onClick={() => void approve()}>
+                {view ? "Allow and open" : "Allow"}
             </button>
         </>
     );
@@ -98,7 +177,7 @@ export function ReviewPanel({
 
     return (
         <Panel
-            title={title}
+            title={titleOf(review)}
             onClose={onClose}
             actions={
                 <>
@@ -138,54 +217,19 @@ export function ReviewPanel({
             }
         >
             {/* A new version starts at the top, with nothing unfolded */}
-            <div className="review" key={read.approval_digest}>
-                <p className="quote">The agent says: {quoted(manifest.purpose)}</p>
-                {app.approval_lost && (
-                    <p>
-                        You allowed this app before, but wyco no longer has a record of what that covered. It
-                        has stopped until you allow it again.
-                    </p>
-                )}
-                {!approved && <p>If you allow it, it can:</p>}
-                {approved && isPaused && (
-                    <p>
-                        A source it uses has changed, so it has stopped until you decide. What is different
-                        from what you allowed is marked.
-                    </p>
-                )}
-                {approved && !isPaused && (
-                    <p>
-                        Changes from version {quoted(approved.version, 20)} to {quoted(manifest.version, 20)}{" "}
-                        are marked. It keeps its current access until you decide.
-                    </p>
-                )}
-                {otherReasons.length > 0 && (
-                    <ul className="reasons">
-                        {otherReasons.map((r) => (
-                            <li key={r}>{r}</li>
-                        ))}
-                    </ul>
-                )}
-                <Access
-                    manifest={manifest}
-                    approved={approved}
-                    access={app.access}
-                    approvedAccess={app.approved_access}
-                    catalogue={caps}
-                />
-                {app.view_check === "not_checked" && (
-                    <p>wyco couldn't test this view before showing it to you, so it may not work.</p>
-                )}
-                {Object.keys(app.props).length > 0 && (
-                    <details>
-                        <summary>Starting values the agent gave it</summary>
-                        <Value value={app.props} />
-                    </details>
-                )}
-                <details>
-                    <summary>Full manifest</summary>
-                    <pre>{reveal(JSON.stringify(manifest, null, 2))}</pre>
-                </details>
+            <div className="review" key={main.approval_digest}>
+                {review.length > 1 && <p>These use each other, so you decide on them together.</p>}
+                {[...review].reverse().map((unit) => (
+                    <section key={unit.id} className="review">
+                        {review.length > 1 && <h3>{unitTitle(unit.id)}</h3>}
+                        <ReviewedUnit
+                            unit={unit}
+                            catalogue={catalogue}
+                            keepsRunning={keepsRunning(unit)}
+                            onKeepRunning={(isOn) => setKeep((all) => ({ ...all, [unit.id]: isOn }))}
+                        />
+                    </section>
+                ))}
                 <p className="faint">
                     What stands in “quotation marks” was written by the agent or a source, and wyco hasn't
                     checked it. You are allowing this access, not one version of the code. An agent can change

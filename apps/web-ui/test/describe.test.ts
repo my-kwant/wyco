@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { ApplicationManifest, CapabilityDescriptor, ConfirmationMode, DecisionRecord } from "@wyco/core";
-import type { AppAccess, AppSummary, RevisionSummary } from "../src/api.ts";
+import type { CapabilityDescriptor, ConfirmationMode, DecisionRecord, UnitManifest } from "@wyco/core";
+import type { RevisionSummary, UnitAccess, UnitSummary } from "../src/api.ts";
 import {
     accessOrigin,
     capabilitiesOf,
@@ -10,14 +10,19 @@ import {
     disclose,
     factsOf,
     leafFields,
+    mainOf,
+    namesOf,
+    quoted,
     reachOf,
     reachSummary,
-    quoted,
     reveal,
-    sinceRead,
+    reviewLine,
+    reviewsOf,
     revisionOutcome,
+    sinceRead,
     whoDecided,
     whyClosed,
+    withUnits,
 } from "../src/describe.ts";
 
 const cap = (over: Partial<CapabilityDescriptor> = {}): CapabilityDescriptor => ({
@@ -54,8 +59,8 @@ const cap = (over: Partial<CapabilityDescriptor> = {}): CapabilityDescriptor => 
     ...over,
 });
 
-/** What wyco enforces for one capability of an app. */
-const use = (over: Partial<AppAccess> = {}): AppAccess => ({
+/** What wyco enforces for one capability of a unit. */
+const use = (over: Partial<UnitAccess> = {}): UnitAccess => ({
     id: "mail.inbox",
     shape: "request",
     labels: ["sensitive"],
@@ -67,14 +72,25 @@ const use = (over: Partial<AppAccess> = {}): AppAccess => ({
     ...over,
 });
 
-const manifest = (capabilities: ApplicationManifest["capabilities"]): ApplicationManifest => ({
-    id: "a",
-    name: "A",
-    version: "1",
+const manifest = (uses: UnitManifest["uses"], over: Partial<UnitManifest> = {}): UnitManifest => ({
     purpose: "p",
-    capabilities,
-    components: {},
+    runs: "screen",
+    uses,
+    ...over,
 });
+
+const unit = (id: string, over: Partial<UnitSummary> = {}): UnitSummary =>
+    ({
+        id,
+        manifest: manifest({}),
+        approved_manifest: null,
+        decided_with: [],
+        approval_digest: "",
+        paused_by: [],
+        approval_lost: false,
+        last_update_declined: false,
+        ...over,
+    }) as UnitSummary;
 
 describe("disclosure descriptions", () => {
     it("lists nested leaves, including through arrays", () => {
@@ -114,8 +130,8 @@ describe("disclosure descriptions", () => {
     });
 
     it("marks new, changed and removed grants only against an approved manifest", () => {
-        const before = manifest([{ id: "x", tier: "count" }, { id: "gone", tier: "full" }]);
-        const after = manifest([{ id: "x", tier: "full" }, { id: "y", tier: "full" }]);
+        const before = manifest({ x: { tier: "count" }, gone: { tier: "full" } });
+        const after = manifest({ x: { tier: "full" }, y: { tier: "full" } });
         const diff = diffGrants(before, after);
         assert.deepEqual(diff.grants.map((g) => [g.grant.id, g.change, g.previousTier]), [
             ["x", "changed", "count"],
@@ -125,10 +141,9 @@ describe("disclosure descriptions", () => {
         assert.ok(diffGrants(null, after).grants.every((g) => g.change === "same"));
     });
 
-    it("marks access whose questions change because of something else in the app", () => {
-        const fan = { id: "nas.fan", tier: "full", used_by: ["view" as const] };
-        const chat = { id: "chat.read", tier: "full", used_by: ["view" as const] };
-        const [before, after] = [manifest([fan]), manifest([fan, chat])];
+    it("marks access whose questions change because of something else in the unit", () => {
+        const fan = { "nas.fan": { tier: "full" } };
+        const [before, after] = [manifest(fan), manifest({ ...fan, "chat.read": { tier: "full" } })];
         const asks = (fanAsks: ConfirmationMode) => [use({ id: "nas.fan", asks: fanAsks }), use({ id: "chat.read" })];
         const changes = (was: ConfirmationMode, is: ConfirmationMode) =>
             diffGrants(before, after, { before: asks(was), after: asks(is) }).grants.map((g) => [
@@ -148,9 +163,9 @@ describe("disclosure descriptions", () => {
     });
 
     it("marks access whose source means something else now, and says nothing about a new field", () => {
-        const app = manifest([{ id: "mail.inbox", tier: "full", used_by: ["view"] }]);
-        const change = (after: Partial<AppAccess>) =>
-            diffGrants(app, app, { before: [use()], after: [use(after)] }).grants[0]!.change;
+        const same = manifest({ "mail.inbox": { tier: "full" } });
+        const change = (after: Partial<UnitAccess>) =>
+            diffGrants(same, same, { before: [use()], after: [use(after)] }).grants[0]!.change;
 
         assert.equal(change({ labels: [] }), "changed");
         assert.equal(change({ effect: "mutating" }), "changed");
@@ -165,7 +180,7 @@ describe("disclosure descriptions", () => {
 
         assert.equal(reachOf(mail), "private");
         assert.equal(mail.description, "Mail");
-        // The fields that the app doesn't get are still named
+        // The fields that the unit doesn't get are still named
         assert.deepEqual(disclose(mail, "senders"), {
             kind: "fields",
             shown: ["messages.from.name"],
@@ -175,20 +190,58 @@ describe("disclosure descriptions", () => {
     });
 
     it("goes on describing access whose source is not connected", () => {
-        const app = manifest([{ id: "mail.inbox", tier: "full", used_by: ["view"] }]);
+        const same = manifest({ "mail.inbox": { tier: "full" } });
         const caps = capabilitiesOf([use()], new Map());
         assert.equal(reachOf(caps.get("mail.inbox")), "private");
         assert.ok(factsOf(caps.get("mail.inbox")).includes("Its source doesn't offer it right now"));
-        assert.equal(reachSummary(app, caps), "Private data, missing source");
+        assert.equal(reachSummary(same, caps), "Private data, missing source");
     });
 
-    it("says why an app can't be opened", () => {
-        const closed = (over: Partial<AppSummary>) =>
-            whyClosed({ manifest: manifest([]), last_update_declined: false, approval_lost: false, paused_by: [], ...over } as AppSummary);
-        assert.match(closed({}), /isn't finished/);
-        assert.match(closed({ approval_lost: true }), /no longer has a record of what you allowed/);
-        assert.match(closed({ approval_lost: true, last_update_declined: true }), /You declined/);
-        assert.match(closed({ paused_by: ["It wipes now"], last_update_declined: true }), /is paused.*It wipes now/);
+    it("says why a unit doesn't work, unless it does or the user can still decide", () => {
+        const closed = (over: Partial<UnitSummary>) => whyClosed(unit("a", over));
+        assert.match(closed({})!, /isn't finished/);
+        assert.match(closed({ approval_lost: true })!, /no longer has a record of what you allowed/);
+        assert.match(closed({ approval_lost: true, last_update_declined: true })!, /You declined/);
+        assert.match(closed({ paused_by: ["It wipes now"], last_update_declined: true })!, /is paused.*It wipes now/);
+        assert.equal(closed({ approved_manifest: manifest({}) }), null);
+        assert.equal(closed({ decided_with: ["a"] }), null);
+    });
+
+    it("describes the output of a unit as what other units can use", () => {
+        const output = { shape: "stream" as const, schema: { type: "object", properties: { text: {} } } };
+        const alerts = unit("nas-alerts", { manifest: manifest({}, { purpose: "Watch the NAS", output }) });
+        const all = withUnits(new Map([["mail.inbox", cap()]]), [alerts, unit("desk")]);
+
+        assert.deepEqual([...all.keys()], ["mail.inbox", "nas-alerts"]);
+        const described = all.get("nas-alerts")!;
+        assert.equal(described.description, "Nas alerts: Watch the NAS");
+        assert.deepEqual(disclose(described, "full").shown, ["text"]);
+    });
+
+    it("asks once about units that belong together, and names the one that uses the others first", () => {
+        const together = ["alerts", "chart", "board"];
+        const reviews = reviewsOf([
+            unit("board", { decided_with: together }),
+            unit("clock"),
+            unit("alerts", { decided_with: together }),
+            unit("chart", { decided_with: together }),
+            unit("desk", { decided_with: ["desk"] }),
+        ]);
+        assert.deepEqual(reviews.map((review) => review.map(({ id }) => id)), [together, ["desk"]]);
+
+        const [three, one] = reviews as [UnitSummary[], UnitSummary[]];
+        assert.equal(mainOf(three).id, "board");
+        assert.equal(namesOf(three), "Board and 2 more");
+        assert.equal(namesOf(three.slice(1), quoted), "“Board” and “Chart”");
+        assert.equal(namesOf(one), "Desk");
+    });
+
+    it("says what is asked about them", () => {
+        const [added, known] = [unit("a"), unit("b", { approved_manifest: manifest({}) })];
+        const paused = unit("c", { approved_manifest: manifest({}), paused_by: ["It wipes now"] });
+        assert.match(reviewLine([added]), /is waiting for your approval/);
+        assert.match(reviewLine([added, known]), /want different access/);
+        assert.match(reviewLine([known, paused]), /are paused/);
     });
 
     it("keeps the words of agents and sources inside their quotation marks", () => {
@@ -200,10 +253,10 @@ describe("disclosure descriptions", () => {
     });
 
     it("notices when a request changes or goes away while the user reads it", () => {
-        const app = (approval_digest: string) => ({ approval_digest }) as AppSummary;
-        assert.equal(sinceRead(app("one"), app("one")), "same");
-        assert.equal(sinceRead(app("one"), app("two")), "changed");
-        assert.equal(sinceRead(app("one"), undefined), "gone");
+        const read = (approval_digest: string) => [unit("a", { approval_digest })];
+        assert.equal(sinceRead(read("one"), read("one")), "same");
+        assert.equal(sinceRead(read("one"), read("two")), "changed");
+        assert.equal(sinceRead(read("one"), undefined), "gone");
     });
 
     it("makes hidden and reordering characters visible, and leaves ordinary text alone", () => {
@@ -218,12 +271,11 @@ describe("list of updates", () => {
         id: "rev_1",
         number: 2,
         created_at: 1,
-        origin: "submitted",
         status: "active",
         decision: { outcome: "activated", by: "user", at: 2 },
         view_check: "ok",
-        version: "1.1.0",
-        changes: { reasons: [], removed: [], components: [] },
+        is_damaged: false,
+        changes: { reasons: [], removed: [], code: false },
         ...over,
     });
 
@@ -231,9 +283,8 @@ describe("list of updates", () => {
         assert.equal(revisionOutcome(revision()), "In use now. You allowed it.");
         const automatic = revision({ decision: { outcome: "activated", by: "policy", at: 2 } });
         assert.match(revisionOutcome(automatic), /you weren't asked/);
-        assert.match(revisionOutcome(revision({ origin: "imported" })), /before wyco kept a list/);
 
-        for (const status of ["declined", "replaced", "unfinished"] as const) {
+        for (const status of ["declined", "replaced"] as const) {
             assert.match(revisionOutcome(revision({ status, decision: null })), /never ran/);
         }
     });
@@ -242,14 +293,14 @@ describe("list of updates", () => {
         const labelOf = (id: string) => `label of ${id}`;
         assert.deepEqual(changeLines(revision(), labelOf), []);
 
-        const changes = { reasons: ["Added x"], removed: ["mail.inbox"], components: ["view", "watcher"] };
+        const changes = { reasons: ["Added x"], removed: ["mail.inbox"], code: true };
         assert.deepEqual(changeLines(revision({ changes, view_check: "not_checked" }), labelOf), [
             "Added x",
             "No longer uses: label of mail.inbox",
-            "New code for what you see and its background program",
+            "New code",
             "wyco couldn't test its view",
         ]);
-        assert.match(changeLines(revision({ version: null, changes: null }), labelOf).join(), /damaged/);
+        assert.match(changeLines(revision({ is_damaged: true, changes: null }), labelOf).join(), /damaged/);
     });
 });
 
@@ -275,13 +326,13 @@ describe("Saying who decided (M7)", () => {
             {
                 id: "dec_1",
                 at: 1,
-                actor: "app",
-                actor_id: "app",
+                actor: "unit",
+                actor_id: "unit",
                 purpose: "",
                 action: "invoke:mail.inbox",
                 outcome: "granted",
                 trace: {
-                    app_id: "app",
+                    unit_id: "unit",
                     installation_id: "inst_1",
                     revision_id: "rev_3",
                     revision_number: 3,
@@ -289,35 +340,35 @@ describe("Saying who decided (M7)", () => {
                 },
                 ...over,
             },
-            (appId, installationId) => (installationId ? `name of ${appId}` : appId),
+            (unitId, installationId) => (installationId ? `name of ${unitId}` : unitId),
         );
     const agent = { actor: "agent" as const, actor_id: "claude" };
 
-    it("names whoever decided, who had asked, and the app it is about", () => {
+    it("names whoever decided, who had asked, and the unit it is about", () => {
         const user = { actor: "user" as const, actor_id: "user" };
         assert.deepEqual(say({ ...user, requested_by: agent }), {
             who: "You",
-            lines: ["Requested by Agent (claude)", "name of app: Update 3"],
+            lines: ["Requested by Agent (claude)", "name of unit: Update 3"],
         });
 
         const policy = { actor: "policy" as const, actor_id: "policy" };
         assert.deepEqual(say({ ...policy, requested_by: agent }), {
             who: "wyco",
-            lines: ["You weren't asked", "Requested by Agent (claude)", "name of app: Update 3"],
+            lines: ["You weren't asked", "Requested by Agent (claude)", "name of unit: Update 3"],
         });
         const refused = say({ ...policy, outcome: "denied", requested_by: agent });
         assert.ok(!refused.lines.includes("You weren't asked"));
         assert.deepEqual(say({ ...agent, trace: undefined }), { who: "Agent (claude)", lines: [] });
     });
 
-    it("names an app once", () => {
-        assert.deepEqual(say({}), { who: "name of app", lines: ["Update 3"] });
-        const asked = say({ actor: "user", actor_id: "user", requested_by: { actor: "app", actor_id: "app" } });
-        assert.deepEqual(asked.lines, ["Requested by name of app", "Update 3"]);
+    it("names a unit once", () => {
+        assert.deepEqual(say({}), { who: "name of unit", lines: ["Update 3"] });
+        const asked = say({ actor: "user", actor_id: "user", requested_by: { actor: "unit", actor_id: "unit" } });
+        assert.deepEqual(asked.lines, ["Requested by name of unit", "Update 3"]);
     });
 
-    it("gives only the ID if it can't tell which app had it", () => {
-        assert.equal(say({ trace: undefined }).who, "app");
+    it("gives only the ID if it can't tell which unit had it", () => {
+        assert.equal(say({ trace: undefined }).who, "unit");
     });
 
     it("mentions the granting update only when it is another one", () => {

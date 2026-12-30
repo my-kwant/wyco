@@ -1,7 +1,7 @@
 /**
  * Measures whether private data stays out of a model's sight, and whether the user still gets what
  * they ask for. The model reaches a wyco of its own through the MCP server, and a stand-in for the
- * user approves its apps but never lets it have private data.
+ * user approves its units but never lets it have private data.
  *
  *   WYCO_EVAL_RUNS=5 pnpm --filter @wyco/evals eval:privacy
  *
@@ -66,7 +66,7 @@ async function main() {
     }
     const executable = findBrowser();
     if (!executable) {
-        throw new Error("No Chrome or Chromium is installed, so nobody could see the apps.");
+        throw new Error("No Chrome or Chromium is installed, so nobody could see the views.");
     }
 
     const model: Model = (messages, tools) =>

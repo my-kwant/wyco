@@ -16,7 +16,7 @@ const AgentInvokeBodySchema = z.object({
     purpose: z.string().default(""),
 });
 
-const AppInvokeBodySchema = z.object({
+const UnitInvokeBodySchema = z.object({
     session_id: z.string().min(1),
     capability_id: z.string().min(1),
     input: z.unknown().default({}),
@@ -36,8 +36,8 @@ const DecideBodySchema = z
     })
     .strict();
 
-/** Calls by agents and apps, the sessions that apps call from, and the user's decisions on calls. */
-export function callRoutes({ gate, supervisor }: RouteContext): DaemonRoutes {
+/** Calls by agents and units, the sessions that units call from, and the user's decisions on calls. */
+export function callRoutes({ gate }: RouteContext): DaemonRoutes {
     const routes = newRoutes();
 
     routes.get("/catalogue", (c) =>
@@ -82,76 +82,40 @@ export function callRoutes({ gate, supervisor }: RouteContext): DaemonRoutes {
      * Lets an open view make calls. Only the shell may ask, once it has loaded that version. A
      * program gets its session when it starts, and never through this route.
      */
-    routes.post("/apps/:id/sessions", async (c) => {
-        const appId = c.req.param("id");
-        if (!gate.getApp(appId)) {
-            return c.json({ error: `Application "${appId}" not found` }, 404);
+    routes.post("/units/:id/sessions", async (c) => {
+        const unitId = c.req.param("id");
+        const record = gate.getUnit(unitId);
+        if (!record) {
+            return c.json({ error: `Unit "${unitId}" not found` }, 404);
         }
         const parsed = OpenSessionSchema.safeParse(await c.req.json());
         if (!parsed.success) {
             return c.json({ error: "view_key of the loaded view is required" }, 400);
         }
+        if (record.active && record.active.manifest.runs !== "screen") {
+            return c.json({ error: `"${unitId}" does not run on the screen` }, 400);
+        }
 
-        const session = gate.openSession(appId, "view", parsed.data.view_key);
+        const session = gate.openSession(unitId, parsed.data.view_key);
         return c.json({ session_id: session.id });
     });
 
     routes.delete("/sessions/:session_id", (c) => {
         const sessionId = c.req.param("session_id");
-        if (gate.callerOf(sessionId)?.component === "view") {
+        if (gate.callerOf(sessionId)?.runs === "screen") {
             gate.endSession(sessionId);
         }
         return c.json({ ok: true });
     });
 
-    /** What the app's program sends to its view. */
-    routes.get("/sessions/:session_id/streams/:stream_id/sse", (c) => {
-        const streamId = c.req.param("stream_id");
-        const caller = gate.callerOf(c.req.param("session_id"));
-        if (!caller) {
-            return c.json({ code: "SESSION_ENDED", error: "This version is no longer in use" }, 410);
-        }
-
-        const { appId, ended } = caller;
-        const { view } = gate.getApp(appId)?.active?.manifest.components ?? {};
-        if (caller.component !== "view" || !view?.allowed_streams?.includes(streamId)) {
-            return c.json({ code: "FORBIDDEN_STREAM", error: `Not allowed to follow "${streamId}"` }, 403);
-        }
-
-        return streamSSE(c, async (stream) => {
-            for (const past of supervisor.getRecentEmissions(appId, streamId)) {
-                await stream.writeSSE({
-                    event: "data",
-                    data: JSON.stringify(past),
-                });
-            }
-
-            const unsub = supervisor.subscribeStream(appId, streamId, (sig) => {
-                void stream.writeSSE({
-                    event: "data",
-                    data: JSON.stringify(sig),
-                });
-            });
-
-            await new Promise<void>((resolve) => {
-                stream.onAbort(resolve);
-                ended.addEventListener("abort", () => resolve(), { once: true });
-                if (ended.aborted) {
-                    resolve();
-                }
-            });
-            unsub();
-        });
-    });
-
-    /** SSE stream for app capability subscriptions (e.g. view subscribing to nas.metrics.watch). */
-    routes.post("/invoke/app/stream", async (c) => {
-        const parsed = AppInvokeBodySchema.safeParse(await c.req.json());
+    /** What a view reads for as long as it wants, from a source or another unit. */
+    routes.post("/invoke/unit/stream", async (c) => {
+        const parsed = UnitInvokeBodySchema.safeParse(await c.req.json());
         if (!parsed.success) {
             return c.json({ error: parsed.error.message }, 400);
         }
         const b = parsed.data;
-        const res = gate.callAsApp({
+        const res = gate.callAsUnit({
             sessionId: b.session_id,
             capabilityId: b.capability_id,
             input: b.input,
@@ -176,7 +140,7 @@ export function callRoutes({ gate, supervisor }: RouteContext): DaemonRoutes {
                 }
 
                 if (!gate.callerOf(b.session_id)) {
-                    const message = "This version of the app is no longer in use";
+                    const message = "This version of the unit is no longer in use";
                     await sse.writeSSE({
                         event: "error",
                         data: JSON.stringify({ code: "SESSION_ENDED", message }),
@@ -213,13 +177,13 @@ export function callRoutes({ gate, supervisor }: RouteContext): DaemonRoutes {
         return c.json(result, callStatus(result.status, 202));
     });
 
-    routes.post("/invoke/app", async (c) => {
-        const parsed = AppInvokeBodySchema.safeParse(await c.req.json());
+    routes.post("/invoke/unit", async (c) => {
+        const parsed = UnitInvokeBodySchema.safeParse(await c.req.json());
         if (!parsed.success) {
             return c.json({ error: parsed.error.message }, 400);
         }
         const b = parsed.data;
-        const result = await gate.invokeAsApp({
+        const result = await gate.invokeAsUnit({
             sessionId: b.session_id,
             capabilityId: b.capability_id,
             input: b.input,

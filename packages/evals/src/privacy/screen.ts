@@ -5,7 +5,7 @@ import type { ClientFrame, DaemonFrame } from "@wyco/core";
 import type { Observable, Subscription } from "rxjs";
 
 /**
- * Opens an app's view as the shell does, in the same document and sandbox. Its calls are answered by
+ * Opens a view as the shell does, in the same document and sandbox. Its calls are answered by
  * wyco with the made-up private data, unlike in the check that agents get to read.
  */
 
@@ -71,16 +71,18 @@ const HOST = `(({ doc, bundle, props }) => {
     });
 })`;
 
+export type InvokeFrame = Extract<ClientFrame, { type: "invoke" }>;
+
 export interface ViewToOpen {
     bundle: string;
-    props: Record<string, unknown>;
-    answer: (request: ClientFrame) => Observable<DaemonFrame>;
+    input: Record<string, unknown>;
+    answer: (call: InvokeFrame) => Observable<DaemonFrame>;
     /** Asked once the view is ready: the button that the user presses, if any. */
     press?: () => RegExp | undefined;
 }
 
 /** Opens a view and returns its text once that stays the same. Empty if it stops responding. */
-export async function readView(browser: Browser, { bundle, props, answer, press }: ViewToOpen): Promise<string> {
+export async function readView(browser: Browser, { bundle, input, answer, press }: ViewToOpen): Promise<string> {
     const page = await browser.open();
     const calls = new Map<string, Subscription>();
     const run = <T>(expression: string) => page.evaluate<T>(expression);
@@ -88,7 +90,7 @@ export async function readView(browser: Browser, { bundle, props, answer, press 
     const take = (request: ClientFrame) => {
         if (request.type === "cancel") {
             calls.get(request.req_id)?.unsubscribe();
-        } else if (request.type === "invoke" || request.type === "subscribe_stream") {
+        } else if (request.type === "invoke") {
             const answered = answer(request).subscribe((frame) => {
                 run(`evalScreen.answer(${JSON.stringify(frame)})`).catch(() => {});
             });
@@ -120,11 +122,7 @@ export async function readView(browser: Browser, { bundle, props, answer, press 
     };
 
     const read = async () => {
-        await run(`new Promise((resolve) => {
-            if (document.readyState === "complete") resolve();
-            else addEventListener("load", () => resolve());
-        })`);
-        await run(`${HOST}(${JSON.stringify({ doc: DOCUMENT, bundle, props })})`);
+        await run(`${HOST}(${JSON.stringify({ doc: DOCUMENT, bundle, props: input })})`);
         // Ends when the page closes
         takeAll().catch(() => {});
 

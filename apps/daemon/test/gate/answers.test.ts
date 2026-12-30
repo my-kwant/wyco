@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import type { CapabilityDescriptor, DisclosureTierSpec, JsonSchema } from "@wyco/core";
 import { concat, lastValueFrom, NEVER, Observable, of } from "rxjs";
 import { projectJsonSchema, projectValue, SchemaValidator, WycoGate, type CapabilityInvoker } from "../../dist/exports.js";
-import { submitStub } from "../helpers.ts";
+import { install, view } from "../helpers.ts";
 
 const TEXT = { type: "string" };
 const NUMBER = { type: "number" };
@@ -17,8 +17,8 @@ const object = (properties: Record<string, JsonSchema>) => ({
 const listOf = (items: JsonSchema) => ({ type: "array", items });
 const optional = (schema: JsonSchema) => ({ anyOf: [schema, { type: "null" }] });
 
-/** An app that was approved for one tier of a source, which answers as told. */
-function install(over: Partial<CapabilityDescriptor>, shows: DisclosureTierSpec, invoker: CapabilityInvoker) {
+/** A unit that was approved for one tier of a source, which answers as told. */
+function setup(over: Partial<CapabilityDescriptor>, shows: DisclosureTierSpec, invoker: CapabilityInvoker) {
     const gate = new WycoGate();
     gate.registry.register(
         {
@@ -37,18 +37,9 @@ function install(over: Partial<CapabilityDescriptor>, shows: DisclosureTierSpec,
         },
         invoker,
     );
-    gate.planApp({
-        id: "app",
-        name: "App",
-        version: "1.0.0",
-        purpose: "Test answers",
-        capabilities: [{ id: "t.call", tier: "granted", used_by: ["view"] }],
-        components: { view: {} },
-    });
-    submitStub(gate, "app");
-    gate.approveApp("app");
+    install(gate, { board: view({ "t.call": { tier: "granted" } }) });
 
-    const params = { sessionId: gate.openSession("app", "view").id, capabilityId: "t.call", input: {} };
+    const params = { sessionId: gate.openSession("board").id, capabilityId: "t.call", input: {} };
     const whyHeld = () => gate.listShellErrors().map(({ message }) => /answer[^ ]* is .*/.exec(message)?.[0]);
     return { gate, params, whyHeld };
 }
@@ -70,8 +61,8 @@ describe("an answer in another form than was approved", () => {
     ];
     for (const [name, output_schema, shows, answer, why] of cases) {
         it(`is held back: ${name}`, async () => {
-            const { gate, params, whyHeld } = install({ output_schema }, shows, async () => answer);
-            const result = await gate.invokeAsApp(params);
+            const { gate, params, whyHeld } = setup({ output_schema }, shows, async () => answer);
+            const result = await gate.invokeAsUnit(params);
 
             assert.deepEqual([result.status, result.code, result.signal], ["error", "ANSWER_HELD", undefined]);
             assert.doesNotMatch(String(result.message), /usedPct|owner|zoë/);
@@ -85,8 +76,8 @@ describe("an answer in another form than was approved", () => {
             subscriber.add(concat(of(1, 2, "three", 4), NEVER).subscribe(subscriber));
             return () => (isStopped = true);
         });
-        const { gate, params } = install({ shape: "stream", output_schema: NUMBER }, FULL, () => values$);
-        const call = gate.callAsApp(params);
+        const { gate, params } = setup({ shape: "stream", output_schema: NUMBER }, FULL, () => values$);
+        const call = gate.callAsUnit(params);
         assert.ok(call.status === "ok");
 
         const got: unknown[] = [];
@@ -103,30 +94,30 @@ describe("an answer in another form than was approved", () => {
             return { ok: "yes" };
         };
         const output_schema = object({ ok: { type: "boolean" } });
-        const { gate, params } = install({ effect: "destructive", output_schema }, FULL, act);
+        const { gate, params } = setup({ effect: "destructive", output_schema }, FULL, act);
 
-        const { request_id: confirmationId } = await gate.invokeAsApp(params);
+        const { request_id: confirmationId } = await gate.invokeAsUnit(params);
         await gate.decideRequest(confirmationId!, "confirmation", "approve", "t.call");
-        const result = await gate.invokeAsApp({ ...params, confirmationId });
+        const result = await gate.invokeAsUnit({ ...params, confirmationId });
         assert.match(String(result.message), /did run/);
         assert.equal(runs, 1);
 
-        assert.equal((await gate.invokeAsApp({ ...params, confirmationId })).status, "awaiting_approval");
+        assert.equal((await gate.invokeAsUnit({ ...params, confirmationId })).status, "awaiting_approval");
         assert.equal(runs, 1);
     });
 
-    it("is listed once, however often an app calls, and names the app", async () => {
+    it("is listed once, however often a unit calls, and names it", async () => {
         // The list grows, so the fault is in another place each time
         const values: unknown[] = [];
-        const { gate, params } = install({ output_schema: listOf(NUMBER) }, FULL, async () => [...values, "x"]);
-        await gate.invokeAsApp(params);
+        const { gate, params } = setup({ output_schema: listOf(NUMBER) }, FULL, async () => [...values, "x"]);
+        await gate.invokeAsUnit(params);
         values.push(1);
-        await gate.invokeAsApp(params);
-        assert.deepEqual(gate.listShellErrors().map(({ app_id: app }) => app), ["app"]);
+        await gate.invokeAsUnit(params);
+        assert.deepEqual(gate.listShellErrors().map(({ unit_id: id }) => id), ["board"]);
     });
 
     it("still reaches an agent that calls the source itself", async () => {
-        const { gate } = install({ output_schema: NUMBER }, FULL, async () => "x");
+        const { gate } = setup({ output_schema: NUMBER }, FULL, async () => "x");
         const call = { capabilityId: "t.call", channel: "agent" as const, input: {}, purpose: "" };
         assert.equal((await gate.invokeAsAgent(call)).signal?.value, "x");
     });
@@ -154,8 +145,8 @@ describe("an answer that ordinary sources give", () => {
     ];
     for (const [name, output_schema, shows, answer, passedOn] of cases) {
         it(`is passed on if it ${name}`, async () => {
-            const { gate, params } = install({ output_schema }, shows, async () => answer);
-            assert.deepEqual((await gate.invokeAsApp(params)).signal?.value, passedOn);
+            const { gate, params } = setup({ output_schema }, shows, async () => answer);
+            assert.deepEqual((await gate.invokeAsUnit(params)).signal?.value, passedOn);
             assert.deepEqual(gate.listShellErrors(), []);
         });
     }

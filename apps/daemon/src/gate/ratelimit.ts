@@ -4,7 +4,7 @@ export interface RateLimitDecision {
     retryAfterMs: number;
 }
 
-/** Sliding 60-second window rate limiter for per-app capability grants and notifications. */
+/** Sliding 60-second window rate limiter for per-unit capability grants and notifications. */
 export class SlidingWindowRateLimiter {
     private readonly buckets = new Map<string, number[]>();
     private readonly windowMs: number;

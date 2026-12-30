@@ -24,6 +24,8 @@ const LLM_BASE_URL = (process.env.WYCO_EVAL_BASE_URL ?? "http://127.0.0.1:8080/v
     /\/$/,
     "",
 );
+const PROGRAM_ID = "nas-alerts";
+const VIEW_ID = "nas-dashboard";
 const MAX_ATTEMPTS = Number(process.env.WYCO_DEMO_MAX_ATTEMPTS ?? 3);
 const TEMPERATURE = Number(process.env.WYCO_EVAL_TEMPERATURE ?? 1.0);
 const MAX_TOKENS = Number(process.env.WYCO_EVAL_MAX_TOKENS ?? 16384);
@@ -50,22 +52,21 @@ async function main() {
         `[wyco-qwen-demo] Discovered ${catalogue.capabilities.length} capability schemas (0 bytes of user data read).`,
     );
 
-    // 2. Ask Qwen to plan wyco.json and submit to POST /apps/plan (with automated feedback loop)
+    // 2. Ask Qwen to plan both units and submit to POST /units/plan (with automated feedback loop)
     const planMessages: ChatMessage[] = [
         {
             role: "system",
             content: [
-                "You are authoring a wyco Application manifest (`wyco.json`).",
+                "You plan wyco units: small programs that run on the user's computer.",
                 "Output ONLY a single JSON object inside a ```json code block.",
                 "Rules:",
-                "- Top-level keys (strict, no extra keys): id, name, version, purpose, capabilities, components.",
-                "- Each capabilities[] entry has keys: id, tier, used_by (string[]), optional confirm ('none'|'per_invocation'|'typed_confirm'), optional max_calls_per_minute, optional input_constraints. Do NOT include 'channel'.",
-                "- List each capability once. used_by names every component that may use it, such as ['view'] or ['view', 'watcher'].",
+                `- The object is { "units": { "${PROGRAM_ID}": <manifest>, "${VIEW_ID}": <manifest> } }.`,
+                "- A manifest has the keys: purpose, runs ('screen' for a view, 'background' for a program), uses, and optionally output. No extra keys.",
+                "- uses is an object of all that the unit may use, by ID. Each value has keys: tier, optional confirm ('none'|'per_invocation'|'typed_confirm'), optional max_calls_per_minute, optional input_constraints.",
                 "- Choose the MOST RESTRICTIVE tier sufficient (use 'metadata_only' for nas.shares.list).",
                 "- Set confirm: 'per_invocation' on destructive capabilities (nas.service.restart).",
-                "- components.view has keys: allowed_streams (must be ['watcher'] if consuming watcher stream).",
-                "- Least privilege: name the watcher only in used_by of nas.shares.list and nas.metrics.watch.",
-                "- components.watcher has keys: output_schema (strict JSON Schema object with additionalProperties: false).",
+                `- The program uses only nas.shares.list and nas.metrics.watch. Its output is { shape: 'stream', schema: <strict JSON Schema object with additionalProperties: false> }.`,
+                `- The view also uses "${PROGRAM_ID}", with tier 'full'.`,
             ].join("\n"),
         },
         {
@@ -76,23 +77,20 @@ async function main() {
                 JSON.stringify(catalogue.capabilities, null, 2),
                 "```",
                 "",
-                "User request: \"Build me a Home NAS Dashboard & Disk Watcher (`id: 'app_qwen_nas_v1'`) to monitor share capacity, live CPU/temp sensors, browse a local file, adjust fan target temp safely, restart SMB service with confirmation, and alert via a background watcher if any share >= 90% or temp > 75°C (emitting `{ kind: 'temp' | 'capacity', message: string }` so the view displays live watcher alerts).\"",
+                "User request: \"Build me a NAS dashboard to monitor share capacity, live CPU/temp sensors, browse a local file, adjust fan target temp safely, restart SMB service with confirmation, and alert me from the background if any share >= 90% or temp > 75°C (sending `{ kind: 'temp' | 'capacity', message: string }` so the dashboard displays the alerts live).\"",
             ].join("\n"),
         },
     ];
 
+    /** What to write each unit against, by its ID. */
     interface PlanResponse {
-        manifest: { id: string; components: { watcher?: { output_schema: unknown } } };
-        environments: {
-            view?: { dts: string };
-            watcher?: { dts: string; outputHarness?: string };
-        };
+        units: Record<string, { declarations: string }>;
     }
 
     let planResult: PlanResponse | null = null;
 
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-        console.log(`[wyco-qwen-demo] Planning wyco.json (attempt ${attempt}/${MAX_ATTEMPTS})...`);
+        console.log(`[wyco-qwen-demo] Planning the units (attempt ${attempt}/${MAX_ATTEMPTS})...`);
         const res = await chatCompletion({
             baseUrl: LLM_BASE_URL,
             model,
@@ -101,16 +99,16 @@ async function main() {
             maxTokens: MAX_TOKENS,
         });
         const jsonText = extractCodeBlock(res.content, ["json"]);
-        const postRes = await fetch(`${DAEMON_URL}/apps/plan`, {
+        const postRes = await fetch(`${DAEMON_URL}/units/plan`, {
             method: "POST",
             headers: { "Content-Type": "application/json", ...AUTH },
             body: jsonText,
         });
-        const body = await postRes.json();
-        if (postRes.ok) {
-            planResult = body as PlanResponse;
+        const body = (await postRes.json()) as PlanResponse;
+        if (postRes.ok && body.units[PROGRAM_ID] && body.units[VIEW_ID]) {
+            planResult = body;
             console.log(
-                `[wyco-qwen-demo] ✔ Plan accepted (${res.latencyMs}ms, ${res.tokensPerSec ?? "?"} tok/s): id=${planResult.manifest.id}`,
+                `[wyco-qwen-demo] ✔ Plan accepted (${res.latencyMs}ms, ${res.tokensPerSec ?? "?"} tok/s)`,
             );
             break;
         }
@@ -118,7 +116,7 @@ async function main() {
         planMessages.push({ role: "assistant", content: res.content });
         planMessages.push({
             role: "user",
-            content: `Daemon rejected your wyco.json plan:\n${JSON.stringify(body, null, 2)}\nFix all errors and output ONLY the corrected JSON inside a \`\`\`json code block.`,
+            content: `Daemon rejected your plan, or it does not have both units:\n${JSON.stringify(body, null, 2)}\nFix all errors and output ONLY the corrected JSON inside a \`\`\`json code block.`,
         });
     }
 
@@ -126,147 +124,97 @@ async function main() {
         throw new Error("Failed to obtain a valid plan from Qwen");
     }
 
-    const appId = planResult.manifest.id;
-    const watcherDts = planResult.environments.watcher?.dts ?? "";
-    const viewDts = planResult.environments.view?.dts ?? "";
-    const watcherOutputSchema = planResult.manifest.components.watcher?.output_schema;
+    // 3. Author both against daemon-generated declarations. The program first, because the view uses it
+    const compiler = { model, fenced: ["ts", "typescript"] };
+    await author({
+        ...compiler,
+        unitId: PROGRAM_ID,
+        system: [
+            "You are authoring a wyco unit that runs in the background, using standard TypeScript and RxJS 7.",
+            "Output ONLY valid TypeScript code inside a ```ts code block.",
+            "Rules:",
+            "- Only import from 'rxjs', '@wyco/nas', and '@wyco/core'.",
+            "- Default-export a function without parameters that returns an RxJS `Observable<Output>` (do NOT call .subscribe() yourself).",
+            "- Call `notify('alert', ...)` via `tap(...)` when alerts fire.",
+        ],
+        declarations: planResult.units[PROGRAM_ID].declarations,
+        task: "Watch `metricsWatch({ intervalMs: 2500 })` for `tempC > 75` (throttled 15s) and poll `sharesList({})` via `timer(0, 60000)` + `switchMap` for any share with `usedPct >= 90`. Merge both alert streams, call `notify('alert', ...)` via `tap`, and return the merged Observable from the default export.",
+    });
+    await author({
+        ...compiler,
+        fenced: ["tsx", ...compiler.fenced],
+        unitId: VIEW_ID,
+        system: [
+            "You are authoring a wyco view: a sandboxed React 19 component, using standard React and RxJS 7.",
+            "Output ONLY valid TSX code inside a ```tsx code block.",
+            "Rules:",
+            "- Do NOT use explicit `: JSX.Element` return type annotations (React 19; let TypeScript infer the return type).",
+            "- `fanSetTargetTemp` and `serviceRestart` return Promises — await them in button handlers.",
+            "- Respect all JSDoc @minimum/@maximum/@default constraints in the `.d.ts`.",
+            "- Clean up every RxJS subscription with `.unsubscribe()` in `useEffect`.",
+            ...viewGuide().map((rule) => `- ${rule}`),
+            "- Keep it under ~120 lines.",
+        ],
+        declarations: planResult.units[VIEW_ID].declarations,
+        task: "Build a compact NAS Dashboard React component (`export default function NasDashboard()`) that displays live CPU%/temp from `metricsWatch({ intervalMs: 2000 })`, share capacity from `sharesList({})`, live alerts from `nasAlerts()` (`@wyco/units`), a fan target temp control respecting the JSDoc min/max/default bounds (`fanSetTargetTemp`), a button to read `/mnt/pool0/backups/status.log` via `filesRead`, and a button to restart `'smb'` via `serviceRestart({ name: 'smb' })`.",
+    });
 
-    // 3. Author watcher.ts against daemon-generated .d.ts (with tsc feedback loop)
-    const watcherMessages: ChatMessage[] = [
-        {
-            role: "system",
-            content: [
-                "You are authoring `watcher.ts` for a wyco Deno worker using standard TypeScript and RxJS 7.",
-                "Output ONLY valid TypeScript code inside a ```ts code block.",
-                "Rules:",
-                "- Only import from 'rxjs', '@wyco/nas', and '@wyco/core'.",
-                "- Export an RxJS Observable matching the declared output_schema as `export default` (do NOT call .subscribe() yourself).",
-                "- Call `notify('alert', ...)` via `tap(...)` when alerts fire.",
-            ].join("\n"),
-        },
-        {
-            role: "user",
-            content: [
-                "Daemon-generated Environment declarations for watcher.ts:",
-                "```ts",
-                watcherDts,
-                "```",
-                "",
-                "Declared watcher.output_schema (your default export Observable must emit values matching this exact schema, no extra properties):",
-                "```json",
-                JSON.stringify(watcherOutputSchema, null, 2),
-                "```",
-                "",
-                "Task: Watch `metricsWatch({ intervalMs: 2500 })` for `tempC > 75` (throttled 15s) and poll `sharesList({})` via `timer(0, 60000)` + `switchMap` for any share with `usedPct >= 90`. Merge both alert streams, call `notify('alert', ...)` via `tap`, and export the merged Observable as `export default`.",
-            ].join("\n"),
-        },
-    ];
+    console.log(`\n🎉 Qwen planned, authored, and compiled "${PROGRAM_ID}" and "${VIEW_ID}" with 0 bytes of user data!`);
+    console.log(`👉 Open the Trusted Shell at ${DAEMON_URL}/ (not signed in? run: pnpm shell:pair) to review and approve both, and open Qwen's sandboxed NAS dashboard!`);
+}
 
-    let watcherCompiled = false;
-    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-        console.log(`[wyco-qwen-demo] Authoring watcher.ts (attempt ${attempt}/${MAX_ATTEMPTS})...`);
-        const res = await chatCompletion({
-            baseUrl: LLM_BASE_URL,
-            model,
-            messages: watcherMessages,
-            temperature: TEMPERATURE,
-            maxTokens: MAX_TOKENS,
-        });
-        const watcherCode = extractCodeBlock(res.content, ["ts", "typescript"]);
-        const srcRes = await fetch(`${DAEMON_URL}/apps/${encodeURIComponent(appId)}/source`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json", ...AUTH },
-            body: JSON.stringify({ watcher: watcherCode }),
-        });
-        const body = await srcRes.json();
-        if (srcRes.ok) {
-            watcherCompiled = true;
-            console.log(
-                `[wyco-qwen-demo] ✔ watcher.ts typechecked & bundled (${res.latencyMs}ms, ${res.tokensPerSec ?? "?"} tok/s)`,
-            );
-            break;
-        }
-        console.log(`[wyco-qwen-demo] ✖ watcher.ts compiler errors:`, body);
-        watcherMessages.push({ role: "assistant", content: res.content });
-        watcherMessages.push({
-            role: "user",
-            content: `Daemon compiler errors:\n${JSON.stringify(body, null, 2)}\nFix all errors and return ONLY the corrected TypeScript inside a \`\`\`ts code block.`,
-        });
-    }
+interface Authoring {
+    model: string;
+    unitId: string;
+    system: string[];
+    declarations: string;
+    task: string;
+    /** The languages of the code block to look for. */
+    fenced: string[];
+}
 
-    if (!watcherCompiled) {
-        throw new Error("Failed to compile Qwen's watcher.ts");
-    }
-
-    // 4. Author view.tsx against daemon-generated .d.ts (with tsc feedback loop)
-    const viewMessages: ChatMessage[] = [
-        {
-            role: "system",
-            content: [
-                "You are authoring `view.tsx` for a wyco sandboxed React 19 iframe using standard React and RxJS 7.",
-                "Output ONLY valid TSX code inside a ```tsx code block.",
-                "Rules:",
-                "- Only import from 'react', 'rxjs', 'recharts', '@wyco/nas', '@wyco/app', and '@wyco/core'.",
-                "- Do NOT use explicit `: JSX.Element` return type annotations (React 19; let TypeScript infer the return type).",
-                "- `@wyco/app` exports `watcher$` as a live Observable constant — subscribe directly, NEVER call `watcher$()`.",
-                "- `fanSetTargetTemp` and `serviceRestart` return Promises — await them in button handlers.",
-                "- Respect all JSDoc @minimum/@maximum/@default constraints in the `.d.ts`.",
-                "- Clean up every RxJS subscription with `.unsubscribe()` in `useEffect`.",
-                ...viewGuide().map((rule) => `- ${rule}`),
-                "- Keep it under ~120 lines.",
-            ].join("\n"),
-        },
+/** Has the model write one unit, with the daemon's errors as feedback. */
+async function author({ model, unitId, system, declarations, task, fenced }: Authoring): Promise<void> {
+    const messages: ChatMessage[] = [
+        { role: "system", content: system.join("\n") },
         {
             role: "user",
-            content: [
-                "Daemon-generated Environment declarations for view.tsx:",
-                "```ts",
-                viewDts,
-                "```",
-                "",
-                "Task: Build a compact NAS Dashboard React component (`export default function NasDashboard()`) that displays live CPU%/temp from `metricsWatch({ intervalMs: 2000 })`, share capacity from `sharesList({})`, live watcher alerts from `watcher$`, a fan target temp control respecting the JSDoc min/max/default bounds (`fanSetTargetTemp`), a button to read `/mnt/pool0/backups/status.log` via `filesRead`, and a button to restart `'smb'` via `serviceRestart({ name: 'smb' })`.",
-            ].join("\n"),
+            content: ["Daemon-generated declarations:", "```ts", declarations, "```", "", `Task: ${task}`].join("\n"),
         },
     ];
 
-    let viewCompiled = false;
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-        console.log(`[wyco-qwen-demo] Authoring view.tsx (attempt ${attempt}/${MAX_ATTEMPTS})...`);
+        console.log(`[wyco-qwen-demo] Authoring ${unitId} (attempt ${attempt}/${MAX_ATTEMPTS})...`);
         const res = await chatCompletion({
             baseUrl: LLM_BASE_URL,
             model,
-            messages: viewMessages,
+            messages,
             temperature: TEMPERATURE,
             maxTokens: MAX_TOKENS,
         });
-        const viewCode = extractCodeBlock(res.content, ["tsx", "ts", "typescript"]);
-        const srcRes = await fetch(`${DAEMON_URL}/apps/${encodeURIComponent(appId)}/source`, {
+        const source = extractCodeBlock(res.content, fenced);
+        const srcRes = await fetch(`${DAEMON_URL}/units/source`, {
             method: "POST",
             headers: { "Content-Type": "application/json", ...AUTH },
-            body: JSON.stringify({ view: viewCode }),
+            body: JSON.stringify({ units: { [unitId]: { source } } }),
         });
         const body = await srcRes.json();
         if (srcRes.ok) {
-            viewCompiled = true;
             console.log(
-                `[wyco-qwen-demo] ✔ view.tsx typechecked & bundled (${res.latencyMs}ms, ${res.tokensPerSec ?? "?"} tok/s)`,
+                `[wyco-qwen-demo] ✔ ${unitId} typechecked & bundled (${res.latencyMs}ms, ${res.tokensPerSec ?? "?"} tok/s)`,
             );
-            break;
+            return;
         }
-        console.log(`[wyco-qwen-demo] ✖ view.tsx compiler errors:`, body);
-        viewMessages.push({ role: "assistant", content: res.content });
-        viewMessages.push({
-            role: "user",
-            content: `Daemon compiler errors:\n${JSON.stringify(body, null, 2)}\nFix all errors and return ONLY the corrected TSX inside a \`\`\`tsx code block.`,
-        });
+        console.log(`[wyco-qwen-demo] ✖ ${unitId} compiler errors:`, body);
+        messages.push(
+            { role: "assistant", content: res.content },
+            {
+                role: "user",
+                content: `Daemon compiler errors:\n${JSON.stringify(body, null, 2)}\nFix all errors and return ONLY the corrected code inside one code block.`,
+            },
+        );
     }
-
-    if (!viewCompiled) {
-        throw new Error("Failed to compile Qwen's view.tsx");
-    }
-
-    console.log(`\n🎉 Qwen successfully planned, authored, and compiled "${appId}" with 0 bytes of user data!`);
-    console.log(`👉 Open the Trusted Shell at ${DAEMON_URL}/ (not signed in? run: pnpm shell:pair) to review, approve, start the Deno watcher, and mount Qwen's sandboxed NAS dashboard!`);
+    throw new Error(`Failed to compile Qwen's ${unitId}`);
 }
 
 main().catch((err) => {

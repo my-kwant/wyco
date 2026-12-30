@@ -11,93 +11,11 @@ import {
     createDaemonApp,
     parseWycoYaml,
 } from "../../dist/exports.js";
+import { program, view } from "../helpers.ts";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 
-describe("M5 North Star End-to-End: Full NAS Demo HTTP + View Bundle + Deno Watcher + /view/json", () => {
-    it("executes the complete plan -> compile -> approve -> view-bundle -> start -> /view/json -> kill flow", async () => {
-        const configPath = path.join(REPO_ROOT, "examples/mock-nas/wyco.yaml");
-        const gate = new WycoGate();
-        gate.registry.loadConfig(parseWycoYaml(fs.readFileSync(configPath, "utf8")));
-
-        const mcp = new McpServerManager();
-        const supervisor = new WorkerSupervisor(gate);
-        const auth = new DaemonAuth();
-        const daemon = createDaemonApp(gate, supervisor, { auth });
-        const as = (token: string) => ({
-            request: (route: string, init: RequestInit = {}) =>
-                daemon.request(route, {
-                    ...init,
-                    headers: { ...init.headers, Authorization: `Bearer ${token}` },
-                }),
-        });
-        const agent = as(auth.agentToken);
-        const app = as(auth.shellToken);
-
-        try {
-            await mcp.connectAll(gate.registry, path.dirname(configPath));
-
-            // 1. Agent discovers schemas only
-            const catRes = await agent.request("/catalogue");
-            assert.equal(catRes.status, 200);
-            const cat = (await catRes.json()) as {
-                capabilities: Array<{ id: string }>;
-                attestation: { governed_capabilities: number };
-            };
-            assert.equal(cat.attestation.governed_capabilities, 5);
-
-            // 2. Agent submits wyco.json plan
-            const planRes = await agent.request("/apps/plan", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                    id: "app_nas_control_v1",
-                    name: "Home NAS Dashboard & Disk Watcher",
-                    version: "1.0.0",
-                    purpose: "Monitor share capacity, browse local files, and restart NAS services",
-                    capabilities: [
-                        { id: "nas.shares.list", tier: "metadata_only", used_by: ["view", "watcher"] },
-                        { id: "nas.metrics.watch", tier: "full", used_by: ["view", "watcher"] },
-                        { id: "nas.files.read", tier: "full", used_by: ["view"] },
-                        { id: "nas.fan.setTargetTemp", tier: "full", used_by: ["view"] },
-                        {
-                            id: "nas.service.restart",
-                            tier: "full",
-                            used_by: ["view"],
-                            confirm: "per_invocation",
-                            max_calls_per_minute: 2,
-                        },
-                    ],
-                    components: {
-                        view: {
-                            entry: "view.tsx",
-                            runtime: "browser_iframe",
-                            allowed_streams: ["watcher"],
-                        },
-                        watcher: {
-                            entry: "watcher.ts",
-                            runtime: "deno_worker",
-                            output_schema: {
-                                type: "object",
-                                properties: {
-                                    kind: { type: "string", enum: ["temp", "capacity"] },
-                                    message: { type: "string" },
-                                },
-                                required: ["kind", "message"],
-                                additionalProperties: false,
-                            },
-                        },
-                    },
-                }),
-            });
-            assert.equal(planRes.status, 200);
-
-            // 3. Agent submits BOTH watcher.ts and view.tsx; daemon typechecks & bundles both
-            const srcRes = await agent.request("/apps/app_nas_control_v1/source", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                    watcher: `
+const ALERTS = `
 import { filter, map, merge, switchMap, tap, throttleTime, timer } from "rxjs";
 import { metricsWatch, sharesList } from "@wyco/nas";
 import { notify } from "@wyco/core";
@@ -114,22 +32,23 @@ const cap$ = timer(0, 60_000).pipe(
     map(() => ({ kind: "capacity" as const, message: "Share >= 90%" })),
 );
 
-export default merge(temp$, cap$).pipe(tap((a) => notify("alert", a.message)));
-`,
-                    view: `
+export default () => merge(temp$, cap$).pipe(tap((a) => notify("alert", a.message)));
+`;
+
+const BOARD = `
 import { useEffect, useState } from "react";
 import { metricsWatch, serviceRestart, sharesList } from "@wyco/nas";
-import { watcher$ } from "@wyco/app";
+import { nasAlerts } from "@wyco/units";
 
 export default function NasDashboard() {
     const [temp, setTemp] = useState<number>(0);
     const [count, setCount] = useState<number>(0);
-    const [alerts, setAlerts] = useState<number>(0);
+    const [alerts, setAlerts] = useState<string[]>([]);
 
     useEffect(() => {
         const s1 = metricsWatch({ intervalMs: 1000 }).subscribe((m) => setTemp(m.tempC));
         const s2 = sharesList({}).subscribe((l) => setCount(l.length));
-        const s3 = watcher$.subscribe(() => setAlerts((n) => n + 1));
+        const s3 = nasAlerts().subscribe((a) => setAlerts((all) => [...all, a.message]));
         return () => {
             s1.unsubscribe();
             s2.unsubscribe();
@@ -139,91 +58,127 @@ export default function NasDashboard() {
 
     return (
         <div>
-            <span>{temp} / {count} / {alerts}</span>
+            <span>{temp} / {count} / {alerts.join()}</span>
             <button onClick={() => void serviceRestart({ name: "smb" })}>Restart</button>
         </div>
     );
 }
-`,
-                }),
+`;
+
+const SHARED = { "nas.shares.list": { tier: "metadata_only" }, "nas.metrics.watch": {} };
+const UNITS = {
+    "nas-alerts": program(SHARED, {
+        purpose: "Tell the user when the NAS is hot or full",
+        output: {
+            shape: "stream",
+            schema: {
+                type: "object",
+                properties: { kind: { type: "string", enum: ["temp", "capacity"] }, message: { type: "string" } },
+                required: ["kind", "message"],
+                additionalProperties: false,
+            },
+        },
+    }),
+    "home-nas": view({
+        ...SHARED,
+        "nas.files.read": {},
+        "nas.fan.setTargetTemp": {},
+        "nas.service.restart": { confirm: "per_invocation", max_calls_per_minute: 2 },
+        "nas-alerts": {},
+    }),
+};
+
+describe("The NAS demo, from the plan to the stop (M5)", () => {
+    it("is planned, built, approved once, opened, followed and stopped over HTTP", async () => {
+        const configPath = path.join(REPO_ROOT, "examples/mock-nas/wyco.yaml");
+        const gate = new WycoGate();
+        gate.registry.loadConfig(parseWycoYaml(fs.readFileSync(configPath, "utf8")));
+
+        const mcp = new McpServerManager();
+        const supervisor = new WorkerSupervisor(gate);
+        const auth = new DaemonAuth();
+        const daemon = createDaemonApp(gate, supervisor, { auth });
+        const as = (token: string) => async (method: string, route: string, body?: object) => {
+            const res = await daemon.request(route, {
+                method,
+                headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+                body: body && JSON.stringify(body),
             });
-            assert.equal(srcRes.status, 200, await srcRes.clone().text());
-            const srcBody = (await srcRes.json()) as { ok: boolean; compiled: string[] };
-            assert.deepEqual(srcBody.compiled.sort(), ["view", "watcher"]);
+            return res;
+        };
+        const agent = as(auth.agentToken);
+        const shell = as(auth.shellToken);
+        const json = async (res: Response) => (await res.json()) as Record<string, any>;
 
-            // 4. Unapproved view-bundle must be forbidden (403)
-            const unapprovedBundle = await app.request("/apps/app_nas_control_v1/view-bundle");
-            assert.equal(unapprovedBundle.status, 403);
+        try {
+            await mcp.connectAll(gate.registry, path.dirname(configPath));
+            const { attestation } = await json(await agent("GET", "/catalogue"));
+            assert.equal(attestation.governed_capabilities, 5);
 
-            // 5. User approves manifest in Trusted Shell -> view-bundle now served (self-contained JS)
-            const approveRes = await app.request("/apps/app_nas_control_v1/approve", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                    digest: gate.approvalDigest(gate.getApp("app_nas_control_v1")!),
-                }),
+            // An agent plans both units and sends their code
+            const planned = await agent("POST", "/units/plan", { units: UNITS });
+            assert.equal(planned.status, 200, await planned.clone().text());
+            const sent = await agent("POST", "/units/source", {
+                units: { "nas-alerts": { source: ALERTS }, "home-nas": { source: BOARD } },
             });
-            assert.equal(approveRes.status, 200);
+            assert.equal(sent.status, 200, await sent.clone().text());
+            const { units } = await json(sent);
+            assert.deepEqual(
+                Object.keys(UNITS).map((id) => units[id].update),
+                ["awaiting_approval", "awaiting_approval"],
+            );
+            assert.equal((await shell("GET", "/units/home-nas/view-bundle")).status, 403);
 
-            const bundleRes = await app.request("/apps/app_nas_control_v1/view-bundle");
-            assert.equal(bundleRes.status, 200);
-            const bundleJs = await bundleRes.text();
-            assert.ok(bundleJs.length > 10_000, "Expected self-contained React + RxJS bundle");
-            assert.match(bundleJs, /__wycoPort/);
-            assert.match(bundleJs, /subscribe_stream/);
-
-            // 6. Start Deno watcher and verify live status & alerts
-            const startRes = await app.request("/apps/app_nas_control_v1/start", {
-                method: "POST",
-            });
-            assert.equal(startRes.status, 200);
-
-            // Poll briefly until watcher emits both alerts
-            let ready = false;
-            for (let i = 0; i < 60; i++) {
-                const st = (await (
-                    await app.request("/apps/app_nas_control_v1/status")
-                ).json()) as {
-                    watcher_running: boolean;
-                    recent_emissions: Array<{ value: { kind: string } }>;
-                    notifications: unknown[];
-                };
-                const kinds = new Set(st.recent_emissions.map((e) => e.value.kind));
-                if (st.watcher_running && kinds.has("temp") && kinds.has("capacity")) {
-                    ready = true;
-                    assert.ok(st.notifications.length >= 2);
-                    break;
-                }
-                await new Promise((r) => setTimeout(r, 50));
+            // One decision by the user covers both
+            const listed = (await json(await shell("GET", "/units"))).units as Array<Record<string, any>>;
+            for (const { decided_with } of listed) {
+                assert.deepEqual([...decided_with].sort(), ["home-nas", "nas-alerts"]);
             }
-            assert.equal(ready, true, "Watcher should emit temp & capacity alerts");
+            const { approval_digest: digest } = listed.find(({ id }) => id === "home-nas")!;
+            const approved = await json(await shell("POST", "/units/home-nas/approve", { digest }));
+            assert.equal(approved.decisions.length, 2);
 
-            // 7. view_only direct call populates /view/json and returns nothing to the agent
-            const vjInvoke = await agent.request("/invoke/agent", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                    capability_id: "nas.files.read",
-                    tier: "full",
-                    channel: "view_only",
-                    input: { path: "/mnt/pool0/backups/status.log" },
-                    purpose: "Show backup log to user only",
-                }),
+            const loaded = await shell("GET", "/units/home-nas/view-bundle");
+            assert.equal(loaded.status, 200);
+            const bundle = await loaded.text();
+            assert.ok(bundle.length > 10_000, "Expected React and RxJS in it");
+            assert.match(bundle, /__wycoPort/);
+
+            // The open view follows the program, which runs for that long
+            const view_key = loaded.headers.get("X-Wyco-View-Key")!;
+            const { session_id } = await json(await shell("POST", "/units/home-nas/sessions", { view_key }));
+            const following = await shell("POST", "/invoke/unit/stream", { session_id, capability_id: "nas-alerts" });
+            assert.equal(following.status, 200);
+            const reader = following.body!.getReader();
+            let received = "";
+            while (!(received.includes('"temp"') && received.includes('"capacity"'))) {
+                received += new TextDecoder().decode((await reader.read()).value);
+            }
+            assert.match(received, /"nas\.metrics\.watch"/, "says what the value was made from");
+            const status = await json(await shell("GET", "/units/nas-alerts/status"));
+            assert.equal(status.running, true);
+            assert.ok(status.notifications.length >= 2);
+
+            // The user keeps it on, and the view closes
+            assert.equal((await shell("POST", "/units/nas-alerts/start")).status, 200);
+            await reader.cancel();
+            assert.equal(supervisor.isRunning("nas-alerts"), true);
+            assert.equal((await shell("POST", "/units/nas-alerts/stop")).status, 200);
+            await shell("DELETE", `/sessions/${session_id}`);
+
+            // What is for the user's eyes only stays out of the agent's answer
+            const shown = await agent("POST", "/invoke/agent", {
+                capability_id: "nas.files.read",
+                tier: "full",
+                channel: "view_only",
+                input: { path: "/mnt/pool0/backups/status.log" },
+                purpose: "Show the backup log to the user only",
             });
-            assert.equal(vjInvoke.status, 200);
-            assert.doesNotMatch(await vjInvoke.text(), /snapshot_042/);
-
-            const vjList = (await (await app.request("/view/json")).json()) as {
-                entries: Array<{ capability_id: string; signal: { value: { content: string } } }>;
-            };
-            assert.equal(vjList.entries.length, 1);
-            assert.match(vjList.entries[0].signal.value.content, /snapshot_042/);
-
-            // 8. Kill-switch stops watcher cleanly
-            const stopRes = await app.request("/apps/app_nas_control_v1/stop", {
-                method: "POST",
-            });
-            assert.equal(stopRes.status, 200);
+            assert.equal(shown.status, 200);
+            assert.doesNotMatch(await shown.text(), /snapshot_042/);
+            const { entries } = await json(await shell("GET", "/view/json"));
+            assert.equal(entries.length, 1);
+            assert.match(entries[0].signal.value.content, /snapshot_042/);
         } finally {
             await supervisor.shutdown();
             await mcp.shutdown();

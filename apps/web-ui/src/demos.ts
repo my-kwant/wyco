@@ -1,46 +1,40 @@
-import type { ApplicationManifest } from "@wyco/core";
+import type { UnitManifest } from "@wyco/core";
 
-const NAS_MANIFEST: ApplicationManifest = {
-    id: "app_nas_control_v1",
-    name: "Home NAS",
-    version: "1.0.0",
-    purpose: "Watch how full and how warm the NAS is, and restart its services",
-    capabilities: [
-        { id: "nas.shares.list", tier: "metadata_only", used_by: ["view", "watcher"] },
-        { id: "nas.metrics.watch", tier: "full", used_by: ["view", "watcher"] },
-        { id: "nas.files.read", tier: "full", used_by: ["view"] },
-        { id: "nas.fan.setTargetTemp", tier: "full", used_by: ["view"] },
-        {
-            id: "nas.service.restart",
-            tier: "full",
-            used_by: ["view"],
-            confirm: "per_invocation",
-            max_calls_per_minute: 2,
-        },
-    ],
-    components: {
-        view: {
-            entry: "view.tsx",
-            runtime: "browser_iframe",
-            allowed_streams: ["watcher"],
-        },
-        watcher: {
-            entry: "watcher.ts",
-            runtime: "deno_worker",
-            output_schema: {
-                type: "object",
-                properties: {
-                    kind: { type: "string", enum: ["temp", "capacity"] },
-                    message: { type: "string" },
-                },
-                required: ["kind", "message"],
-                additionalProperties: false,
+const NAS_VIEW_MANIFEST: UnitManifest = {
+    purpose: "See how full and how warm the NAS is, and restart its services",
+    runs: "screen",
+    uses: {
+        "nas.shares.list": { tier: "metadata_only" },
+        "nas.metrics.watch": { tier: "full" },
+        "nas.files.read": { tier: "full" },
+        "nas.fan.setTargetTemp": { tier: "full" },
+        "nas.service.restart": { tier: "full", confirm: "per_invocation", max_calls_per_minute: 2 },
+        "nas-alerts": { tier: "full" },
+    },
+};
+
+const NAS_ALERTS_MANIFEST: UnitManifest = {
+    purpose: "Tell you when the NAS runs hot or a share is nearly full",
+    runs: "background",
+    uses: {
+        "nas.shares.list": { tier: "metadata_only" },
+        "nas.metrics.watch": { tier: "full" },
+    },
+    output: {
+        shape: "stream",
+        schema: {
+            type: "object",
+            properties: {
+                kind: { type: "string", enum: ["temp", "capacity"] },
+                message: { type: "string" },
             },
+            required: ["kind", "message"],
+            additionalProperties: false,
         },
     },
 };
 
-const NAS_WATCHER = `
+const NAS_ALERTS = `
 import { filter, map, merge, switchMap, tap, throttleTime, timer } from "rxjs";
 import { metricsWatch, sharesList } from "@wyco/nas";
 import { notify } from "@wyco/core";
@@ -60,7 +54,7 @@ const shareAlerts$ = timer(0, 60_000).pipe(
     }),
 );
 
-export default merge(tempAlerts$, shareAlerts$).pipe(
+export default () => merge(tempAlerts$, shareAlerts$).pipe(
     tap((a) => notify("alert", a.message)),
 );
 `.trim();
@@ -68,7 +62,7 @@ export default merge(tempAlerts$, shareAlerts$).pipe(
 const NAS_VIEW = `
 import { useEffect, useState } from "react";
 import { fanSetTargetTemp, filesRead, metricsWatch, serviceRestart, sharesList } from "@wyco/nas";
-import { watcher$ } from "@wyco/app";
+import { nasAlerts } from "@wyco/units";
 
 const reason = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
@@ -84,7 +78,7 @@ export default function HomeNas() {
         const subs = [
             metricsWatch({ intervalMs: 2000 }).subscribe(setMetrics),
             sharesList({}).subscribe(setShares),
-            watcher$.subscribe((a) => setAlert(a.message)),
+            nasAlerts().subscribe((a) => setAlert(a.message)),
         ];
         return () => subs.forEach((s) => s.unsubscribe());
     }, []);
@@ -137,7 +131,7 @@ export default function HomeNas() {
                     ))}
                 </tbody>
             </table>
-            {alert && <p className="muted">Latest from the background: {alert}</p>}
+            {alert && <p className="muted">Latest alert: {alert}</p>}
 
             <h2>Controls</h2>
             <div className="row">
@@ -164,20 +158,12 @@ export default function HomeNas() {
 }
 `.trim();
 
-const DESK_MANIFEST: ApplicationManifest = {
-    id: "app_desk_v1",
-    name: "Desk",
-    version: "1.0.0",
+const DESK_MANIFEST: UnitManifest = {
     purpose: "Show the weather for a city and how busy this computer is",
-    capabilities: [
-        { id: "weather.hourly", tier: "full", used_by: ["view"], max_calls_per_minute: 10 },
-        { id: "host.telemetry", tier: "full", used_by: ["view"] },
-    ],
-    components: {
-        view: {
-            entry: "view.tsx",
-            runtime: "browser_iframe",
-        },
+    runs: "screen",
+    uses: {
+        "weather.hourly": { tier: "full", max_calls_per_minute: 10 },
+        "host.telemetry": { tier: "full" },
     },
 };
 
@@ -264,13 +250,18 @@ export default function Desk() {
 }
 `.trim();
 
-export interface Demo {
-    manifest: ApplicationManifest;
-    source: { watcher?: string; view: string };
+/** Units that belong together, by ID. The last one uses the others. */
+export type Demo = Record<string, { manifest: UnitManifest; source: string }>;
+
+export function mainUnitOf(demo: Demo): string {
+    return Object.keys(demo).at(-1)!;
 }
 
 /** Offered only when the sources they need are running. */
 export const DEMOS: Demo[] = [
-    { manifest: DESK_MANIFEST, source: { view: DESK_VIEW } },
-    { manifest: NAS_MANIFEST, source: { watcher: NAS_WATCHER, view: NAS_VIEW } },
+    { desk: { manifest: DESK_MANIFEST, source: DESK_VIEW } },
+    {
+        "nas-alerts": { manifest: NAS_ALERTS_MANIFEST, source: NAS_ALERTS },
+        "home-nas": { manifest: NAS_VIEW_MANIFEST, source: NAS_VIEW },
+    },
 ];

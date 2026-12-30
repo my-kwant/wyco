@@ -15,7 +15,7 @@ import {
     createDaemonApp,
     mcpToolToDescriptor,
 } from "../../dist/exports.js";
-import { submitStub } from "../helpers.ts";
+import { install, view } from "../helpers.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 
@@ -380,30 +380,21 @@ describe("ordinary MCP servers", () => {
         assert.equal(await call("wipe"), "fine");
     });
 
-    it("pauses an app before any of its calls reaches a source that changed", async (t) => {
+    it("pauses a unit before any of its calls reaches a source that changed", async (t) => {
         const { registry, call, log } = await connect(t, CHANGES);
         const gate = new WycoGate({ registry });
-        gate.planApp({
-            id: "app",
-            name: "App",
-            version: "1.0.0",
-            purpose: "Call a source that changes",
-            capabilities: ["s.get", "s.wipe"].map((id) => ({ id, used_by: ["view"] })),
-            components: { view: {} },
-        });
-        submitStub(gate, "app");
-        gate.approveApp("app");
-        const sessionId = gate.openSession("app", "view").id;
+        install(gate, { board: view({ "s.get": {}, "s.wipe": {} }) });
+        const sessionId = gate.openSession("board").id;
         await assert.rejects(call("crash"));
 
-        const { request_id: confirmationId } = await gate.invokeAsApp({ sessionId, capabilityId: "s.get", input: {} });
+        const { request_id: confirmationId } = await gate.invokeAsUnit({ sessionId, capabilityId: "s.get", input: {} });
         assert.ok(confirmationId, "it asks, because wyco knows nothing about the source");
         await gate.decideRequest(confirmationId, "confirmation", "approve", "s.get");
         const get = { sessionId, capabilityId: "s.get", input: {}, confirmationId };
-        await gate.invokeAsApp(get).catch(() => {});
+        await gate.invokeAsUnit(get).catch(() => {});
 
-        assert.match(gate.getApp("app")!.slot.pausedBy.join(), /"s.wipe" is "destructive" now/);
-        assert.equal((await gate.invokeAsApp(get)).code, "SESSION_ENDED");
+        assert.match(gate.getUnit("board")!.slot.pausedBy.join(), /"s.wipe" is "destructive" now/);
+        assert.equal((await gate.invokeAsUnit(get)).code, "SESSION_ENDED");
         assert.deepEqual(log().slice(-1), ["start"]);
     });
 

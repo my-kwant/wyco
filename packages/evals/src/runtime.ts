@@ -2,14 +2,14 @@ import * as rxjs from "rxjs";
 import * as rxjsOperators from "rxjs/operators";
 import ts from "typescript";
 
-export interface WatcherRuntimeResult {
+export interface ProgramRuntimeResult {
     ok: boolean;
     emissions: unknown[];
     notifications: Array<{ level: string; message: string }>;
     error: string | null;
 }
 
-export interface WatcherRuntimeOptions {
+export interface ProgramRuntimeOptions {
     code: string;
     mocks: Record<string, Record<string, unknown>>;
     waitMs?: number;
@@ -17,12 +17,12 @@ export interface WatcherRuntimeOptions {
 }
 
 /**
- * Transpiles a watcher.ts module and executes its `export default` RxJS Observable
+ * Transpiles a program and runs the Observable that its default export returns
  * against mock `@wyco/*` capabilities with compressed timer/interval periods.
  */
-export async function executeWatcher(
-    opts: WatcherRuntimeOptions,
-): Promise<WatcherRuntimeResult> {
+export async function executeProgram(
+    opts: ProgramRuntimeOptions,
+): Promise<ProgramRuntimeResult> {
     const waitMs = opts.waitMs ?? 80;
     const maxEmissions = opts.maxEmissions ?? 20;
     const notifications: Array<{ level: string; message: string }> = [];
@@ -83,13 +83,14 @@ export async function executeWatcher(
         );
         fn(sandboxRequire, mod, mod.exports);
 
-        const defaultExport = mod.exports.default;
-        if (!rxjs.isObservable(defaultExport)) {
+        const start = mod.exports.default;
+        const output$: unknown = typeof start === "function" ? start() : undefined;
+        if (!rxjs.isObservable(output$)) {
             return {
                 ok: false,
                 emissions,
                 notifications,
-                error: "Default export is not an RxJS Observable",
+                error: "Default export is not a function that returns an RxJS Observable",
             };
         }
 
@@ -106,7 +107,7 @@ export async function executeWatcher(
             };
 
             const timer = setTimeout(finish, waitMs);
-            sub = defaultExport.subscribe({
+            sub = output$.subscribe({
                 next: (val) => {
                     emissions.push(val);
                     if (emissions.length >= maxEmissions) {

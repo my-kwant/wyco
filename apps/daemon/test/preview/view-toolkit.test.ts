@@ -5,20 +5,19 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { after, describe, it } from "node:test";
-import type { ApplicationManifest } from "@wyco/core";
 import {
     DaemonAuth,
     RenderChecker,
     USER,
     WycoGate,
     type RenderReport,
-    bundleViewComponent,
-    compileAndBundleWatcher,
+    compileProgram,
+    compileView,
     createDaemonApp,
     findBrowser,
     sampleFor,
 } from "../../dist/exports.js";
-import { environmentOf } from "../helpers.ts";
+import { environmentOf, program, view } from "../helpers.ts";
 
 const needsBrowser = { skip: !findBrowser() && "Chrome is not installed", concurrency: 3 };
 
@@ -33,23 +32,12 @@ const ROWS = {
     required: ["rows"],
 };
 
-const manifest = (view: object = {}): ApplicationManifest => ({
-    id: "app_t",
-    name: "T",
-    version: "1.0.0",
-    purpose: "test",
-    capabilities: [],
-    components: {
-        view: { entry: "view.tsx", runtime: "browser_iframe", ...view },
-    },
-});
-
 const checkers: RenderChecker[] = [];
 after(() => Promise.all(checkers.map((c) => c.close())));
 
-async function render(source: string, view: object = {}): Promise<RenderReport> {
-    const environment = environmentOf(manifest(view), "view");
-    const built = await bundleViewComponent(environment, source);
+async function render(source: string, input?: Record<string, unknown>): Promise<RenderReport> {
+    const environment = environmentOf(view({}, { input }));
+    const built = await compileView(environment, source);
     assert.ok(built.ok && built.code, built.diagnostics.join("\n"));
 
     const checker = new RenderChecker();
@@ -130,19 +118,15 @@ export default function V() {
     });
 });
 
-describe("M6.7: props that arrive late", needsBrowser, () => {
-    const view = { props_schema: ROWS };
-
-    it("passes a view that reads its props", async () => {
+describe("M6.7: input that arrives late", needsBrowser, () => {
+    it("passes a view that reads its input", async () => {
         const r = await render(
             `
-import type { ViewProps } from "@wyco/app";
-
-export default function V(p: ViewProps) {
+export default function V(p: Input) {
     const rows = p.rows ?? [];
     return <div><h2>Rows</h2>{rows.map((r) => <p key={r.name}>{r.name}</p>)}</div>;
 }`,
-            view,
+            ROWS,
         );
         assert.equal(r.status, "ok", JSON.stringify(r));
         assert.match(r.text!, /^Rows\nName 1\nName 2/);
@@ -152,28 +136,24 @@ export default function V(p: ViewProps) {
         const r = await render(
             `
 import { useState } from "react";
-import type { ViewProps } from "@wyco/app";
-
-export default function V(p: ViewProps) {
+export default function V(p: Input) {
     const [rows] = useState(p.rows ?? []);
     return <div><h2>Rows</h2>{rows.map((r) => <p key={r.name}>{r.name}</p>)}</div>;
 }`,
-            view,
+            ROWS,
         );
-        assert.match(r.problems!.join(), /arrive after the view opens are ignored/);
+        assert.match(r.problems!.join(), /arrives after the view opens is ignored/);
     });
 
     it("reports a view that cannot open without them", async () => {
         const r = await render(
             `
-import type { ViewProps } from "@wyco/app";
-
-export default function V(p: ViewProps) {
+export default function V(p: Input) {
     return <div>{p.rows.map((r) => <p key={r.name}>{r.name}</p>)}</div>;
 }`,
-            view,
+            ROWS,
         );
-        assert.match(r.problems!.join(), /before its props arrive/);
+        assert.match(r.problems!.join(), /before its input arrives/);
     });
 });
 
@@ -292,8 +272,8 @@ export default function V() {
 
 describe("M6.7: compiling views", () => {
     it("reports classes with no effect, and only those", async () => {
-        const res = await bundleViewComponent(
-            environmentOf(manifest(), "view"),
+        const res = await compileView(
+            environmentOf(view()),
             `export default function V() {
     const kind = "slate-900";
     const on = kind.length > 3;
@@ -302,23 +282,23 @@ describe("M6.7: compiling views", () => {
     </div>;
 }`,
         );
-        const names = res.warnings!.map((w) => /class "([^"]+)"/.exec(w)![1]);
+        const names = res.warnings!.map((w) => /^Class "([^"]+)"/.exec(w)![1]);
         assert.deepEqual(names.sort(), ["bg-slate-800", "dark:text-white"]);
         assert.match(res.code!, /\.text-good\s*\{\s*color:\s*var\(--good\)/);
     });
 
-    it("accepts views that expect props to arrive late, and rejects other props", async () => {
+    it("accepts views that expect their input to arrive late, and rejects other input", async () => {
         const compile = (declaration: string) =>
-            bundleViewComponent(
-                environmentOf(manifest({ props_schema: ROWS }), "view"),
-                `import { memo } from "react"; import type { ViewProps } from "@wyco/app"; void memo;\n${declaration}`,
+            compileView(
+                environmentOf(view({}, { input: ROWS })),
+                `import { memo } from "react"; void memo;\n${declaration}`,
             );
 
         for (const accepted of [
-            `export default function V(p: ViewProps) { return <p>{p.rows.length}</p>; }`,
-            `export default function V(p?: ViewProps) { return <p>{p?.rows.length}</p>; }`,
-            `export default function V({ rows = [] }: Partial<ViewProps> = {}) { return <p>{rows.length}</p>; }`,
-            `export default memo((p: ViewProps) => <p>{p.rows.length}</p>);`,
+            `export default function V(p: Input) { return <p>{p.rows.length}</p>; }`,
+            `export default function V(p?: Input) { return <p>{p?.rows.length}</p>; }`,
+            `export default function V({ rows = [] }: Partial<Input> = {}) { return <p>{rows.length}</p>; }`,
+            `export default memo((p: Input) => <p>{p.rows.length}</p>);`,
             `export default function V() { return "x"; }`,
         ]) {
             const res = await compile(accepted);
@@ -335,22 +315,16 @@ describe("M6.7: compiling views", () => {
     });
 
     it("bundles Recharts only into views that use it", async () => {
-        const plain = await bundleViewComponent(environmentOf(manifest(), "view"), `export default () => <p>x</p>;`);
-        const withChart = await bundleViewComponent(environmentOf(manifest(), "view"), chart("v"));
+        const plain = await compileView(environmentOf(view()), `export default () => <p>x</p>;`);
+        const withChart = await compileView(environmentOf(view()), chart("v"));
         assert.ok(plain.code!.length < 600_000, `${plain.code!.length}`);
         assert.ok(withChart.code!.length > plain.code!.length + 200_000);
     });
 
-    it("keeps Recharts out of watchers", async () => {
-        const m = manifest();
-        m.components.watcher = {
-            entry: "watcher.ts",
-            runtime: "deno_worker",
-            output_schema: { type: "number" },
-        };
-        const res = await compileAndBundleWatcher(
-            environmentOf(m, "watcher"),
-            `import { LineChart } from "recharts"; import { of } from "rxjs"; void LineChart; export default of(1);`,
+    it("keeps Recharts out of programs", async () => {
+        const res = await compileProgram(
+            environmentOf(program()),
+            `import { LineChart } from "recharts"; import { of } from "rxjs"; void LineChart; export default () => of({});`,
         );
         assert.equal(res.ok, false);
         assert.match(res.diagnostics.join(), /recharts/);
@@ -406,16 +380,12 @@ describe("M6.7: no real data", () => {
         return { post, gate, calls: () => calls };
     }
 
-    const plan = {
-        ...manifest({ props_schema: ROWS }),
-        capabilities: ["t.read", "t.feed"].map((id) => ({ id, tier: "basic", used_by: ["view"] })),
-    };
-    const view = `
+    const plan = { units: { board: view({ "t.read": { tier: "basic" }, "t.feed": { tier: "basic" } }, { input: ROWS }) } };
+    const send = (source: string, more: object = {}) => ({ units: { board: { source, ...more } } });
+    const source = `
 import { useEffect, useState } from "react";
 import { feed, read } from "@wyco/t";
-import type { ViewProps } from "@wyco/app";
-
-export default function V(p: ViewProps) {
+export default function V(p: Input) {
     const [a, setA] = useState("");
     const [b, setB] = useState("");
 
@@ -432,38 +402,40 @@ export default function V(p: ViewProps) {
     return <div><p>{a}</p><p>{b}</p>{rows.map((r) => <p key={r.name}>{r.name}</p>)}</div>;
 }`;
 
-    it("checks a submitted view without calling a source or using saved props", needsBrowser, async () => {
+    it("checks a submitted view without calling a source or using saved input", needsBrowser, async () => {
         const { post, gate, calls } = setup(new RenderChecker());
-        assert.equal((await post("/apps/plan", plan)).status, 200);
+        assert.equal((await post("/units/plan", plan)).status, 200);
 
-        const saved = gate.updateAppProps({ appId: "app_t", props: { rows: [{ name: SECRET }] }, by: USER });
+        const saved = gate.updateInput({ unitId: "board", input: { rows: [{ name: SECRET }] }, by: USER });
         assert.equal(saved.status, "ok");
 
-        const { body } = await post("/apps/app_t/source", { view });
-        assert.equal(body.render.status, "ok", JSON.stringify(body));
-        assert.deepEqual(body.render.called.sort(), ["t.feed", "t.read"]);
+        const { body } = await post("/units/source", send(source));
+        assert.equal(body.units.board.render.status, "ok", JSON.stringify(body));
+        assert.deepEqual(body.units.board.render.called.sort(), ["t.feed", "t.read"]);
         // Only the fields of the granted tier are made up
-        assert.match(body.render.text, /^\{"title":"Title 1"\}\nTitle 4\nName 1/);
+        assert.match(body.units.board.render.text, /^\{"title":"Title 1"\}\nTitle 4\nName 1/);
         assert.equal(calls(), 0);
         assert.ok(!JSON.stringify(body).includes(SECRET));
     });
 
     it("uses the agent's sample data, and rejects samples that don't fit", needsBrowser, async () => {
         const { post, calls } = setup(new RenderChecker());
-        await post("/apps/plan", plan);
-        const good = await post("/apps/app_t/source", {
-            view,
-            sample_data: { "t.read": { title: "Mine" }, "t.feed": [{ title: "First" }, { title: "Last" }] },
-        });
-        assert.match(good.body.render.text, /^\{"title":"Mine"\}\nLast/);
+        await post("/units/plan", plan);
+        const good = await post(
+            "/units/source",
+            send(source, {
+                sample_data: { "t.read": { title: "Mine" }, "t.feed": [{ title: "First" }, { title: "Last" }] },
+            }),
+        );
+        assert.match(good.body.units.board.render.text, /^\{"title":"Mine"\}\nLast/);
 
-        const bad = await post("/apps/app_t/source", {
-            view,
-            sample_data: { "t.read": { title: 5 }, "t.feed": { title: "x" }, "t.other": 1 },
-        });
+        const bad = await post(
+            "/units/source",
+            send(source, { sample_data: { "t.read": { title: 5 }, "t.feed": { title: "x" }, "t.other": 1 } }),
+        );
         assert.equal(bad.status, 400);
-        assert.equal(bad.body.diagnostics.sample_data.length, 3);
-        assert.equal((await post("/apps/app_t/source", { view, sample_data: "x" })).status, 400);
+        assert.equal(bad.body.diagnostics.board.length, 3);
+        assert.equal((await post("/units/source", send(source, { sample_data: "x" }))).status, 400);
         assert.equal(calls(), 0);
     });
 
@@ -474,12 +446,12 @@ export default function V(p: ViewProps) {
             [process.execPath, /did not start/],
         ] as const) {
             const { post } = setup(new RenderChecker(() => browser));
-            await post("/apps/plan", plan);
+            await post("/units/plan", plan);
 
-            const { body } = await post("/apps/app_t/source", { view });
+            const { body } = await post("/units/source", send(source));
             assert.equal(body.ok, true);
-            assert.equal(body.render.status, "not_checked");
-            assert.match(body.render.reason, reason);
+            assert.equal(body.units.board.render.status, "not_checked");
+            assert.match(body.units.board.render.reason, reason);
         }
     });
 
@@ -495,23 +467,24 @@ export default function V(p: ViewProps) {
         );
 
         const { post } = setup(new RenderChecker(() => slow));
-        await post("/apps/plan", { ...manifest() });
-        const { status, body } = await post("/apps/app_t/source", {
-            view: `export default function V() { for (;;) {} return <p>x</p>; }`,
-        });
+        await post("/units/plan", { units: { board: view() } });
+        const { status, body } = await post(
+            "/units/source",
+            send(`export default function V() { for (;;) {} return <p>x</p>; }`),
+        );
         assert.equal(status, 200, JSON.stringify(body));
-        assert.equal(body.render.status, "not_checked");
-        assert.match(body.render.reason, /too busy/);
+        assert.equal(body.units.board.render.status, "not_checked");
+        assert.match(body.units.board.render.reason, /too busy/);
     });
 
     it("starts a new browser when the last one has died", needsBrowser, async () => {
         const checker = new RenderChecker();
         const { post } = setup(checker);
-        await post("/apps/plan", plan);
+        await post("/units/plan", plan);
 
         for (let i = 0; i < 2; i++) {
-            const { body } = await post("/apps/app_t/source", { view });
-            assert.equal(body.render.status, "ok", JSON.stringify(body.render));
+            const { body } = await post("/units/source", send(source));
+            assert.equal(body.units.board.render.status, "ok", JSON.stringify(body.units.board.render));
 
             const { browser } = checker as unknown as { browser: Promise<{ kill(): Promise<void> }> };
             await (await browser).kill();

@@ -9,14 +9,14 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ApplicationManifest, CapabilityDescriptor, JsonSchema } from "@wyco/core";
+import type { CapabilityDescriptor, JsonSchema, UnitManifest } from "@wyco/core";
 import { viewGuide, type ViewLibrary } from "@wyco/core/view";
 import {
     CapabilityRegistry,
     RenderChecker,
-    bundleViewComponent,
-    generateComponentEnvironment,
-    resolveEnvironments,
+    compileView,
+    generateDeclarations,
+    resolveEnvironment,
     type DescribedEnvironment,
 } from "@wyco/daemon";
 import { chatCompletion, extractCodeBlock, resolveModel, type ChatMessage } from "./client.js";
@@ -64,8 +64,8 @@ REGISTRY.register(capability("nas.shares.list", "request", list(object({ name: t
 interface ViewTask {
     id: string;
     prompt: string;
-    props?: JsonSchema;
-    capabilities?: string[];
+    input?: JsonSchema;
+    uses?: string[];
     /** What must be visible, in any order. Charts may leave out labels that do not fit. */
     shows: RegExp[];
     /** Lines a line chart must draw. Bars are not counted: they can also be plain elements. */
@@ -74,23 +74,23 @@ interface ViewTask {
 
 const TASKS: ViewTask[] = [
     {
-        id: "chart-props",
+        id: "chart-input",
         prompt: "Show `title` as a heading, then one line chart with two lines, visits and orders, by day. The chart needs axis labels and a legend. Below it, show the total of each.",
-        props: object({ title: text, points: list(object({ day: text, visits: number, orders: number })) }),
+        input: object({ title: text, points: list(object({ day: text, visits: number, orders: number })) }),
         shows: [/Title 1/, /Day \d/],
         lines: 2,
     },
     {
         id: "live-nas",
         prompt: "Show a live line chart of the last 60 `cpuPct` readings from `metricsWatch({})`, the latest `tempC` as a large number, and a bar chart of `usedPct` for each share from `sharesList({})`, with the share names.",
-        capabilities: ["nas.metrics.watch", "nas.shares.list"],
+        uses: ["nas.metrics.watch", "nas.shares.list"],
         shows: [/Name \d/],
         lines: 1,
     },
     {
         id: "comparison",
         prompt: "Compare laptops side by side as cards that wrap on narrow screens. Each card has the name, price, a rating out of 100 as a bar, and its pros and cons as two lists. Mark the card with the best rating.",
-        props: object({
+        input: object({
             laptops: list(object({ name: text, price: number, rating: number, pros: list(text), cons: list(text) })),
         }),
         shows: [/Name 1/, /Name 6/],
@@ -109,38 +109,23 @@ interface Trial {
 
 const checker = new RenderChecker();
 
-function manifestFor(task: ViewTask): ApplicationManifest {
-    const capabilities = task.capabilities ?? [];
-    const manifest: ApplicationManifest = {
-        id: `app_${task.id.replace(/-/g, "_")}`,
-        name: task.id,
-        version: "1.0.0",
-        purpose: task.id,
-        capabilities: capabilities.map((id) => ({ id, tier: "full", used_by: ["view"] })),
-        components: {
-            view: {
-                entry: "view.tsx",
-                runtime: "browser_iframe",
-            },
-        },
-    };
-
-    if (task.props) {
-        manifest.components.view!.props_schema = task.props;
-    }
-    return manifest;
-}
+const manifestFor = ({ id, input, uses = [] }: ViewTask): UnitManifest => ({
+    purpose: id,
+    runs: "screen",
+    uses: Object.fromEntries(uses.map((used) => [used, { tier: "full" }])),
+    ...(input ? { input } : {}),
+});
 
 function systemPrompt(libraries: ViewLibrary[]): string {
     let imports =
-        "Import only from react, rxjs, @wyco/app, the @wyco modules declared. There is no other library, so draw charts as inline SVG.";
+        "Import only from react, rxjs, the @wyco modules declared. There is no other library, so draw charts as inline SVG.";
     if (libraries.includes("recharts")) {
         imports =
-            "Import only from react, rxjs, @wyco/app, the @wyco modules declared, and recharts. There is no other library.";
+            "Import only from react, rxjs, the @wyco modules declared, and recharts. There is no other library.";
     }
 
     return [
-        "You write `view.tsx`, a React 19 component that runs in a sandboxed iframe, against the declarations you are given.",
+        "You write a view: a React 19 component that runs in a sandboxed iframe, against the declarations you are given.",
         "Reply with only the code, in one ```tsx block. Default-export the component. Unsubscribe from every Observable in the useEffect cleanup.",
         imports,
         ...viewGuide(libraries),
@@ -182,12 +167,11 @@ async function runTrial(
     llm: { baseUrl: string; model: string },
 ): Promise<Trial> {
     const libraries = SETUPS[setup];
-    const environment = resolveEnvironments(manifestFor(task), REGISTRY).view!;
-    const env = generateComponentEnvironment(environment);
+    const environment = resolveEnvironment(manifestFor(task), REGISTRY.get);
 
     const messages: ChatMessage[] = [
         { role: "system", content: systemPrompt(libraries) },
-        { role: "user", content: `\`\`\`ts\n${env.dts}\n\`\`\`\n\n${task.prompt}` },
+        { role: "user", content: `\`\`\`ts\n${generateDeclarations(environment)}\n\`\`\`\n\n${task.prompt}` },
     ];
     const trial: Trial = { setup, task: task.id, run, attempts: [] };
 
@@ -196,7 +180,7 @@ async function runTrial(
         const code = extractCodeBlock(reply.content, ["tsx", "ts", "typescript"]);
 
         const start = performance.now();
-        const built = await bundleViewComponent(environment, code, libraries);
+        const built = await compileView(environment, code, libraries);
         const compileMs = Math.round(performance.now() - start);
 
         const problems = [...built.diagnostics, ...(built.warnings ?? [])];

@@ -2,22 +2,18 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, it, type TestContext } from "node:test";
-import {
-    ApplicationManifestSchema,
-    type CapabilityDescriptor,
-    type DisclosureTierSpec,
-} from "@wyco/core";
+import { describe, it } from "node:test";
+import type { CapabilityDescriptor, DisclosureTierSpec, Grant } from "@wyco/core";
 import {
     CapabilityRegistry,
-    DiskAppStore,
+    DiskUnitStore,
     McpServerManager,
     WycoGate,
     mcpToolToDescriptor,
     parseWycoYaml,
     projectValue,
 } from "../../dist/exports.js";
-import { asksOf, environmentOf, submitStub } from "../helpers.ts";
+import { asksOf, environmentOf, install, program, view, type Units } from "../helpers.ts";
 
 function capability(id: string, over: Partial<CapabilityDescriptor> = {}): CapabilityDescriptor {
     return {
@@ -36,17 +32,6 @@ function capability(id: string, over: Partial<CapabilityDescriptor> = {}): Capab
     };
 }
 
-function manifest(id: string, grant: Record<string, unknown>, version = "1.0.0") {
-    return {
-        id,
-        name: id,
-        version,
-        purpose: "Test what the user set",
-        capabilities: [{ used_by: ["view"], ...grant }] as Record<string, unknown>[],
-        components: { view: {} },
-    };
-}
-
 function configured(yaml: string): CapabilityRegistry {
     const registry = new CapabilityRegistry();
     registry.loadConfig(parseWycoYaml(yaml));
@@ -54,8 +39,8 @@ function configured(yaml: string): CapabilityRegistry {
 }
 
 describe("limits on input that the user set in wyco.yaml", () => {
-    /** Calls `files.read` from an app that adds its own limits, and tells whether it got through. */
-    async function read(userLimits: object, appLimits: object, input: unknown): Promise<string> {
+    /** Calls `files.read` from a unit that adds its own limits, and tells whether it got through. */
+    async function read(userLimits: object, unitLimits: object, input: unknown): Promise<string> {
         const registry = configured(
             `servers: { files: { command: [x], overrides: { read: { input_constraints: ${JSON.stringify(userLimits)} } } } }`,
         );
@@ -66,18 +51,15 @@ describe("limits on input that the user set in wyco.yaml", () => {
         registry.register(capability("files.read", { input_schema }), async () => "content");
 
         const gate = new WycoGate({ registry });
-        gate.planApp(manifest("reader", { id: "files.read", tier: "full", input_constraints: appLimits }));
-        submitStub(gate, "reader");
-        gate.approveApp("reader");
-
-        const sessionId = gate.openSession("reader", "view").id;
-        const result = await gate.invokeAsApp({ sessionId, capabilityId: "files.read", input });
+        install(gate, { reader: view({ "files.read": { input_constraints: { ...unitLimits } } }) });
+        const sessionId = gate.openSession("reader").id;
+        const result = await gate.invokeAsUnit({ sessionId, capabilityId: "files.read", input });
         return result.status === "error" ? (result.code ?? "error") : result.status;
     }
 
     const limit = (field: string, limits: object) => ({ properties: { [field]: limits } });
 
-    it("hold when an app sets a looser pattern, enum or const of its own", async () => {
+    it("hold when a unit sets a looser pattern, enum or const of its own", async () => {
         const media = limit("path", { pattern: "^/media/" });
         assert.equal(await read(media, limit("path", { pattern: ".*" }), { path: "/etc/passwd" }), "INVALID_INPUT");
         assert.equal(await read(media, limit("path", { pattern: ".*" }), { path: "/media/a" }), "ok");
@@ -87,7 +69,7 @@ describe("limits on input that the user set in wyco.yaml", () => {
         assert.equal(await read(safe, limit("mode", { const: "write" }), { mode: "write" }), "INVALID_INPUT");
     });
 
-    it("do not replace the app's own limits, whatever the keyword", async () => {
+    it("do not replace the unit's own limits, whatever the keyword", async () => {
         const media = limit("path", { pattern: "^/media/" });
         const two = limit("tags", { maxItems: 2 });
         assert.equal(await read(media, two, { path: "/media/a", tags: [1, 2, 3] }), "INVALID_INPUT");
@@ -112,7 +94,7 @@ describe("limits on input that no call could meet", () => {
     const plan = (limits: object) => () => {
         const gate = new WycoGate();
         gate.registry.register(capability("calendar.events", { input_schema }));
-        gate.planApp(manifest("agenda", { id: "calendar.events", tier: "full", input_constraints: limits }));
+        gate.planUnits({ units: { agenda: view({ "calendar.events": { input_constraints: { ...limits } } }) } });
     };
     const days = { days: { maximum: 1 } };
 
@@ -205,7 +187,7 @@ describe("defaults for a whole source in wyco.yaml", () => {
         });
     });
 
-    it("make an app that reads and sends mail ask before it sends", () => {
+    it("make a unit that reads and sends mail ask before it sends", () => {
         const tools = ["search_mail", "send_mail"].map((name) => ({ name }));
         const asks = (settings: string) => {
             const gate = new WycoGate();
@@ -214,10 +196,10 @@ describe("defaults for a whole source in wyco.yaml", () => {
                 gate.registry.register(mcpToolToDescriptor("mail", tool), async () => [], { labels: [] });
             }
 
-            const uses = tools.map(({ name }) => `mail.${name}`);
-            const app = manifest("mailer", { id: uses[0], tier: "full" });
-            app.capabilities.push({ id: uses[1], tier: "full", used_by: ["view"] });
-            const { capabilities: found } = environmentOf(ApplicationManifestSchema.parse(app), "view", gate.registry);
+            const { capabilities: found } = environmentOf(
+                view({ "mail.search_mail": {}, "mail.send_mail": {} }),
+                gate.registry,
+            );
             return found.find(({ id }) => id === "mail.send_mail")?.asks;
         };
         const both = { mode: "per_invocation", because: ["sensitive", "untrusted"] };
@@ -229,7 +211,7 @@ describe("defaults for a whole source in wyco.yaml", () => {
     });
 });
 
-describe("an app that can read what others wrote", () => {
+describe("a unit that can read what others wrote", () => {
     const READS = {
         nothing: [],
         untrusted: ["untrusted"],
@@ -244,22 +226,13 @@ describe("an app that can read what others wrote", () => {
         send: { labels: ["external"], effect: "mutating" },
     } satisfies Record<string, Partial<CapabilityDescriptor>>;
 
-    /** An app whose program reads one thing, while its view does another. */
-    function setup(reads: keyof typeof READS, acts: keyof typeof ACTS, grant: object = {}) {
+    function setup(reads: keyof typeof READS, acts: keyof typeof ACTS, grant: Partial<Grant> = {}) {
         const gate = new WycoGate();
         let ran = 0;
         gate.registry.register(capability("news.read", { labels: READS[reads] }), async () => "text");
         gate.registry.register(capability("home.act", ACTS[acts]), async () => ++ran);
-
-        const app = ApplicationManifestSchema.parse({
-            ...manifest("app", { id: "home.act", tier: "full", ...grant }),
-            capabilities: [
-                { id: "home.act", tier: "full", used_by: ["view", "watcher"], ...grant },
-                { id: "news.read", tier: "full", used_by: ["watcher"] },
-            ],
-            components: { view: {}, watcher: { output_schema: { type: "object", properties: {} } } },
-        });
-        return { gate, app, asks: asksOf(app, gate.registry)["home.act"], ran: () => ran };
+        const uses = { "home.act": grant, "news.read": {} };
+        return { gate, uses, asks: asksOf(view(uses), gate.registry)["home.act"], ran: () => ran };
     }
 
     it("asks before every change, and before a read only if private data could leave", () => {
@@ -279,38 +252,35 @@ describe("an app that can read what others wrote", () => {
             capability("chat.post", { labels: ["untrusted"], effect: "mutating" }),
             async () => "a reply",
         );
-        const app = ApplicationManifestSchema.parse(manifest("app", { id: "chat.post", tier: "full" }));
-        assert.equal(asksOf(app, gate.registry)["chat.post"], "per_invocation");
+        assert.equal(asksOf(view({ "chat.post": {} }), gate.registry)["chat.post"], "per_invocation");
     });
 
-    it("never asks for less than the app itself wants", () => {
+    it("never asks for less than the unit itself wants", () => {
         assert.equal(setup("untrusted", "change", { confirm: "typed_confirm" }).asks, "typed_confirm");
     });
 
     it("runs a change only once the user allowed it, and never for a program", async () => {
-        const { gate, app, ran } = setup("untrusted", "change");
-        gate.planApp(app);
-        submitStub(gate, "app");
-        gate.approveApp("app");
-        const callFrom = (component: "view" | "watcher") => ({
-            sessionId: gate.openSession("app", component).id,
+        const { gate, uses, ran } = setup("untrusted", "change");
+        install(gate, { board: view(uses), watch: program(uses) });
+        const callFrom = (unitId: string) => ({
+            sessionId: gate.openSession(unitId).id,
             capabilityId: "home.act",
             input: {},
         });
 
         // Nobody is there to answer a program
-        const background = await gate.invokeAsApp(callFrom("watcher"));
+        const background = await gate.invokeAsUnit(callFrom("watch"));
         assert.equal(background.status, "awaiting_approval");
         assert.equal(background.request_id, undefined);
         const { action, outcome, details } = gate.audit.list().at(-1)!;
         assert.deepEqual([action, outcome, details], ["invoke:home.act", "denied", { reason: "nobody_to_ask" }]);
 
-        const params = callFrom("view");
-        const { request_id } = await gate.invokeAsApp(params);
+        const params = callFrom("board");
+        const { request_id } = await gate.invokeAsUnit(params);
         assert.equal(ran(), 0);
         await gate.decideRequest(request_id!, "confirmation", "approve");
-        assert.equal((await gate.invokeAsApp({ ...params, confirmationId: request_id })).status, "ok");
-        assert.equal((await gate.invokeAsApp(params)).status, "awaiting_approval");
+        assert.equal((await gate.invokeAsUnit({ ...params, confirmationId: request_id })).status, "ok");
+        assert.equal((await gate.invokeAsUnit(params)).status, "awaiting_approval");
         assert.equal(ran(), 1);
     });
 });
@@ -333,10 +303,9 @@ describe("a change of tier", () => {
             capability("notes.list", { ...tiers, output_schema: { type: "array" }, ...over }),
             async () => [],
         );
-        gate.planApp(manifest("notes", { id: "notes.list", tier: from }));
-        submitStub(gate, "notes");
-        gate.approveApp("notes");
-        return gate.planApp(manifest("notes", { id: "notes.list", tier: to }, "2.0.0")).requires_reapproval;
+        const notes = (tier: string): Units => ({ notes: view({ "notes.list": { tier } }) });
+        install(gate, notes(from));
+        return gate.planUnits({ units: notes(to) }).notes!.requires_reapproval;
     }
 
     it("asks if the new one can show more, whatever order the tiers are listed in", () => {
@@ -452,36 +421,36 @@ describe("an agent that names no tier", () => {
         return new WycoGate({ registry });
     }
 
-    const plan = (gate: WycoGate, ...grants: object[]) =>
-        gate.planApp({
-            ...manifest("notes", {}),
-            capabilities: grants.map((grant) => ({ used_by: ["view"], ...grant })),
-        });
+    const plan = (gate: WycoGate, uses: object) =>
+        gate.planUnits({ units: { notes: { purpose: "Show notes", runs: "screen", uses } } }).notes!;
 
     it("gets the only one there is, whatever its name", () => {
-        const planned = plan(gateWithNotes(), { id: "notes.tags" }, { id: "notes.list", tier: "count" });
-        assert.deepEqual(planned.manifest.capabilities.map(({ tier }) => tier), ["names", "count"]);
+        const planned = plan(gateWithNotes(), { "notes.tags": {}, "notes.list": { tier: "count" } });
+        assert.deepEqual(planned.manifest.uses, { "notes.tags": { tier: "names" }, "notes.list": { tier: "count" } });
     });
 
     it("has to choose where there are more, and hears of all of them at once", () => {
         const gate = gateWithNotes();
-        const grants = [{ id: "notes.list" }, { id: "notes.tags" }, { id: "notes.fnd" }, { id: "notes.find" }];
-        assert.throws(() => plan(gate, ...grants), {
+        const uses = { "notes.list": {}, "notes.tags": {}, "notes.fnd": {}, "notes.find": {} };
+        assert.throws(() => plan(gate, uses), {
             message: [
-                LIST_QUESTION,
+                `notes: ${LIST_QUESTION}`,
                 'Capability "notes.fnd" is not registered in the daemon',
                 LIST_QUESTION.replace("notes.list", "notes.find"),
             ].join("\n"),
         });
-        assert.equal(gate.getApp("notes"), undefined);
+        assert.equal(gate.getUnit("notes"), undefined);
     });
 
     it("still hears what else is wrong with a plan", () => {
         const gate = gateWithNotes();
-        for (const wrong of [null, "notes", {}, { capabilities: {} }, { capabilities: [null] }]) {
-            assert.throws(() => gate.planApp(wrong), { name: "ZodError" }, JSON.stringify(wrong));
+        for (const wrong of [null, "notes", {}, { units: [] }]) {
+            assert.throws(() => gate.planUnits(wrong), { name: "ZodError" }, JSON.stringify(wrong));
         }
-        assert.throws(() => plan(gate, { id: "notes.tags", channel: "agent" }), /Unrecognized key.*channel/);
+        for (const wrong of [null, "notes", {}, { uses: [] }, { uses: { "notes.tags": null } }]) {
+            assert.throws(() => gate.planUnits({ units: { notes: wrong } }), { name: "UnitError" }, JSON.stringify(wrong));
+        }
+        assert.throws(() => plan(gate, { "notes.tags": { channel: "agent" } }), /Unrecognized key.*channel/);
     });
 
     it("has to choose for its own calls too, before the user is asked anything", async () => {
@@ -497,61 +466,35 @@ describe("an agent that names no tier", () => {
     });
 });
 
-describe("the ID of an application", () => {
-    function gateWithStore(t: TestContext) {
+describe("the ID of a unit", () => {
+    const plan = (gate: WycoGate, ...ids: string[]) =>
+        gate.planUnits({ units: Object.fromEntries(ids.map((id) => [id, view()])) });
+
+    it("can't be taken for that of another, in code or as the name of a folder", (t) => {
         const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wyco-ids-"));
         t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-
         const open = () => {
-            const gate = new WycoGate({ store: new DiskAppStore(dir) });
-            gate.registry.register(capability("notes.list"), async () => []);
+            const gate = new WycoGate({ store: new DiskUnitStore(dir) });
             gate.hydrateFromStore();
             return gate;
         };
-        return { open, dir };
-    }
+        install(open(), { "home-nas": view() });
 
-    const plan = (gate: WycoGate, id: string) => gate.planApp(manifest(id, { id: "notes.list", tier: "full" }));
-
-    it("cannot be one that another app's folder would hide", (t) => {
-        const { open } = gateWithStore(t);
         const gate = open();
-        plan(gate, "home_nas");
-        submitStub(gate, "home_nas");
-        gate.approveApp("home_nas");
-
-        assert.throws(() => plan(gate, "home/nas"), /letters, digits/);
-        assert.throws(() => plan(gate, "Home_NAS"), /too close to "home_nas"/);
-        assert.equal(open().getApp("home_nas")?.active?.manifest.id, "home_nas");
+        assert.ok(gate.getUnit("home-nas")?.active);
+        for (const id of ["Home-NAS", "home_nas", "homeNas"]) {
+            assert.throws(() => plan(gate, id), /too close to "home-nas"/, id);
+        }
+        assert.throws(() => plan(gate, "a-b", "a_b"), /too close/);
     });
 
-    it("must be safe as the name of a folder", (t) => {
-        const { open } = gateWithStore(t);
-        const gate = open();
-        for (const id of ["..", ".hidden", "a b", "é", "a\\b", "x".repeat(101)]) {
-            assert.throws(() => plan(gate, id), /letters, digits/, id);
+    it("is safe as the name of a folder, and is never one of a source's capability", () => {
+        const gate = new WycoGate();
+        for (const id of ["..", ".hidden", "a b", "é", "a\\b", "a/b", "7", "nas.shares", "x".repeat(65)]) {
+            assert.throws(() => plan(gate, id), id);
         }
-        for (const id of ["app_nas_control_v1", "home-nas.2", "7"]) {
+        for (const id of ["app_nas_control_v1", "home-nas-2", "x".repeat(64)]) {
             assert.doesNotThrow(() => plan(gate, id), id);
         }
-    });
-
-    it("keeps working for an app that already has another kind", (t) => {
-        const { open, dir } = gateWithStore(t);
-        const store = new DiskAppStore(dir);
-        const old = manifest("home/nas", { id: "notes.list", tier: "full" }) as never;
-        store.saveApp({
-            id: "home/nas",
-            lifecycle: "approved",
-            plannedManifest: old,
-            frozenManifest: old,
-            props: {},
-            sources: { view: "export default () => null" },
-            updated_at: 1,
-        });
-
-        const gate = open();
-        assert.doesNotThrow(() => plan(gate, "home/nas"));
-        assert.throws(() => plan(gate, "home_nas"), /too close to "home\/nas"/);
     });
 });

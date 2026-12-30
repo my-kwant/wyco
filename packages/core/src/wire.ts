@@ -21,14 +21,6 @@ const InvokeFrameSchema = z
     })
     .strict();
 
-const SubscribeStreamFrameSchema = z
-    .object({
-        type: z.literal("subscribe_stream"),
-        req_id: z.string().min(1),
-        stream_id: z.string().min(1),
-    })
-    .strict();
-
 const CancelFrameSchema = z
     .object({
         type: z.literal("cancel"),
@@ -53,7 +45,6 @@ const NotifyFrameSchema = z
 
 export const ClientFrameSchema = z.discriminatedUnion("type", [
     InvokeFrameSchema,
-    SubscribeStreamFrameSchema,
     CancelFrameSchema,
     EmitFrameSchema,
     NotifyFrameSchema,

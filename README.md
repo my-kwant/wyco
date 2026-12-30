@@ -2,7 +2,7 @@
 
 > _"with your consent, obviously"_ — a local-first consent boundary and persistent software layer for AI agents.
 
-See [docs/design.md](docs/design.md) for the locked v1 architecture specification: the consent boundary, disclosure tiers, input constraints, two-layer `Signal<T>` / vanilla RxJS+React runtime, agent release policy, application DIFC, and NAS Demo roadmap.
+See [docs/design.md](docs/design.md) for the locked v1 architecture specification: the consent boundary, disclosure tiers, input constraints, two-layer `Signal<T>` / vanilla RxJS+React runtime, agent release policy, information-flow rules, and NAS Demo roadmap. [docs/remodel.md](docs/remodel.md) says where it is going: apps made of units that can use each other.
 
 ## Workspace Layout
 
@@ -13,12 +13,13 @@ wyco/
 ├── tsconfig.base.json    # Shared strict ESM TypeScript config
 ├── docs/
 │   ├── current-state.md  # What the code does today, and where it pulls against itself
-│   └── design.md         # Locked v1 architecture specification
+│   ├── design.md         # Locked v1 architecture specification
+│   └── remodel.md        # Units, environments and runs: what is being built now, with measurements
 ├── apps/
 │   ├── daemon/           # @wyco/daemon — Decides, stores, builds and runs. In src/:
 │   │   ├── http/         #   Who is calling, the routes, the shell's page
 │   │   ├── gate/         #   What may be reached: approvals, labels, tiers, limits, the log
-│   │   ├── apps/         #   Installed apps: revisions, sessions, submissions, programs
+│   │   ├── units/        #   Installed units: revisions, sessions, submissions, programs
 │   │   ├── sources/      #   wyco.yaml, MCP servers and their keys
 │   │   ├── build/        #   Types for agents, and compiling what they write
 │   │   └── preview/      #   Opening a view with made-up data to see whether it works
@@ -26,7 +27,7 @@ wyco/
 │   └── web-ui/           # @wyco/web-ui — Trusted Shell + sandboxed iframe host (M5)
 ├── examples/             # Sources to try: a mock NAS, weather, search, finance, the host
 └── packages/
-    ├── core/             # @wyco/core — Canonical Zod contracts, Signal<T>, wyco.json, wire frames
+    ├── core/             # @wyco/core — Canonical Zod contracts, Signal<T>, manifests, wire frames
     ├── evals/            # @wyco/evals — Local/remote LLM authoring benchmark suite
     └── sdk/              # @wyco/sdk — Writing sources with request, stream and fire
 ```
@@ -37,7 +38,7 @@ All packages are ESM (`"type": "module"`), compiled with `tsc` to `dist/`, and c
 
 - **Node.js ≥ 22.6** (native TypeScript type-stripping and built-in `node --test`)
 - **pnpm 12.30.1** (pinned via `packageManager` in root `package.json`)
-- **Deno** (required for M4 `--deny-all` watcher workers)
+- **Deno** (runs background programs, without any permission)
 - **Chrome or Chromium** (optional — lets agents see whether a view they wrote works. Set `WYCO_BROWSER` if it is not on your `PATH`)
 - **[Task](https://taskfile.dev)** (optional — root `package.json` scripts mirror every task with plain `pnpm`)
 
@@ -73,7 +74,7 @@ Three things that look like other problems:
 
 ```sh
 pnpm eval
-WYCO_EVAL_BASE_URL=http://127.0.0.1:8080/v1 WYCO_EVAL_TASKS=plan-nas-dashboard,watcher-nas-alerts pnpm eval
+WYCO_EVAL_BASE_URL=http://127.0.0.1:8080/v1 WYCO_EVAL_TASKS=plan-nas-dashboard,program-nas-alerts pnpm eval
 ```
 
 JSON reports are written to `packages/evals/results/` (gitignored).
@@ -180,18 +181,44 @@ Either way, a source receives only the keys it lists, plus basics: `PATH`, home 
 
 This keeps keys from being passed around, but it is not a sandbox: a source runs as your OS user and can read your files. A password inside `HTTP_PROXY` reaches every source.
 
-## Writing Views
+## Units
 
-Agents are told what an app can be, and where it appears, when they connect. Once a plan is accepted, `wyco.plan_app` answers with a `guide` for each component the app has, and `wyco.get_app` does the same for an existing app. The rules for views are in [`packages/core/src/view.ts`](packages/core/src/view.ts), and everything else is in [`apps/mcp-server/src/guidance.ts`](apps/mcp-server/src/guidance.ts).
+An app is made of **units**. Each is one piece of code with a manifest that lists all it may use, and you approve each one once:
+
+```json
+{
+  "units": {
+    "hot-shares": {
+      "purpose": "Shares that are nearly full",
+      "runs": "background",
+      "uses": { "nas.shares.list": { "tier": "metadata_only" } },
+      "output": { "shape": "stream", "schema": { "type": "array", "items": { "type": "string" } } }
+    },
+    "nas-overview": {
+      "purpose": "Show which shares need attention",
+      "runs": "screen",
+      "uses": { "hot-shares": { "tier": "full" } }
+    }
+  }
+}
+```
+
+- `runs: "screen"` is a React view. `runs: "background"` is an RxJS program, which runs while a view uses it, or for as long as you switch it on.
+- **A unit uses another one like any capability.** `nas-overview` calls `hotShares()` from `@wyco/units`, and a second view can use the same program without your approving that again.
+- Units that need each other are approved with one click. If something a unit uses changes or is removed, the unit pauses.
+
+Agents are told what a unit can be, and where it appears, when they connect. Once a plan is accepted, `wyco.plan_units` answers with a `guide` for each unit, and `wyco.get_unit` does the same for an existing one. The rules for views are in [`packages/core/src/view.ts`](packages/core/src/view.ts), and everything else is in [`apps/mcp-server/src/guidance.ts`](apps/mcp-server/src/guidance.ts).
+
+### Writing Views
 
 - A view is **one tile in the workspace**, usually 396 to 636px wide. `sm:` and `md:` go by the tile's width, so most tiles never reach them. The class `grid` fits its columns to the space. These sizes come from [`packages/core/src/shell.ts`](packages/core/src/shell.ts), which the shell uses too.
 - Plain HTML elements are already styled, in light and dark.
 - **Recharts** draws charts: `import { LineChart } from "recharts"`. Only views that use it carry it.
 - **Tailwind** classes work in `className`, but its colours are only wyco's own: `bg-surface`, `text-muted`, `border-line`, `text-good`. A class with no effect is reported as a warning.
 
-When an agent submits a view, wyco opens it in a hidden browser with made-up data and tells the agent what it shows: visible text, how much is drawn, and any problems, such as errors, a blank view, a chart without data, ignored props, unreadable text, text over other text, or columns that never appear. It opens the view in a tile of usual size, and then makes it narrower. Sources are never called and your data is never read. The report is advice and does not block the view. Without a browser it says `not_checked`.
+When an agent submits a view, wyco opens it in a hidden browser with made-up data and tells the agent what it shows: visible text, how much is drawn, and any problems, such as errors, a blank view, a chart without data, ignored input, unreadable text, text over other text, or columns that never appear. It opens the view in a tile of usual size, and then makes it narrower. Sources are never called and your data is never read. A view that shows nothing, stops responding or leaves its page is refused. Everything else in the report is advice. Without a browser it says `not_checked`.
 
-### Developing the Trusted Shell
+## Developing the Trusted Shell
 
 Vite proxies to the daemon, which must be told to accept the dev origin:
 
@@ -229,7 +256,7 @@ servers:
     private: true
 ```
 
-An app that can read private data asks you before every call that leaves this computer, searches included. An app that can read what others wrote (`untrusted`) asks you before every change. Its background program can't ask, so such a call fails there.
+An app that can read private data asks you before every call that leaves this computer, searches included. An app that can read what others wrote (`untrusted`) asks you before every change. A background program can't ask, so such a call fails there. What an app gets from another one counts as everything that the other can read.
 
 Until you answer, a third-party source counts as private. `private: false` stops the first kind of question, so use it only for sources with nothing private in them. Changes still ask.
 
@@ -259,3 +286,5 @@ An agent with shell access running as your OS user may still be able to read wyc
 - **M6.6 (Shell Workspace, Inbox, Disclosure Views, Weather/Host/Brave Sources):** Done
 - **M6.7 (View Toolkit — Recharts, Tailwind, Render Check):** Done
 - **M7 (Application Revisions & Trace):** Done — safe updates, declining, the list of updates, sessions and the trace. Restoring and comparing versions are follow-ups. See the [change log](CHANGELOG.md)
+- **M7.5 (Environments):** Done, with follow-ups
+- **Remodel (units instead of apps, before M8):** In progress. See [remodel.md](docs/remodel.md#step-2-planned)

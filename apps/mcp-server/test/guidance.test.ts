@@ -23,17 +23,17 @@ async function call(frontend: WycoMcpFrontend, name: string, args: object): Prom
 }
 
 describe("What agents are told", () => {
-    it("explains the components and the workspace before the agent plans", async () => {
+    it("explains the units and the workspace before the agent plans", async () => {
         const { instructions } = await ask(frontendAnswering({}), "initialize");
 
-        assert.match(instructions, /view\.tsx/);
-        assert.match(instructions, /watcher\.ts/);
+        assert.match(instructions, /`screen`/);
+        assert.match(instructions, /`background`/);
         assert.match(instructions, /tile/);
         assert.ok(instructions.length <= MAX_DESCRIPTION_LENGTH, `${instructions.length} characters`);
 
         const [firstParagraph] = instructions.split("\n\n");
         assert.ok(firstParagraph.length <= MAX_SUMMARY_LENGTH, `${firstParagraph.length} characters`);
-        for (const tool of ["list_apps", "catalogue", "plan_app", "submit_source"]) {
+        for (const tool of ["list_units", "catalogue", "plan_units", "submit_source"]) {
             assert.ok(firstParagraph.includes(`wyco.${tool}`), tool);
         }
     });
@@ -81,26 +81,59 @@ describe("What agents are told", () => {
         }
     });
 
-    it("sends a guide for each component the app has, and no other", async () => {
-        const answerFor = (components: object) =>
-            call(frontendAnswering({ manifest: { id: "a", components } }), "wyco.plan_app", {});
+    it("sends each planned unit with a guide for what it is", async () => {
+        const units = {
+            panel: { manifest: { runs: "screen", uses: {} } },
+            follower: { manifest: { runs: "screen", uses: { "hot-shares": { tier: "full" } } } },
+            "hot-shares": { manifest: { runs: "background", uses: { "nas.shares": { tier: "full" } } } },
+        };
+        const planned = await call(frontendAnswering({ units }), "wyco.plan_units", {});
+        const guideOf = (id: string) => planned.units[id].guide.join("\n");
 
-        const viewOnly = await answerFor({ view: {} });
-        assert.deepEqual(Object.keys(viewOnly.guide), ["view"]);
-        assert.doesNotMatch(viewOnly.guide.view.join("\n"), /watcher\$/);
-
-        const both = await answerFor({ view: { allowed_streams: ["watcher"] }, watcher: { output_schema: {} } });
-        assert.deepEqual(Object.keys(both.guide), ["view", "watcher"]);
-        assert.match(both.guide.view.join("\n"), /usually 396 to 636px wide/);
-        assert.match(both.guide.view.join("\n"), /watcher\$/);
+        assert.match(guideOf("panel"), /usually 396 to 636px wide/);
+        assert.doesNotMatch(guideOf("panel"), /@wyco\/units/);
+        assert.match(guideOf("follower"), /usually 396 to 636px wide/);
+        assert.match(guideOf("follower"), /@wyco\/units/);
+        assert.match(guideOf("hot-shares"), /returns an RxJS Observable/);
+        assert.doesNotMatch(guideOf("hot-shares"), /@wyco\/units|px wide/);
     });
 
-    it("sends the guide with an existing app too, and none with an error", async () => {
-        const existing = frontendAnswering({ id: "a", manifest: { id: "a", components: { view: {} } } });
-        assert.ok((await call(existing, "wyco.get_app", { app_id: "a" })).guide.view.length > 0);
+    it("names the units that the user has to approve", async () => {
+        const submit = (updates: Record<string, string>) => {
+            const units = Object.entries(updates).map(([id, update]) => [id, { update }]);
+            const answer = { ok: true, units: Object.fromEntries(units) };
+            return call(frontendAnswering(answer), "wyco.submit_source", { unit_id: "panel", source: "" });
+        };
 
-        const refused = await call(frontendAnswering({ error: "Unknown tier" }, 400), "wyco.plan_app", {});
+        const waiting = await submit({ panel: "active", "hot-shares": "awaiting_approval" });
+        assert.match(waiting.next_step, /approve hot-shares in/);
+        assert.match((await submit({ panel: "active" })).next_step, /need no approval/);
+    });
+
+    it("submits one unit, and others that have to change with it", async () => {
+        const bodies: any[] = [];
+        const frontend = new WycoMcpFrontend({
+            daemonUrl: "http://127.0.0.1:3000",
+            agentToken: "test-token",
+            fetchImpl: (async (url: string, init?: RequestInit) => {
+                if (url.endsWith("/units/source")) bodies.push(JSON.parse(String(init?.body)));
+                return new Response(JSON.stringify({ ok: true, units: {} }));
+            }) as typeof fetch,
+        });
+        const panel = { source: "panel code", input: { days: 7 } };
+        const shares = { source: "shares code" };
+        await call(frontend, "wyco.submit_source", { unit_id: "panel", ...panel });
+        await call(frontend, "wyco.submit_source", { unit_id: "panel", ...panel, with: { "hot-shares": shares } });
+
+        assert.deepEqual(bodies.map(({ units }) => units), [{ panel }, { panel, "hot-shares": shares }]);
+    });
+
+    it("sends the guide with an existing unit too, and none with an error", async () => {
+        const existing = frontendAnswering({ id: "a", manifest: { runs: "screen", uses: {} } });
+        assert.ok((await call(existing, "wyco.get_unit", { unit_id: "a" })).guide.length > 0);
+
+        const refused = await call(frontendAnswering({ error: "Unknown tier" }, 400), "wyco.plan_units", {});
         assert.equal(refused.error, "Unknown tier");
-        assert.ok(!("guide" in refused));
+        assert.ok(!("units" in refused));
     });
 });

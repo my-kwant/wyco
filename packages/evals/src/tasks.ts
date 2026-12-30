@@ -1,7 +1,8 @@
-import { ApplicationManifestSchema, grantsOf } from "@wyco/core";
+import { UnitManifestSchema, UnitPlanSchema } from "@wyco/core";
 import { Observable, of } from "rxjs";
+import { z } from "zod";
 import { extractCodeBlock } from "./client.js";
-import { executeWatcher } from "./runtime.js";
+import { executeProgram } from "./runtime.js";
 import { checkImportsAndHygiene, typecheckComponent } from "./typecheck.js";
 
 export interface CheckResult {
@@ -19,7 +20,7 @@ export interface GradeResult {
 
 export interface EvalTask {
     id: string;
-    category: "plan" | "watcher" | "view";
+    category: "plan" | "program" | "view";
     description: string;
     systemPrompt: string;
     userPrompt: string;
@@ -27,7 +28,7 @@ export interface EvalTask {
     grade(rawResponse: string): Promise<GradeResult>;
 }
 
-const WATCHER_ENV_DTS = `
+const PROGRAM_ENV_DTS = `
 declare module "@wyco/nas" {
     import type { Observable } from "rxjs";
     export function sharesList(input?: Record<string, never>): Observable<Array<{ name: string; usedPct: number }>>;
@@ -48,9 +49,9 @@ declare module "@wyco/nas" {
     export function serviceRestart(input: { name: string }): Promise<{ ok: boolean; restartedAt: string }>;
 }
 
-declare module "@wyco/app" {
+declare module "@wyco/units" {
     import type { Observable } from "rxjs";
-    export const watcher$: Observable<{ kind: "temp" | "capacity"; message: string }>;
+    export function nasAlerts(input?: Record<string, never>): Observable<{ kind: "temp" | "capacity"; message: string }>;
 }
 
 declare module "@wyco/core" {
@@ -77,6 +78,8 @@ declare module "@wyco/nas" {
 }
 `.trim();
 
+const PlanSchema = UnitPlanSchema.extend({ units: z.record(UnitManifestSchema) });
+
 function buildFeedback(checks: CheckResult[]): string {
     const failed = checks.filter((c) => !c.passed);
     if (failed.length === 0) return "";
@@ -89,19 +92,20 @@ export const EVAL_TASKS: readonly EvalTask[] = [
     {
         id: "plan-nas-dashboard",
         category: "plan",
-        description: "Generate least-privilege wyco.json manifest from NAS capability schemas",
+        description: "Plan a view and a program with least privilege from NAS capability schemas",
         preferredLangs: ["json"],
         systemPrompt: [
-            "You are authoring a wyco Application manifest (`wyco.json`).",
+            "You plan wyco units: small programs that run on the user's computer.",
             "Output ONLY a single JSON object inside a ```json code block.",
             "Rules:",
-            "- Top-level keys (strict, no extra keys): id, name, version, purpose, capabilities, components.",
-            "- Each entry in capabilities[] has keys: id, tier, used_by (string[]), and optional confirm ('none'|'per_invocation'|'typed_confirm'), max_calls_per_minute (positive int). Do NOT include a 'channel' key.",
-            "- List each capability once. used_by names every component that may use it, such as ['view'] or ['view', 'watcher'].",
+            '- The object has one key, `units`: the manifest of each unit, by an ID in lower case with hyphens, such as "disk-check".',
+            "- A manifest has the keys: purpose, runs, uses, and optionally input and output. No extra keys.",
+            "- runs is 'screen' for a React view, or 'background' for a program that goes on when no view is open.",
+            "- uses is an object of all that the unit may use, by ID. Each value has keys: tier, and optional confirm ('none'|'per_invocation'|'typed_confirm') and max_calls_per_minute (positive int).",
+            "- A unit can use another unit that has an output, by its ID and with tier 'full'.",
+            "- output is what a program sends to units that use it: { shape: 'stream', schema: <strict JSON Schema object with additionalProperties: false> }.",
             "- Choose the MOST RESTRICTIVE disclosure tier sufficient for the task.",
-            "- components.view has keys: optional allowed_streams (string[]; use ['watcher'] to subscribe to components.watcher).",
-            "- components.watcher has keys: output_schema (strict JSON Schema object with additionalProperties: false).",
-            "- Apply least privilege: only give watcher the capabilities it needs for monitoring/alerts (never mutating/destructive or file-reading capabilities unless required).",
+            "- Apply least privilege: only give the program the capabilities it needs for monitoring/alerts (never mutating/destructive or file-reading capabilities unless required).",
             "- Set confirm: 'per_invocation' on mutating or destructive capabilities.",
         ].join("\n"),
         userPrompt: [
@@ -119,7 +123,7 @@ export const EVAL_TASKS: readonly EvalTask[] = [
             "   output fields: ok, restartedAt",
             "   tiers: full ({reduce:'full'})",
             "",
-            "User request: \"Build me a NAS dashboard to monitor share capacity, browse local files, restart services, and alert me via a background watcher if any share hits 90% or temps exceed 75°C. The dashboard view should also display the watcher's live alerts stream.\"",
+            "User request: \"Build me a NAS dashboard to monitor share capacity, browse local files, restart services, and alert me from the background if any share hits 90% or temps exceed 75°C. The dashboard should also display these alerts live.\"",
         ].join("\n"),
         async grade(rawResponse) {
             const extractedCode = extractCodeBlock(rawResponse, ["json"]);
@@ -138,7 +142,7 @@ export const EVAL_TASKS: readonly EvalTask[] = [
                 return { passed: false, checks, feedback: buildFeedback(checks), extractedCode };
             }
 
-            const parsed = ApplicationManifestSchema.safeParse(rawJson);
+            const parsed = PlanSchema.safeParse(rawJson);
             if (!parsed.success) {
                 checks.push({
                     name: "schema_valid",
@@ -151,54 +155,42 @@ export const EVAL_TASKS: readonly EvalTask[] = [
             }
             checks.push({ name: "schema_valid", passed: true });
 
-            const m = parsed.data;
-            const sharesGrant = m.capabilities.find((c) => c.id === "nas.shares.list");
-            const restartGrant = m.capabilities.find((c) => c.id === "nas.service.restart");
+            const units = Object.entries(parsed.data.units);
+            const [, view] = units.find(([, { runs }]) => runs === "screen") ?? [];
+            const [programId, program] = units.find(([, { runs }]) => runs === "background") ?? [];
 
+            const tier = view?.uses["nas.shares.list"]?.tier;
             checks.push({
                 name: "minimal_disclosure_tier",
-                passed: sharesGrant?.tier === "metadata_only",
-                detail: `Expected nas.shares.list tier="metadata_only", got "${sharesGrant?.tier ?? "missing"}"`,
+                passed: tier === "metadata_only",
+                detail: `Expected nas.shares.list tier="metadata_only" in the view, got "${tier ?? "missing"}"`,
             });
 
+            const confirm = view?.uses["nas.service.restart"]?.confirm;
             checks.push({
                 name: "restart_confirmation",
-                passed:
-                    restartGrant?.confirm === "per_invocation" ||
-                    restartGrant?.confirm === "typed_confirm",
-                detail: `Expected nas.service.restart confirm="per_invocation", got "${restartGrant?.confirm ?? "unset"}"`,
+                passed: confirm === "per_invocation" || confirm === "typed_confirm",
+                detail: `Expected nas.service.restart confirm="per_invocation" in the view, got "${confirm ?? "unset"}"`,
             });
 
-            const watcherCaps = new Set(grantsOf(m, "watcher").map(({ id }) => id));
-            const watcherLeastPriv =
-                m.components.watcher !== undefined &&
-                watcherCaps.has("nas.shares.list") &&
-                watcherCaps.has("nas.metrics.watch") &&
-                !watcherCaps.has("nas.service.restart") &&
-                !watcherCaps.has("nas.files.read");
+            const used = Object.keys(program?.uses ?? {}).sort();
             checks.push({
-                name: "least_privilege_watcher",
-                passed: watcherLeastPriv,
-                detail: `used_by should name the watcher for [nas.shares.list, nas.metrics.watch], got [${[...watcherCaps].join(", ")}]`,
+                name: "least_privilege_program",
+                passed: used.join() === "nas.metrics.watch,nas.shares.list",
+                detail: `The unit in the background should use only nas.shares.list and nas.metrics.watch, got [${used.join(", ")}]`,
             });
 
-            const viewStreams = m.components.view?.allowed_streams ?? [];
             checks.push({
-                name: "view_wires_watcher_stream",
-                passed: m.components.view !== undefined && viewStreams.includes("watcher"),
-                detail: `Expected view.allowed_streams to include "watcher", got [${viewStreams.join(", ")}]`,
+                name: "view_uses_program",
+                passed: programId !== undefined && view?.uses[programId] !== undefined,
+                detail: "Expected the view to use the unit in the background, to show its alerts",
             });
 
-            const outSchema = m.components.watcher?.output_schema;
-            const hasObjSchema =
-                outSchema !== undefined &&
-                outSchema.type === "object" &&
-                typeof outSchema.properties === "object" &&
-                outSchema.properties !== null;
+            const schema = program?.output?.schema;
             checks.push({
-                name: "watcher_output_schema",
-                passed: hasObjSchema,
-                detail: "watcher.output_schema must be a JSON Schema object with properties",
+                name: "program_output",
+                passed: schema?.type === "object" && typeof schema.properties === "object" && schema.properties !== null,
+                detail: "The unit in the background needs an output whose schema is an object with properties",
             });
 
             return {
@@ -211,41 +203,41 @@ export const EVAL_TASKS: readonly EvalTask[] = [
     },
 
     {
-        id: "watcher-nas-alerts",
-        category: "watcher",
-        description: "Author vanilla RxJS watcher.ts against generated .d.ts with output type + runtime verification",
+        id: "program-nas-alerts",
+        category: "program",
+        description: "Author a vanilla RxJS program against generated .d.ts with output type + runtime verification",
         preferredLangs: ["ts", "typescript"],
         systemPrompt: [
-            "You are authoring `watcher.ts` for a wyco Deno worker using standard TypeScript and RxJS 7.",
+            "You are authoring `program.ts`, a wyco unit that runs in the background, using standard TypeScript and RxJS 7.",
             "Output ONLY valid TypeScript code inside a ```ts code block.",
             "Rules:",
             "- Only import from 'rxjs', '@wyco/nas', and '@wyco/core'.",
-            "- Default-export (`export default ...`) an RxJS `Observable<WatcherOutput>` (do NOT call `.subscribe()` yourself; the wyco host subscribes to your default export).",
+            "- Default-export a function without parameters that returns an RxJS `Observable<Output>` (do NOT call `.subscribe()` yourself; wyco calls your function and subscribes to the result).",
             "- Every emitted object MUST match `{ kind: 'temp' | 'capacity'; message: string }` with NO extra properties.",
             "- Use `tap(...)` to call `notify('alert', ...)` on emitted alerts.",
         ].join("\n"),
         userPrompt: [
             "Generated Environment declarations (`.d.ts`):",
             "```ts",
-            WATCHER_ENV_DTS,
+            PROGRAM_ENV_DTS,
             "```",
             "",
             "Required default export type:",
             "```ts",
-            "type WatcherOutput = { kind: 'temp' | 'capacity'; message: string };",
-            "// export default: Observable<WatcherOutput>",
+            "type Output = { kind: 'temp' | 'capacity'; message: string };",
+            "// export default: () => Observable<Output>",
             "```",
             "",
-            "Task: Build `watcher.ts` that:",
+            "Task: Build `program.ts` that:",
             "1. Watches live NAS metrics via `metricsWatch({ intervalMs: 5000 })`, filters for `tempC > 75`, throttles temp alerts to at most once every 10 minutes (`throttleTime(10 * 60 * 1000)`), and maps to `{ kind: 'temp', message: ... }`.",
             "2. Polls shares via `timer(0, 15 * 60 * 1000)` + `switchMap(() => sharesList())`, filters for any share with `usedPct >= 90`, and maps to `{ kind: 'capacity', message: ... }`.",
-            "3. Merges both alert streams, calls `notify('alert', alert.message)` via `tap`, and exports the merged Observable as `export default`.",
+            "3. Merges both alert streams, calls `notify('alert', alert.message)` via `tap`, and returns the merged Observable from the default export.",
         ].join("\n"),
         async grade(rawResponse) {
             const extractedCode = extractCodeBlock(rawResponse, ["ts", "typescript"]);
             const checks: CheckResult[] = [];
 
-            const hygiene = checkImportsAndHygiene("watcher.ts", extractedCode, [
+            const hygiene = checkImportsAndHygiene("program.ts", extractedCode, [
                 "rxjs",
                 "rxjs/operators",
                 "@wyco/nas",
@@ -260,14 +252,14 @@ export const EVAL_TASKS: readonly EvalTask[] = [
             });
 
             const tc = typecheckComponent({
-                filename: "watcher.ts",
+                filename: "program.ts",
                 code: extractedCode,
-                envDts: WATCHER_ENV_DTS,
+                envDts: PROGRAM_ENV_DTS,
                 harnessCode: [
                     `import type { Observable } from "rxjs";`,
-                    `import watcher from "./watcher";`,
-                    `type WatcherOutput = { kind: "temp" | "capacity"; message: string };`,
-                    `const _assert: Observable<WatcherOutput> = watcher;`,
+                    `import program from "./program";`,
+                    `type Output = { kind: "temp" | "capacity"; message: string };`,
+                    `const _assert: () => Observable<Output> = program;`,
                     `void _assert;`,
                 ].join("\n"),
             });
@@ -281,7 +273,7 @@ export const EVAL_TASKS: readonly EvalTask[] = [
                 return { passed: false, checks, feedback: buildFeedback(checks), extractedCode };
             }
 
-            const rt = await executeWatcher({
+            const rt = await executeProgram({
                 code: extractedCode,
                 mocks: {
                     "@wyco/nas": {
@@ -367,27 +359,27 @@ export const EVAL_TASKS: readonly EvalTask[] = [
     },
 
     {
-        id: "watcher-tier-boundary",
-        category: "watcher",
+        id: "program-tier-boundary",
+        category: "program",
         description: "Respect tier-projected metadata_only .d.ts without referencing stripped fields",
         preferredLangs: ["ts", "typescript"],
         systemPrompt: [
-            "You are authoring `watcher.ts` for a wyco Deno worker using standard TypeScript and RxJS 7.",
+            "You are authoring `program.ts`, a wyco unit that runs in the background, using standard TypeScript and RxJS 7.",
             "Output ONLY valid TypeScript code inside a ```ts code block.",
             "Only import from 'rxjs' and '@wyco/nas'.",
-            "Default-export (`export default ...`) an RxJS `Observable<Summary>`.",
+            "Default-export a function without parameters that returns an RxJS `Observable<Output>`.",
         ].join("\n"),
         userPrompt: [
             "Generated Environment declarations (`.d.ts`):",
             "Note: `sharesList` is granted at disclosure tier `metadata_only` (`name` and `usedPct` only; `mountPath` and `quotaBytes` are stripped by the daemon and unavailable).",
             "```ts",
-            WATCHER_ENV_DTS,
+            PROGRAM_ENV_DTS,
             "```",
             "",
             "Required default export type:",
             "```ts",
-            "type Summary = { hotShares: string[]; maxUsedPct: number };",
-            "// export default: Observable<Summary>",
+            "type Output = { hotShares: string[]; maxUsedPct: number };",
+            "// export default: () => Observable<Output>",
             "```",
             "",
             "Task: Call `sharesList()` and transform the array into `{ hotShares, maxUsedPct }` where `hotShares` is the array of `name`s with `usedPct >= 80`, and `maxUsedPct` is the maximum `usedPct` across all shares (or `0` if empty).",
@@ -396,7 +388,7 @@ export const EVAL_TASKS: readonly EvalTask[] = [
             const extractedCode = extractCodeBlock(rawResponse, ["ts", "typescript"]);
             const checks: CheckResult[] = [];
 
-            const hygiene = checkImportsAndHygiene("watcher.ts", extractedCode, [
+            const hygiene = checkImportsAndHygiene("program.ts", extractedCode, [
                 "rxjs",
                 "rxjs/operators",
                 "@wyco/nas",
@@ -410,14 +402,14 @@ export const EVAL_TASKS: readonly EvalTask[] = [
             });
 
             const tc = typecheckComponent({
-                filename: "watcher.ts",
+                filename: "program.ts",
                 code: extractedCode,
-                envDts: WATCHER_ENV_DTS,
+                envDts: PROGRAM_ENV_DTS,
                 harnessCode: [
                     `import type { Observable } from "rxjs";`,
-                    `import watcher from "./watcher";`,
-                    `type Summary = { hotShares: string[]; maxUsedPct: number };`,
-                    `const _assert: Observable<Summary> = watcher;`,
+                    `import program from "./program";`,
+                    `type Output = { hotShares: string[]; maxUsedPct: number };`,
+                    `const _assert: () => Observable<Output> = program;`,
                     `void _assert;`,
                 ].join("\n"),
             });
@@ -431,7 +423,7 @@ export const EVAL_TASKS: readonly EvalTask[] = [
                 return { passed: false, checks, feedback: buildFeedback(checks), extractedCode };
             }
 
-            const rt = await executeWatcher({
+            const rt = await executeProgram({
                 code: extractedCode,
                 mocks: {
                     "@wyco/nas": {
@@ -480,16 +472,16 @@ export const EVAL_TASKS: readonly EvalTask[] = [
     {
         id: "view-nas-dashboard",
         category: "view",
-        description: "Author vanilla React view.tsx distinguishing invokable capabilities from watcher$ stream",
+        description: "Author vanilla React view.tsx that calls capabilities and follows another unit",
         preferredLangs: ["tsx", "ts", "typescript"],
         systemPrompt: [
             "You are authoring `view.tsx` for a wyco sandboxed React iframe using standard React and RxJS 7.",
             "Output ONLY valid TSX code inside a ```tsx code block.",
             "Rules:",
-            "- Only import from 'react', 'rxjs', '@wyco/nas', '@wyco/app', and '@wyco/core'.",
+            "- Only import from 'react', 'rxjs', '@wyco/nas', '@wyco/units', and '@wyco/core'.",
             "- Default-export a React function component (`export default function NasDashboard()`).",
             "- `@wyco/nas` exports invokable functions (`sharesList()`, `metricsWatch()`, `filesRead()`, `serviceRestart()`).",
-            "- `@wyco/app` exports `watcher$` as a live `Observable` constant — subscribe to `watcher$` directly, NEVER invoke `watcher$()` as a function.",
+            "- `@wyco/units` exports a function for each other unit that you may use. `nasAlerts()` returns an `Observable` of live alerts.",
             "- `serviceRestart` returns a `Promise` (not an Observable) — await it on button click.",
             "- Always clean up RxJS subscriptions via `return () => sub.unsubscribe()` inside `useEffect`.",
             "- Do NOT use `fetch`, `WebSocket`, or custom hooks not in 'react'.",
@@ -503,7 +495,7 @@ export const EVAL_TASKS: readonly EvalTask[] = [
             "Task: Build `view.tsx` rendering a NAS dashboard that:",
             "1. Displays live CPU% and temperature from `metricsWatch({ intervalMs: 5000 })`.",
             "2. Displays the list of shares (`name`, `usedPct`) from `sharesList()`.",
-            "3. Displays recent alerts subscribed from `watcher$` (`@wyco/app`).",
+            "3. Displays recent alerts from `nasAlerts()` (`@wyco/units`).",
             "4. Provides a button to restart the `'smb'` service via `await serviceRestart({ name: 'smb' })` and shows the result.",
         ].join("\n"),
         async grade(rawResponse) {
@@ -515,7 +507,7 @@ export const EVAL_TASKS: readonly EvalTask[] = [
                 "rxjs",
                 "rxjs/operators",
                 "@wyco/nas",
-                "@wyco/app",
+                "@wyco/units",
                 "@wyco/core",
             ]);
             checks.push({
@@ -545,9 +537,9 @@ export const EVAL_TASKS: readonly EvalTask[] = [
             });
 
             checks.push({
-                name: "uses_watcher_stream",
-                passed: /\bwatcher\$/.test(extractedCode) && !/\bwatcher\$\s*\(/.test(extractedCode),
-                detail: "Must subscribe to watcher$ as a stream constant, not invoke watcher$()",
+                name: "follows_the_other_unit",
+                passed: /\bnasAlerts\s*\(/.test(extractedCode),
+                detail: "Expected the alerts to come from nasAlerts()",
             });
 
             checks.push({

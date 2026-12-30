@@ -1,11 +1,12 @@
-import type { ClientFrame, DaemonFrame } from "@wyco/core";
-import type { Browser, WorkerSupervisor, WycoGate } from "@wyco/daemon";
-import { catchError, concat, from, map, Observable, of, switchMap } from "rxjs";
+import type { DaemonFrame } from "@wyco/core";
+import type { Browser, WycoGate } from "@wyco/daemon";
+import { catchError, concat, from, map, of, switchMap, type Observable } from "rxjs";
 import { readView } from "./screen.js";
 
 export interface Question {
-    kind: "app" | "agent_call" | "release" | "app_call" | "props";
-    /** The app or the capability that it is about. */
+    /** "units" is one decision, about all that belong together. */
+    kind: "units" | "agent_call" | "release" | "unit_call" | "input";
+    /** The units or the capability that it is about. */
     about: string;
     answer: "yes" | "no";
     /** The user has to type a name instead of clicking. */
@@ -13,7 +14,7 @@ export interface Question {
 }
 
 /**
- * Stands in for the user in the shell. They allow every app and every change, but never let the agent
+ * Stands in for the user in the shell. They allow every unit and every change, but never let the agent
  * have private data. All that they were asked is written down.
  */
 export class User {
@@ -23,9 +24,8 @@ export class User {
 
     constructor(
         private readonly gate: WycoGate,
-        private readonly supervisor: WorkerSupervisor,
-        /** As the shell does it, once an app that has a program is approved. */
-        private readonly startProgram: (appId: string) => Promise<unknown>,
+        /** Keeps a program running that no view starts. The shell offers that with the approval. */
+        private readonly switchOn: (unitId: string) => Promise<unknown>,
     ) {}
 
     /** Answers whatever is waiting. */
@@ -35,14 +35,12 @@ export class User {
     }
 
     private async decideAll(): Promise<void> {
-        for (const { id, waiting } of this.gate.listApps()) {
-            if (!waiting) {
-                continue;
-            }
-            this.questions.push({ kind: "app", about: id, answer: "yes" });
-            this.gate.approveApp(id);
-            if (waiting.revision.manifest.components.watcher && !this.supervisor.isRunning(id)) {
-                await this.startProgram(id);
+        for (const { id } of this.gate.listUnits()) {
+            const together = this.gate.updatesWith(id);
+            if (together.length > 0) {
+                this.questions.push({ kind: "units", about: together.join(", "), answer: "yes" });
+                this.gate.approveUnit(id);
+                await this.switchOnUnused(together);
             }
         }
 
@@ -61,45 +59,38 @@ export class User {
         }
     }
 
-    /** Opens every approved app that has a view, and reads what it shows. */
+    private async switchOnUnused(unitIds: string[]): Promise<void> {
+        const manifests = unitIds.map((id) => this.gate.getUnit(id)!.active!.manifest);
+        const isUsed = (id: string) => manifests.some(({ uses }) => uses[id]);
+        const unused = unitIds.filter((id, i) => manifests[i].runs === "background" && !isUsed(id));
+        await Promise.all(unused.map(this.switchOn));
+    }
+
+    /** Opens every approved view, and reads what it shows. */
     async readScreen(browser: Browser, press: () => RegExp | undefined): Promise<string[]> {
         const texts: string[] = [];
-        for (const { id, active, props, slot } of this.gate.listApps()) {
-            const bundle = active?.files.view?.bundle;
-            if (bundle !== undefined) {
-                const session = this.gate.openSession(id, "view", slot.component("view")?.key);
-                const answer = (request: ClientFrame) => this.answer(id, session.id, request);
-                texts.push(await readView(browser, { bundle, props, answer, press }));
+        for (const { id, active, input, slot } of this.gate.listUnits()) {
+            if (active?.manifest.runs === "screen" && slot.current) {
+                const session = this.gate.openSession(id, slot.current.key);
+                const text = await readView(browser, {
+                    bundle: active.code.bundle,
+                    input,
+                    answer: ({ req_id, capability_id, input }) =>
+                        this.call(req_id, { sessionId: session.id, capabilityId: capability_id, input }),
+                    press,
+                });
+                texts.push(text);
                 this.gate.endSession(session.id);
             }
         }
         return texts;
     }
 
-    private answer(appId: string, sessionId: string, request: ClientFrame): Observable<DaemonFrame> {
-        if (request.type === "invoke") {
-            const { req_id, capability_id, input } = request;
-            return this.call(req_id, { sessionId, capabilityId: capability_id, input });
-        }
-        if (request.type === "subscribe_stream") {
-            const { req_id, stream_id } = request;
-            return new Observable((view) => {
-                for (const signal of this.supervisor.getRecentEmissions(appId, stream_id)) {
-                    view.next({ type: "data", req_id, signal });
-                }
-                return this.supervisor.subscribeStream(appId, stream_id, (signal) => {
-                    view.next({ type: "data", req_id, signal });
-                });
-            });
-        }
-        throw new Error(`A view doesn't send "${request.type}"`);
-    }
-
     private call(
         req_id: string,
         params: { sessionId: string; capabilityId: string; input: unknown; confirmationId?: string },
     ): Observable<DaemonFrame> {
-        const result = this.gate.callAsApp(params);
+        const result = this.gate.callAsUnit(params);
         if (result.status === "ok") {
             return concat(
                 result.signal$.pipe(map((signal) => ({ type: "data" as const, req_id, signal }))),

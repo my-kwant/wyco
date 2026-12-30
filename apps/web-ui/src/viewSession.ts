@@ -1,6 +1,6 @@
 export interface SessionRequests {
     /** Null if the daemon refuses, because this is not the version in use. */
-    open: (appId: string, viewKey: string) => Promise<string | null>;
+    open: (unitId: string, viewKey: string) => Promise<string | null>;
     close: (sessionId: string) => Promise<void>;
 }
 
@@ -16,8 +16,8 @@ export class ViewSession {
     private openId: string | null = null;
     private closed = false;
 
-    constructor(appId: string, viewKey: string, requests: SessionRequests) {
-        this.open = () => requests.open(appId, viewKey);
+    constructor(unitId: string, viewKey: string, requests: SessionRequests) {
+        this.open = () => requests.open(unitId, viewKey);
         this.requests = requests;
     }
 

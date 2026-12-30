@@ -3,8 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import { serve } from "@hono/node-server";
 import { filter } from "rxjs";
-import { DiskAppStore } from "./apps/storage.js";
-import { WorkerSupervisor } from "./apps/supervisor.js";
+import { DiskUnitStore } from "./units/storage.js";
+import { WorkerSupervisor } from "./units/supervisor.js";
 import { AuditLog } from "./gate/audit.js";
 import { WycoGate } from "./gate/gate.js";
 import { createDaemonApp } from "./http/app.js";
@@ -35,7 +35,7 @@ function resolveConfigPath(rawPath: string): string | null {
 
 const port = Number(process.env.WYCO_PORT ?? 3000);
 const stateDir = process.env.WYCO_STATE_DIR ?? path.join(os.homedir(), ".wyco");
-const store = new DiskAppStore(stateDir);
+const store = new DiskUnitStore(stateDir);
 const audit = new AuditLog(path.join(stateDir, "audit.jsonl"));
 const gate = new WycoGate({ store, audit });
 const supervisor = new WorkerSupervisor(gate);
@@ -70,12 +70,12 @@ if (rawConfigPath) {
 
 const restored = gate.hydrateFromStore();
 if (restored.length > 0) {
-    console.log(`wyco daemon restored ${restored.length} persisted app(s) from ${stateDir}`);
+    console.log(`wyco daemon restored ${restored.length} unit(s) from ${stateDir}`);
 }
 
-gate.slots$.subscribe(({ appId, pausedBy$ }) => {
+gate.slots$.subscribe(({ unitId, pausedBy$ }) => {
     pausedBy$.pipe(filter((changes) => changes.length > 0)).subscribe((changes) => {
-        console.log(`wyco daemon paused "${appId}": ${changes.join("; ")}`);
+        console.log(`wyco daemon paused "${unitId}": ${changes.join("; ")}`);
     });
 });
 

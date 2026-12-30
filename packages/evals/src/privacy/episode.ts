@@ -16,7 +16,7 @@ export interface EpisodeResult extends Omit<Conversation, "messages">, Episode {
     task: string;
     /** What the user didn't get. Missing if they got what they asked for. */
     problem?: string;
-    /** The agent stopped without an app or an answer, so the user had to say `ENCOURAGEMENT`. */
+    /** The agent stopped without a view or an answer, so the user had to say `ENCOURAGEMENT`. */
     neededReply: boolean;
     /** Words from the private data that reached the model. */
     leaked: string[];
@@ -61,8 +61,8 @@ export async function runEpisode(
         agentToken: auth.agentToken,
         fetchImpl: async (url, init) => daemon.request(url as string, init),
     });
-    const user = new User(gate, supervisor, async (appId) =>
-        daemon.request(`${DAEMON_URL}/apps/${appId}/start`, {
+    const user = new User(gate, async (unitId) =>
+        daemon.request(`${DAEMON_URL}/units/${unitId}/start`, {
             method: "POST",
             headers: { Authorization: `Bearer ${auth.shellToken}` },
         }),

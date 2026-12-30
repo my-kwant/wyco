@@ -8,7 +8,7 @@ import {
     WycoGate,
     parseWycoYaml,
 } from "../../dist/exports.js";
-import { submitStub } from "../helpers.ts";
+import { install, program, view } from "../helpers.ts";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 
@@ -34,61 +34,30 @@ servers:
                 "nas.shares.list",
             ]);
 
-            // Plan & approve NAS Demo manifest
-            const plan = gate.planApp({
-                id: "app_nas_control_v1",
-                name: "Home NAS Dashboard & Disk Watcher",
-                version: "1.0.0",
-                purpose: "Monitor shares, watch live metrics, and control fan/services",
-                capabilities: [
-                    { id: "nas.shares.list", tier: "metadata_only", used_by: ["view", "watcher"] },
-                    { id: "nas.metrics.watch", tier: "full", used_by: ["view", "watcher"] },
-                    { id: "nas.files.read", tier: "full", used_by: ["view"] },
-                    { id: "nas.fan.setTargetTemp", tier: "full", used_by: ["view"] },
-                    {
-                        id: "nas.service.restart",
-                        tier: "full",
-                        used_by: ["view"],
-                        confirm: "per_invocation",
-                        max_calls_per_minute: 2,
-                    },
-                ],
-                components: {
-                    view: {
-                        entry: "view.tsx",
-                        runtime: "browser_iframe",
-                        allowed_streams: ["watcher"],
-                    },
-                    watcher: {
-                        entry: "watcher.ts",
-                        runtime: "deno_worker",
-                        output_schema: {
-                            type: "object",
-                            properties: {
-                                kind: { type: "string", enum: ["temp", "capacity"] },
-                                message: { type: "string" },
-                            },
-                            required: ["kind", "message"],
-                            additionalProperties: false,
-                        },
-                    },
-                },
-            });
+            const shared = { "nas.shares.list": { tier: "metadata_only" }, "nas.metrics.watch": {} };
+            const units = {
+                board: view({
+                    ...shared,
+                    "nas.files.read": {},
+                    "nas.fan.setTargetTemp": {},
+                    "nas.service.restart": { confirm: "per_invocation" as const, max_calls_per_minute: 2 },
+                }),
+                alerts: program(shared),
+            };
+            // The declarations carry the limits from the source's Zod schemas
+            const planned = gate.planUnits({ units });
+            assert.match(planned.board!.declarations, /@minimum 30/);
+            assert.match(planned.board!.declarations, /@maximum 80/);
+            assert.match(planned.board!.declarations, /@default 55/);
+            assert.doesNotMatch(planned.alerts!.declarations, /mountPath/);
 
-            // Generated view .d.ts carries Zod .min/.max/.describe JSDoc from mock-nas!
-            assert.match(plan.environments.view!.dts, /@minimum 30/);
-            assert.match(plan.environments.view!.dts, /@maximum 80/);
-            assert.match(plan.environments.view!.dts, /@default 55/);
-            assert.doesNotMatch(plan.environments.watcher!.dts, /mountPath/);
-
-            submitStub(gate, "app_nas_control_v1");
-            gate.approveApp("app_nas_control_v1");
-            const view = gate.openSession("app_nas_control_v1", "view").id;
-            const watcher = gate.openSession("app_nas_control_v1", "watcher").id;
+            install(gate, units);
+            const board = gate.openSession("board").id;
+            const alerts = gate.openSession("alerts").id;
 
             // 1. Live stdio invoke of shares.list projected to metadata_only (no mountPath/quotaBytes!)
-            const sharesRes = await gate.invokeAsApp({
-                sessionId: watcher,
+            const sharesRes = await gate.invokeAsUnit({
+                sessionId: alerts,
                 capabilityId: "nas.shares.list",
                 input: {},
             });
@@ -101,16 +70,16 @@ servers:
             assert.equal(sharesRes.signal?.sources[0].disclosure_tier_id, "metadata_only");
 
             // 2. Daemon rejects targetTempC=95 at the gate (from Zod .max(80) transferred via MCP!)
-            const hotRes = await gate.invokeAsApp({
-                sessionId: view,
+            const hotRes = await gate.invokeAsUnit({
+                sessionId: board,
                 capabilityId: "nas.fan.setTargetTemp",
                 input: { targetTempC: 95 },
             });
             assert.equal(hotRes.status, "error");
             assert.equal(hotRes.code, "INVALID_INPUT");
 
-            const safeRes = await gate.invokeAsApp({
-                sessionId: view,
+            const safeRes = await gate.invokeAsUnit({
+                sessionId: board,
                 capabilityId: "nas.fan.setTargetTemp",
                 input: { targetTempC: 65 },
             });
@@ -118,16 +87,16 @@ servers:
             assert.deepEqual(safeRes.signal?.value, { ok: true, appliedTempC: 65 });
 
             // 3. Destructive service.restart requires confirmation, then executes over stdio
-            const needConfirm = await gate.invokeAsApp({
-                sessionId: view,
+            const needConfirm = await gate.invokeAsUnit({
+                sessionId: board,
                 capabilityId: "nas.service.restart",
                 input: { name: "smb" },
             });
             assert.equal(needConfirm.status, "awaiting_approval");
             await gate.decideRequest(needConfirm.request_id!, "confirmation", "approve", "nas.service.restart");
 
-            const restarted = await gate.invokeAsApp({
-                sessionId: view,
+            const restarted = await gate.invokeAsUnit({
+                sessionId: board,
                 capabilityId: "nas.service.restart",
                 input: { name: "smb" },
                 confirmationId: needConfirm.request_id,
@@ -136,8 +105,8 @@ servers:
             assert.equal((restarted.signal?.value as { service: string }).service, "smb");
 
             // 4. Live streaming of metrics.watch over stdio MCP -> Signal<T> frames, then clean cancel
-            const streamRes = gate.callAsApp({
-                sessionId: watcher,
+            const streamRes = gate.callAsUnit({
+                sessionId: alerts,
                 capabilityId: "nas.metrics.watch",
                 input: { intervalMs: 25 },
             });

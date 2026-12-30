@@ -8,7 +8,7 @@ import { Value } from "./Value.js";
 type Caps = ReadonlyMap<string, CapabilityDescriptor>;
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
-/** The look reserved for wyco itself. Nothing an app or agent supplies is ever styled this way. */
+/** The look reserved for wyco itself. Nothing a unit or agent supplies is ever styled this way. */
 function Ask({ title, children }: { title: string; children: ReactNode }) {
     return (
         <section className="ask" aria-label={title}>
@@ -18,31 +18,31 @@ function Ask({ title, children }: { title: string; children: ReactNode }) {
     );
 }
 
-function wording(req: ApprovalRequest, appName: string | undefined) {
+function wording(req: ApprovalRequest, unitName: string | undefined) {
     if (req.status === "awaiting_release") {
         return { title: "Give this result to the agent?", yes: "Give to agent", no: "Keep private" };
     }
-    if (req.kind === "props") {
+    if (req.kind === "input") {
         return {
-            title: `Let the agent change what ${appName ?? req.target} shows?`,
+            title: `Let the agent change what ${unitName ?? req.target} shows?`,
             yes: "Allow change",
             no: "Don't allow",
         };
     }
-    return req.kind === "app_call"
-        ? { title: `${appName ?? req.actor_id} wants to do this`, yes: "Allow once", no: "Don't allow" }
+    return req.kind === "unit_call"
+        ? { title: `${unitName ?? req.actor_id} wants to do this`, yes: "Allow once", no: "Don't allow" }
         : { title: "Let the agent do this?", yes: "Allow once", no: "Don't allow" };
 }
 
 export function RequestCard({
     req,
     caps,
-    appName,
+    unitName,
     onDecided,
 }: {
     req: ApprovalRequest;
     caps: Caps;
-    appName?: string;
+    unitName?: string;
     /** Called after the daemon accepted the decision. */
     onDecided: (approved: boolean) => void;
 }) {
@@ -52,8 +52,8 @@ export function RequestCard({
 
     const release = req.status === "awaiting_release";
     const needsTyped = !release && req.required === "typed_confirm";
-    const cap = req.kind === "props" ? undefined : caps.get(req.target);
-    const text = wording(req, appName);
+    const cap = req.kind === "input" ? undefined : caps.get(req.target);
+    const text = wording(req, unitName);
     // Exactly what leaves the daemon or takes effect if the user agrees
     const shown = release ? (req.payload as { value?: unknown } | undefined)?.value : req.input;
     const empty =
@@ -78,7 +78,7 @@ export function RequestCard({
 
     return (
         <Ask title={text.title}>
-            {req.kind !== "props" && (
+            {req.kind !== "input" && (
                 <p>
                     {cap?.description ?? "wyco has no description for this."} <code>{req.target}</code>
                 </p>

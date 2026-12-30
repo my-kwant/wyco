@@ -3,159 +3,71 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, it, type TestContext } from "node:test";
-import { COMPONENT_NAMES, type ApplicationManifest, type DecisionRecord } from "@wyco/core";
-import {
-    AuditLog,
-    DiskAppStore,
-    SessionError,
-    WycoGate,
-    safeAppDirName,
-} from "../../dist/exports.js";
-import { builtNow } from "../helpers.ts";
+import type { CapabilityDescriptor, DecisionRecord, UnitManifest } from "@wyco/core";
+import { AuditLog, DiskUnitStore, SessionError, WycoGate } from "../../dist/exports.js";
+import { install as installUnits, submit, view } from "../helpers.ts";
 
-const APP_ID = "app_trace";
 const SECRET = "PRIVATE-VALUE";
 
 interface Version {
     code?: string;
-    /** The level of `mail.read`, by the component that uses it. */
-    view?: "count" | "full";
-    watcher?: "count" | "full";
+    /** The level of `mail.read`. */
+    reads?: "count" | "full";
     sends?: boolean;
     limit?: number;
 }
 
-function manifestOf({ view, watcher, sends, limit }: Version): ApplicationManifest {
-    const tier = view ?? watcher;
-    const readers = COMPONENT_NAMES.filter((name) => (name === "view" ? view : watcher) !== undefined);
-    return {
-        id: APP_ID,
-        name: "Trace",
-        version: "1.0.0",
-        purpose: "Trace access",
-        capabilities: [
-            ...(tier ? [{ id: "mail.read", tier, used_by: readers, ...(limit ? { max_calls_per_minute: limit } : {}) }] : []),
-            ...(sends ? [{ id: "mail.send", tier: "full", used_by: ["view" as const] }] : []),
-        ],
-        components: {
-            view: {
-                entry: "view.tsx",
-                runtime: "browser_iframe",
-            },
-            watcher: {
-                entry: "watcher.ts",
-                runtime: "deno_worker",
-                output_schema: { type: "object", properties: {}, additionalProperties: false },
-            },
-        },
-    };
+function manifestOf({ reads, sends, limit }: Version): UnitManifest {
+    return view({
+        ...(reads ? { "mail.read": { tier: reads, ...(limit ? { max_calls_per_minute: limit } : {}) } } : {}),
+        ...(sends ? { "mail.send": {} } : {}),
+    });
 }
 
-const installationFile = (stateDir: string) =>
-    path.join(stateDir, "apps", safeAppDirName(APP_ID), "installation.json");
-
-/** As wyco saved them before it kept where access came from. */
-function forgetGrants(stateDir: string): void {
-    const file = installationFile(stateDir);
-    const installation = JSON.parse(fs.readFileSync(file, "utf8"));
-    for (const decision of Object.values<{ access_from?: unknown }>(installation.decisions)) {
-        assert.ok(decision.access_from);
-        delete decision.access_from;
-    }
-    fs.writeFileSync(file, JSON.stringify(installation));
-}
-
+const installationFile = (stateDir: string) => path.join(stateDir, "units", "mailer", "installation.json");
 const revisionDir = (stateDir: string, revisionId: string) =>
-    path.join(stateDir, "apps", safeAppDirName(APP_ID), "revisions", revisionId);
+    path.join(stateDir, "units", "mailer", "revisions", revisionId);
 
 function open(stateDir: string) {
     const gate = new WycoGate({
-        store: new DiskAppStore(stateDir),
+        store: new DiskUnitStore(stateDir),
         audit: new AuditLog(path.join(stateDir, "audit.jsonl")),
     });
-    const mail = {
-        server_id: "mail",
-        shape: "request" as const,
-        labels: [],
-        input_schema: { type: "object", properties: { to: { type: "string" } }, additionalProperties: false },
-        output_schema: { type: "array", items: { type: "string" } },
-        attested: true,
-    };
-    gate.registry.register(
-        {
-            ...mail,
-            id: "mail.read",
-            description: "Read mail",
-            effect: "none",
-            tiers: { count: { reduce: "count" }, full: { reduce: "full" } },
-            tier_order: ["count", "full"],
-        },
-        async () => [SECRET],
-    );
-    gate.registry.register(
-        {
-            ...mail,
-            id: "mail.send",
-            description: "Send mail",
-            effect: "destructive",
-            tiers: { full: { reduce: "full" } },
-            tier_order: ["full"],
-        },
-        async () => {
-            throw new Error(SECRET);
-        },
-    );
-    gate.registry.register(
-        {
-            ...mail,
-            id: "mail.private",
-            description: "Read private mail",
-            labels: ["sensitive"],
-            effect: "none",
-            tiers: { full: { reduce: "full" } },
-            tier_order: ["full"],
-        },
-        async () => [SECRET],
-    );
-    gate.registry.register(
-        {
-            ...mail,
-            id: "mail.watch",
-            description: "Follow new mail",
-            shape: "stream",
-            effect: "none",
-            tiers: { full: { reduce: "full" } },
-            tier_order: ["full"],
-        },
-        async () => [SECRET],
-    );
-
+    const register = (id: string, over: Partial<CapabilityDescriptor>, invoker: () => Promise<unknown>) =>
+        gate.registry.register(
+            {
+                id,
+                server_id: "mail",
+                description: "",
+                shape: "request",
+                labels: [],
+                effect: "none",
+                input_schema: { type: "object", properties: { to: { type: "string" } }, additionalProperties: false },
+                output_schema: { type: "array", items: { type: "string" } },
+                tiers: { count: { reduce: "count" }, full: { reduce: "full" } },
+                tier_order: ["count", "full"],
+                attested: true,
+                ...over,
+            },
+            invoker,
+        );
+    const read = async () => [SECRET];
+    register("mail.read", {}, read);
+    register("mail.private", { labels: ["sensitive"] }, read);
+    register("mail.watch", { shape: "stream" }, read);
+    register("mail.send", { effect: "destructive" }, async () => {
+        throw new Error(SECRET);
+    });
     gate.hydrateFromStore();
 
-    const install = (version: Version) => {
-        const manifest = manifestOf(version);
-        gate.planApp(manifest);
-        const { code = "code" } = version;
-        const { status, revision } = gate.submitUpdate(APP_ID, {
-            parentId: gate.getApp(APP_ID)!.active?.id ?? null,
-            manifest,
-            environments: builtNow(manifest, gate.registry),
-            files: {
-                view: { source: code, bundle: code },
-                watcher: { source: code, bundle: code },
-            },
-        });
-        if (status !== "active") {
-            gate.approveApp(APP_ID);
-        }
-        return revision;
-    };
-    const call = (component: "view" | "watcher", capabilityId: string, input: unknown = {}) =>
-        gate.invokeAsApp({ sessionId: gate.openSession(APP_ID, component).id, capabilityId, input });
+    const install = (version: Version) =>
+        installUnits(gate, { mailer: manifestOf(version) }, version.code).mailer!.revision;
+    const call = (capabilityId: string, input: unknown = {}) =>
+        gate.invokeAsUnit({ sessionId: gate.openSession("mailer").id, capabilityId, input });
     const last = (): DecisionRecord => gate.audit.list().at(-1)!;
     const origins = () =>
         Object.fromEntries(
-            gate.accessOrigins(APP_ID).map((o) => [o.capability_id, o.granted_by?.number ?? null]),
+            gate.accessOrigins("mailer").map((o) => [o.capability_id, o.granted_by?.number ?? null]),
         );
     return { gate, install, call, last, origins };
 }
@@ -169,71 +81,43 @@ function setup(t: TestContext) {
 describe("Which change granted access (M7)", () => {
     it("names the last update that widened it, not later ones that left it alone", (t) => {
         const { install, origins } = setup(t);
-        install({ view: "count" });
+        install({ reads: "count" });
         assert.deepEqual(origins(), { "mail.read": 1 });
-        install({ view: "count", code: "new code" });
+        install({ reads: "count", code: "new code" });
         assert.deepEqual(origins(), { "mail.read": 1 });
-        install({ view: "count", sends: true });
+        install({ reads: "count", sends: true });
         assert.deepEqual(origins(), { "mail.read": 1, "mail.send": 3 });
-        install({ view: "full", sends: true });
+        install({ reads: "full", sends: true });
         assert.deepEqual(origins(), { "mail.read": 4, "mail.send": 3 });
-        install({ view: "count", sends: true });
+        install({ reads: "count", sends: true });
         assert.deepEqual(origins(), { "mail.read": 4, "mail.send": 3 }, "narrowing grants nothing");
     });
 
     it("starts again when access was given up and then asked for again", (t) => {
         const { install, origins } = setup(t);
-        install({ view: "count" });
+        install({ reads: "count" });
         install({});
         assert.deepEqual(origins(), {});
-        install({ view: "count" });
+        install({ reads: "count" });
         assert.deepEqual(origins(), { "mail.read": 3 });
     });
 
-    it("tells the view and the program apart", async (t) => {
-        const { install, call, last } = setup(t);
-        install({ view: "count" });
-        install({ view: "count", watcher: "count" });
-        await call("view", "mail.read");
-        assert.equal(last().trace?.access_from?.revision_number, 1);
-        await call("watcher", "mail.read");
-        assert.equal(last().trace?.access_from?.revision_number, 2);
-    });
-
-    it("names the update that the remaining component got it from", (t) => {
-        const { install, origins } = setup(t);
-        install({ view: "count" });
-        install({ view: "count", watcher: "count" });
-        assert.deepEqual(origins(), { "mail.read": 2 });
-        install({ view: "count" });
-        assert.deepEqual(origins(), { "mail.read": 1 });
-    });
-
-    it("saves it with the decision, for each component", (t) => {
+    it("saves it with the decision", (t) => {
         const { stateDir, gate, install } = setup(t);
-        const first = install({ view: "count" });
-        const second = install({ view: "count", watcher: "count" });
-        const third = install({ view: "count", watcher: "count", code: "new code" });
-        const manifest = manifestOf({ view: "full" });
-        gate.planApp(manifest);
-        const files = { source: "x", bundle: "x" };
-        const { revision: declined } = gate.submitUpdate(APP_ID, {
-            parentId: third.id,
-            manifest,
-            environments: builtNow(manifest, gate.registry),
-            files: { view: files, watcher: files },
-        });
-        gate.declineUpdate(APP_ID);
+        const first = install({ reads: "count" });
+        const second = install({ reads: "count", sends: true });
+        const third = install({ reads: "count", sends: true, code: "new code" });
+        const { revision: declined } = submit(gate, { mailer: manifestOf({ reads: "full" }) }).mailer!;
+        gate.declineUpdate("mailer");
 
         const { decisions } = JSON.parse(fs.readFileSync(installationFile(stateDir), "utf8"));
-        const grant = (component: string, { id, number }: typeof first) => ({
-            component,
-            capability_id: "mail.read",
+        const grant = (capability_id: string, { id, number }: typeof first) => ({
+            capability_id,
             revision_id: id,
             revision_number: number,
         });
-        const both = [grant("view", first), grant("watcher", second)];
-        assert.deepEqual(decisions[first.id].access_from, [grant("view", first)]);
+        const both = [grant("mail.read", first), grant("mail.send", second)];
+        assert.deepEqual(decisions[first.id].access_from, [grant("mail.read", first)]);
         assert.deepEqual(decisions[second.id].access_from, both);
         assert.equal(decisions[third.id].by, "policy");
         assert.deepEqual(decisions[third.id].access_from, both);
@@ -241,99 +125,68 @@ describe("Which change granted access (M7)", () => {
         assert.equal("access_from" in decisions[declined.id], false);
 
         // The shell asks for it separately
-        for (const { decision } of [...gate.listRevisions(APP_ID), gate.accessOrigins(APP_ID)[0].granted_by!]) {
+        for (const { decision } of [...gate.listRevisions("mailer"), gate.accessOrigins("mailer")[0].granted_by!]) {
             assert.deepEqual(Object.keys(decision!), ["outcome", "by", "at"]);
         }
     });
 
     it("still knows it when the older update is damaged or gone, or a source is not connected", async (t) => {
         const { stateDir, install } = setup(t);
-        const first = install({ view: "count" });
-        install({ view: "count", code: "new code" });
+        const first = install({ reads: "count" });
+        install({ reads: "count", code: "new code" });
         const dir = revisionDir(stateDir, first.id);
         const damage: Record<string, () => void> = {
             intact: () => {},
-            changed: () => fs.writeFileSync(path.join(dir, "manifest.json"), JSON.stringify(manifestOf({ view: "full" }))),
+            changed: () => fs.writeFileSync(path.join(dir, "manifest.json"), JSON.stringify(manifestOf({ reads: "full" }))),
             gone: () => fs.rmSync(dir, { recursive: true }),
         };
 
         for (const [name, harm] of Object.entries(damage)) {
             harm();
-            const disconnected = new WycoGate({ store: new DiskAppStore(stateDir) });
+            const disconnected = new WycoGate({ store: new DiskUnitStore(stateDir) });
             disconnected.hydrateFromStore();
             for (const gate of [open(stateDir).gate, disconnected]) {
-                const [{ granted_by: from }] = gate.accessOrigins(APP_ID);
+                const [{ granted_by: from }] = gate.accessOrigins("mailer");
                 assert.deepEqual([from?.id, from?.number, from?.decision?.by], [first.id, 1, "user"], name);
             }
         }
 
         // Records of calls name it too, and so does whatever comes next
         const { install: update, call, last, origins } = open(stateDir);
-        update({ view: "count", sends: true });
+        update({ reads: "count", sends: true });
         assert.deepEqual(origins(), { "mail.read": 1, "mail.send": 3 });
-        await call("view", "mail.read");
+        await call("mail.read");
         assert.equal(last().trace?.access_from?.revision_id, first.id);
-    });
-
-    it("works it out for updates from before it was saved, and saves it from then on", (t) => {
-        const { stateDir, install } = setup(t);
-        const first = install({ view: "count" });
-        install({ view: "count", sends: true });
-        install({ view: "count", sends: true, code: "new code" });
-        forgetGrants(stateDir);
-
-        const later = open(stateDir);
-        assert.deepEqual(later.origins(), { "mail.read": 1, "mail.send": 2 });
-        later.install({ view: "count", sends: true, code: "newer code" });
-        fs.rmSync(revisionDir(stateDir, first.id), { recursive: true });
-        assert.deepEqual(open(stateDir).origins(), { "mail.read": 1, "mail.send": 2 });
-    });
-
-    it("does not guess what it cannot work out, also not after another update", (t) => {
-        const { stateDir, install } = setup(t);
-        const first = install({ view: "count" });
-        install({ view: "count", sends: true });
-        forgetGrants(stateDir);
-        fs.rmSync(revisionDir(stateDir, first.id), { recursive: true });
-        assert.deepEqual(open(stateDir).origins(), { "mail.read": null, "mail.send": null });
-
-        open(stateDir).install({ view: "count", sends: true, code: "new code" });
-        assert.deepEqual(open(stateDir).origins(), { "mail.read": null, "mail.send": null });
-        // Known for the program now, but still not for the view
-        open(stateDir).install({ view: "count", watcher: "count", sends: true });
-        assert.deepEqual(open(stateDir).origins(), { "mail.read": null, "mail.send": null });
-        open(stateDir).install({ view: "full", watcher: "full", sends: true });
-        assert.deepEqual(open(stateDir).origins(), { "mail.read": 5, "mail.send": null });
     });
 
     it("answers the same after a restart", (t) => {
         const { stateDir, install } = setup(t);
-        install({ view: "count" });
-        install({ view: "full" });
-        install({ view: "full", code: "new code" });
-        const [access] = open(stateDir).gate.accessOrigins(APP_ID);
+        install({ reads: "count" });
+        install({ reads: "full" });
+        install({ reads: "full", code: "new code" });
+        const [access] = open(stateDir).gate.accessOrigins("mailer");
         assert.equal(access.granted_by?.number, 2);
         assert.equal(access.granted_by?.decision?.by, "user");
     });
 
     it("uses the same rules as asking does", (t) => {
         const { install, origins } = setup(t);
-        install({ view: "count" });
-        install({ view: "count", limit: 5 });
+        install({ reads: "count" });
+        install({ reads: "count", limit: 5 });
         assert.deepEqual(origins(), { "mail.read": 1 });
-        install({ view: "count" });
+        install({ reads: "count" });
         assert.deepEqual(origins(), { "mail.read": 3 });
     });
 });
 
 describe("Tracing records to a revision (M7)", () => {
-    it("links installing, starting, calls and refusals to the version and component", async (t) => {
+    it("links installing, starting, calls and refusals to the version", async (t) => {
         const { gate, install, call } = setup(t);
-        const revision = install({ view: "count", limit: 1 });
-        await call("view", "mail.read");
-        await call("view", "mail.read");
-        await call("view", "mail.send");
-        await call("view", "mail.read", { unknown: SECRET });
+        const revision = install({ reads: "count", limit: 1 });
+        await call("mail.read");
+        await call("mail.read");
+        await call("mail.send");
+        await call("mail.read", { unknown: SECRET });
 
         const records = gate.audit.list();
         for (const { trace } of records) {
@@ -341,32 +194,32 @@ describe("Tracing records to a revision (M7)", () => {
             assert.equal(trace?.installation_id, revision.installation_id);
         }
         const shown = records
-            .filter(({ action }) => !action.startsWith("start:"))
-            .map((r) => [r.action, r.outcome, r.trace?.component, r.details?.reason]);
+            .filter(({ action }) => action !== "start")
+            .map((r) => [r.action, r.outcome, r.details?.reason]);
         assert.deepEqual(shown, [
-            ["approve_manifest", "granted", undefined, undefined],
-            ["invoke:mail.read", "granted", "view", undefined],
-            ["invoke:mail.read", "denied", "view", "rate_limited"],
-            ["invoke:mail.send", "denied", "view", "outside_component_scope"],
-            ["invoke:mail.read", "denied", "view", "invalid_input"],
+            ["approve_manifest", "granted", undefined],
+            ["invoke:mail.read", "granted", undefined],
+            ["invoke:mail.read", "denied", "rate_limited"],
+            ["invoke:mail.send", "denied", "not_granted"],
+            ["invoke:mail.read", "denied", "invalid_input"],
         ]);
-        assert.equal(records.filter(({ action }) => action === "start:view").length, 4);
+        assert.equal(records.filter(({ action }) => action === "start").length, 4);
     });
 
     it("records refusals of streams too", async (t) => {
         const { gate, install, last } = setup(t);
-        install({ view: "count" });
-        const sessionId = gate.openSession(APP_ID, "view").id;
-        gate.callAsApp({ sessionId, capabilityId: "mail.watch", input: {} });
+        install({ reads: "count" });
+        const sessionId = gate.openSession("mailer").id;
+        gate.callAsUnit({ sessionId, capabilityId: "mail.watch", input: {} });
         assert.equal(last().action, "stream:mail.watch");
         assert.equal(last().outcome, "denied");
     });
 
     it("traces what the user answered to the version that asked", async (t) => {
         const { gate, install, call, last } = setup(t);
-        install({ view: "count", sends: true });
-        const asking = install({ view: "count", sends: true, code: "new code" });
-        const { request_id: id } = await call("view", "mail.send", { to: SECRET });
+        install({ reads: "count", sends: true });
+        const asking = install({ reads: "count", sends: true, code: "new code" });
+        const { request_id: id } = await call("mail.send", { to: SECRET });
         await gate.decideRequest(id!, "confirmation", "decline");
         assert.equal(last().action, "confirm:mail.send");
         assert.equal(last().trace?.revision_id, asking.id);
@@ -375,19 +228,20 @@ describe("Tracing records to a revision (M7)", () => {
 
     it("names the user who answered a call, and who had asked to make it", async (t) => {
         const { gate, install, call } = setup(t);
-        install({ view: "count", sends: true });
+        install({ reads: "count", sends: true });
         const answers = () =>
             gate.audit
                 .list()
                 .filter(({ action }) => /^(confirm|release|invoke):/.test(action))
                 .map((r) => [r.action, r.actor, r.requested_by?.actor, r.requested_by?.actor_id]);
 
-        const { request_id: byApp } = await call("view", "mail.send", { to: SECRET });
-        await gate.decideRequest(byApp!, "confirmation", "decline");
-        assert.deepEqual(answers(), [["confirm:mail.send", "user", "app", APP_ID]]);
+        const { request_id: byUnit } = await call("mail.send", { to: SECRET });
+        await gate.decideRequest(byUnit!, "confirmation", "decline");
+        assert.deepEqual(answers(), [["confirm:mail.send", "user", "unit", "mailer"]]);
 
         const { request_id: byAgent } = await gate.invokeAsAgent({
             capabilityId: "mail.private",
+            tier: "full",
             channel: "agent",
             input: {},
             purpose: "Read it",
@@ -403,9 +257,9 @@ describe("Tracing records to a revision (M7)", () => {
     it("records a call that fails, because it may still have had effects", async (t) => {
         const { stateDir, gate, install, last } = setup(t);
         install({ sends: true });
-        const sessionId = gate.openSession(APP_ID, "view").id;
+        const sessionId = gate.openSession("mailer").id;
         const send = (confirmationId?: string) =>
-            gate.invokeAsApp({ sessionId, capabilityId: "mail.send", input: {}, confirmationId });
+            gate.invokeAsUnit({ sessionId, capabilityId: "mail.send", input: {}, confirmationId });
         const { request_id: id } = await send();
         await gate.decideRequest(id!, "confirmation", "approve", "mail.send");
         await assert.rejects(send(id));
@@ -417,38 +271,30 @@ describe("Tracing records to a revision (M7)", () => {
     it("records an update that was allowed but could not be used", (t) => {
         const { stateDir, gate, install, last } = setup(t);
         const first = install({});
-        const manifest = manifestOf({ view: "full" });
-        gate.planApp(manifest);
-        const files = { source: "x", bundle: "x" };
-        const { revision } = gate.submitUpdate(APP_ID, {
-            parentId: first.id,
-            manifest,
-            environments: builtNow(manifest, gate.registry),
-            files: { view: files, watcher: files },
-        });
+        const { revision } = submit(gate, { mailer: manifestOf({ reads: "full" }) }).mailer!;
         const altered = JSON.stringify({ source: "y", bundle: "y" });
-        fs.writeFileSync(path.join(revisionDir(stateDir, revision.id), "view.component.json"), altered);
+        fs.writeFileSync(path.join(revisionDir(stateDir, revision.id), "code.json"), altered);
 
-        assert.throws(() => gate.approveApp(APP_ID));
-        assert.equal(last().action, `activate_revision:${APP_ID}`);
+        assert.throws(() => gate.approveUnit("mailer"));
+        assert.equal(last().action, "activate_revision:mailer");
         assert.equal(last().outcome, "denied");
         assert.equal(last().trace?.revision_id, revision.id);
         assert.equal(last().actor, "policy", "wyco refused it, although the user had allowed it");
         assert.deepEqual(last().details, { by: "user", reason: "CORRUPT" });
-        assert.equal(gate.getApp(APP_ID)!.active?.id, first.id);
+        assert.equal(gate.getUnit("mailer")!.active?.id, first.id);
     });
 
     it("records nothing for a session that was refused", (t) => {
         const { gate, install } = setup(t);
         install({});
         const before = gate.audit.list().length;
-        assert.throws(() => gate.openSession(APP_ID, "view", "old key"), SessionError);
+        assert.throws(() => gate.openSession("mailer", "old key"), SessionError);
         assert.equal(gate.audit.list().length, before);
     });
 });
 
 describe("Keeping the log across restarts (M7)", () => {
-    const entry = { actor: "app" as const, actor_id: "a", purpose: "p", outcome: "granted" as const };
+    const entry = { actor: "unit" as const, actor_id: "a", purpose: "p", outcome: "granted" as const };
 
     it("shows earlier records, skips damaged ones, and does not join onto a cut-off line", (t) => {
         const { stateDir } = setup(t);

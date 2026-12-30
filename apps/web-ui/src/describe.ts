@@ -1,13 +1,14 @@
 import type {
-    ApplicationManifest,
     CapabilityDescriptor,
     ConfirmationMode,
     DecisionRecord,
+    Grant,
     JsonSchema,
-    ManifestCapabilityGrant,
     RevisionTrace,
+    UnitManifest,
 } from "@wyco/core";
-import type { AccessOrigin, AppAccess, AppSummary, RevisionSummary } from "./api.js";
+import { unitTitle } from "@wyco/core/shell";
+import type { AccessOrigin, UnitAccess, UnitSummary, RevisionSummary } from "./api.js";
 
 /** Plain-language and field-level descriptions of what a capability discloses. */
 
@@ -67,17 +68,85 @@ export function humanField(path: string): string {
         .join(" › ");
 }
 
-/** A capability as one app may use it. */
-export type AppCapability = CapabilityDescriptor & { isOffline?: boolean };
+/**
+ * What a unit can use, by ID: capabilities, and the other units. Those are described here, because the
+ * catalogue only has what the sources offer.
+ */
+export function withUnits(
+    catalogue: ReadonlyMap<string, CapabilityDescriptor>,
+    units: readonly UnitSummary[],
+): Map<string, CapabilityDescriptor> {
+    const all = new Map(catalogue);
+    for (const { id, manifest: { purpose, output } } of units) {
+        if (output) {
+            all.set(id, {
+                id,
+                server_id: "units",
+                description: `${unitTitle(id)}: ${purpose}`,
+                shape: output.shape,
+                labels: [],
+                effect: "none",
+                input_schema: {},
+                output_schema: output.schema,
+                tiers: { full: { reduce: "full" } },
+                tier_order: ["full"],
+                attested: true,
+            });
+        }
+    }
+    return all;
+}
+
+/** What waits for the user: one entry for each decision, with all the units that it covers. */
+export function reviewsOf(units: readonly UnitSummary[]): UnitSummary[][] {
+    const byId = new Map(units.map((unit) => [unit.id, unit]));
+    const covered = new Set<string>();
+    return units.flatMap(({ id, decided_with: together }) => {
+        if (together.length === 0 || covered.has(id)) {
+            return [];
+        }
+        together.forEach((other) => covered.add(other));
+        return [together.flatMap((other) => byId.get(other) ?? [])];
+    });
+}
+
+/** The unit to name first in a question about several: the one that uses the others. */
+export function mainOf(review: readonly UnitSummary[]): UnitSummary {
+    return review.at(-1)!;
+}
+
+/** What is asked about each decision, where the names of the units come first. */
+export function reviewLine(review: readonly UnitSummary[]): string {
+    const isOne = review.length === 1;
+    if (review.some((unit) => unit.paused_by.length > 0)) {
+        return isOne ? "is paused until you decide" : "are paused until you decide";
+    }
+    if (review.some((unit) => unit.approved_manifest)) {
+        return isOne ? "wants different access" : "want different access";
+    }
+    return isOne ? "is waiting for your approval" : "are waiting for your approval";
+}
+
+/** "A", "A and B", or "A and 2 more", with the main one first. */
+export function namesOf(review: readonly UnitSummary[], show = (title: string) => title): string {
+    const [first, ...others] = [...review].reverse().map(({ id }) => show(unitTitle(id)));
+    if (others.length > 1) {
+        return `${first} and ${others.length} more`;
+    }
+    return [first, ...others].join(" and ");
+}
+
+/** A capability as one unit may use it. */
+export type UnitCapability = CapabilityDescriptor & { isOffline?: boolean };
 
 /**
- * The capabilities of an app, with the meaning that wyco enforces. The catalogue only adds the words
- * for them, and which fields there are that the app doesn't get.
+ * The capabilities of a unit, with the meaning that wyco enforces. The catalogue only adds the words
+ * for them, and which fields there are that the unit doesn't get.
  */
 export function capabilitiesOf(
-    access: readonly AppAccess[],
+    access: readonly UnitAccess[],
     catalogue: ReadonlyMap<string, CapabilityDescriptor>,
-): Map<string, AppCapability> {
+): Map<string, UnitCapability> {
     return new Map(
         access.map(({ id, shape, labels, effect, tier, shows, output_schema }) => {
             const listed = catalogue.get(id);
@@ -118,7 +187,7 @@ export const REACH_TITLE: Record<Reach, string> = {
 };
 
 /** Everything the group heading does not already say. */
-export function factsOf(cap: AppCapability | undefined): string[] {
+export function factsOf(cap: UnitCapability | undefined): string[] {
     if (!cap) return ["Its source is not running, so wyco can't describe it"];
     const reach = reachOf(cap);
     return [
@@ -135,12 +204,12 @@ export function factsOf(cap: AppCapability | undefined): string[] {
 
 /** One short line for a view's title bar. */
 export function reachSummary(
-    manifest: ApplicationManifest,
-    caps: ReadonlyMap<string, AppCapability>,
+    manifest: UnitManifest,
+    caps: ReadonlyMap<string, UnitCapability>,
 ): string {
     const reaches = new Set<Reach>();
-    for (const g of manifest.capabilities) {
-        const cap = caps.get(g.id);
+    for (const id of Object.keys(manifest.uses)) {
+        const cap = caps.get(id);
         reaches.add(reachOf(cap));
         if (cap?.labels.includes("sensitive")) reaches.add("private");
         if (cap?.labels.includes("external")) reaches.add("outside");
@@ -152,15 +221,16 @@ export function reachSummary(
         reaches.has("changes") && "can make changes",
         reaches.has("unknown") && "missing source",
     ].filter(Boolean) as string[];
-    if (parts.length === 0) return manifest.capabilities.length ? "No private data" : "No access";
+    if (parts.length === 0) return Object.keys(manifest.uses).length > 0 ? "No private data" : "No access";
     const text = parts.join(", ");
     return text[0]!.toUpperCase() + text.slice(1);
 }
 
 export type GrantChange = "new" | "changed" | "same";
+type ShownGrant = Grant & { id: string };
 
 export interface GrantDiff {
-    grant: ManifestCapabilityGrant;
+    grant: ShownGrant;
     change: GrantChange;
     previousTier?: string;
     /** Set when its calls will ask something else, which can be because of other access. */
@@ -168,21 +238,22 @@ export interface GrantDiff {
 }
 
 /** What the user is told about a capability. A field that its source added is not a change to it. */
-function meaningOf(access: readonly AppAccess[] | null, id: string): string | undefined {
+function meaningOf(access: readonly UnitAccess[] | null, id: string): string | undefined {
     const use = access?.find((other) => other.id === id);
     return use && JSON.stringify({ ...use, output_schema: undefined });
 }
 
 /** Compares grants with the approved manifest. On a first install nothing is marked as new. */
 export function diffGrants(
-    approved: ApplicationManifest | null,
-    next: ApplicationManifest,
-    access: { before: readonly AppAccess[] | null; after: readonly AppAccess[] } = { before: null, after: [] },
-): { grants: GrantDiff[]; removed: ManifestCapabilityGrant[] } {
-    const before = new Map(approved?.capabilities.map((g) => [g.id, g]));
-    const after = new Set(next.capabilities.map((g) => g.id));
+    approved: UnitManifest | null,
+    next: UnitManifest,
+    access: { before: readonly UnitAccess[] | null; after: readonly UnitAccess[] } = { before: null, after: [] },
+): { grants: GrantDiff[]; removed: ShownGrant[] } {
+    const grantsOf = (manifest: UnitManifest | null): ShownGrant[] =>
+        Object.entries(manifest?.uses ?? {}).map(([id, grant]) => ({ id, ...grant }));
+    const before = new Map(grantsOf(approved).map((g) => [g.id, g]));
     return {
-        grants: next.capabilities.map((grant) => {
+        grants: grantsOf(next).map((grant) => {
             const prev = before.get(grant.id);
             if (!approved) return { grant, change: "same" };
             if (!prev) return { grant, change: "new" };
@@ -203,22 +274,29 @@ export function diffGrants(
                 ...(asksElse ? { previousAsks } : {}),
             };
         }),
-        removed: approved?.capabilities.filter((g) => !after.has(g.id)) ?? [],
+        removed: [...before.values()].filter(({ id }) => !(id in next.uses)),
     };
 }
 
-/** Why an app that is in the list can't be opened. */
-export function whyClosed({ manifest, ...app }: AppSummary): string {
-    if (app.paused_by.length > 0) {
-        return `${manifest.name} is paused, because a source changed: ${app.paused_by.join("; ")}. Its agent can send you a version that fits.`;
+/** Why a unit in the list doesn't work. Null if it does, or if the user can still decide on it. */
+export function whyClosed(unit: UnitSummary): string | null {
+    const name = unitTitle(unit.id);
+    if (unit.decided_with.length > 0) {
+        return null;
     }
-    if (app.last_update_declined) {
-        return `You declined ${manifest.name}. Its agent can send you a new version.`;
+    if (unit.paused_by.length > 0) {
+        return `${name} is paused, because something it uses changed: ${unit.paused_by.join("; ")}. Its agent can send you a version that fits.`;
     }
-    if (app.approval_lost) {
-        return `wyco no longer has a record of what you allowed ${manifest.name}, so it has stopped. To allow it again, restart wyco with all of its sources connected, or have its agent send a new version.`;
+    if (unit.last_update_declined) {
+        return `You declined ${name}. Its agent can send you a new version.`;
     }
-    return `${manifest.name} isn't finished yet. Its agent still has to submit working code.`;
+    if (unit.approval_lost) {
+        return `wyco no longer has a record of what you allowed ${name}, so it has stopped. To allow it again, restart wyco with all of its sources connected, or have its agent send a new version.`;
+    }
+    if (unit.approved_manifest) {
+        return null;
+    }
+    return `${name} isn't finished yet. Its agent still has to submit working code.`;
 }
 
 const INVISIBLE =
@@ -239,20 +317,20 @@ export function quoted(text: string, maxLength = Infinity): string {
 }
 
 /** What became of a request that the user is still reading. */
-export function sinceRead(read: AppSummary, latest: AppSummary | undefined): "same" | "changed" | "gone" {
+export function sinceRead(
+    read: readonly UnitSummary[],
+    latest: readonly UnitSummary[] | undefined,
+): "same" | "changed" | "gone" {
     if (!latest) {
         return "gone";
     }
-    return latest.approval_digest === read.approval_digest ? "same" : "changed";
+    return mainOf(latest).approval_digest === mainOf(read).approval_digest ? "same" : "changed";
 }
 
 /** What became of an update, in one line. */
-export function revisionOutcome({ status, decision, origin }: RevisionSummary): string {
+export function revisionOutcome({ status, decision }: RevisionSummary): string {
     const byUser = decision?.by === "user";
-    let allowed = byUser ? "You allowed it." : "It needed no more access, so you weren't asked.";
-    if (origin === "imported") {
-        allowed = "You allowed it before wyco kept a list of updates.";
-    }
+    const allowed = byUser ? "You allowed it." : "It needed no more access, so you weren't asked.";
 
     switch (status) {
         case "active":
@@ -265,20 +343,18 @@ export function revisionOutcome({ status, decision, origin }: RevisionSummary): 
             return "You declined it. It never ran.";
         case "replaced":
             return "A newer update took its place before you decided. It never ran.";
-        case "unfinished":
-            return "The agent never finished it. It never ran.";
         case "outdated":
             return "What it uses has changed since, so it no longer waits for you. It never ran.";
     }
 }
 
-/** Which update gave an app its access to something. */
+/** Which update gave a unit its access to something. */
 export function accessOrigin({ granted_by: update }: AccessOrigin): string | null {
     if (!update) {
         return null;
     }
     if (update.decision?.by !== "user") {
-        return `Part of the app since update ${update.number}`;
+        return `Part of it since update ${update.number}`;
     }
 
     const on = new Date(update.decision.at).toLocaleDateString([], { month: "short", day: "numeric" });
@@ -287,21 +363,21 @@ export function accessOrigin({ granted_by: update }: AccessOrigin): string | nul
 
 function nameActor(
     { actor, actor_id }: Pick<DecisionRecord, "actor" | "actor_id">,
-    nameOf: (appId: string) => string,
+    nameOf: (unitId: string) => string,
 ): string {
     switch (actor) {
         case "user":
             return "You";
         case "policy":
             return "wyco";
-        case "app":
+        case "unit":
             return nameOf(actor_id);
         case "agent":
             return `Agent (${reveal(actor_id)})`;
     }
 }
 
-/** Which version of an app a record is about, and which one gave it the access it used. */
+/** Which version of a unit a record is about, and which one gave it the access it used. */
 function traceLine({ revision_id, revision_number, access_from: from }: RevisionTrace): string {
     if (!from || from.revision_id === revision_id) {
         return `Update ${revision_number}`;
@@ -309,14 +385,14 @@ function traceLine({ revision_id, revision_number, access_from: from }: Revision
     return `Update ${revision_number}, access from update ${from.revision_number}`;
 }
 
-/** Who made a decision, and below it who had asked and which app it is about. */
+/** Who made a decision, and below it who had asked and which unit it is about. */
 export function whoDecided(
     record: DecisionRecord,
-    /** Another app may have the ID by now, so this also gets which one it was, if that is known. */
-    nameOfInstalled: (appId: string, installationId: string | undefined) => string,
+    /** Another unit may have the ID by now, so this also gets which one it was, if that is known. */
+    nameOfInstalled: (unitId: string, installationId: string | undefined) => string,
 ): { who: string; lines: string[] } {
     const { actor, outcome, requested_by: requester, trace } = record;
-    const nameOf = (appId: string) => nameOfInstalled(appId, trace?.installation_id);
+    const nameOf = (unitId: string) => nameOfInstalled(unitId, trace?.installation_id);
     const lines: string[] = [];
 
     if (actor === "policy" && outcome === "granted") {
@@ -326,33 +402,27 @@ export function whoDecided(
         lines.push(`Requested by ${requester.actor === "user" ? "you" : nameActor(requester, nameOf)}`);
     }
     if (trace) {
-        const isNamed = actor === "app" || requester?.actor === "app";
+        const isNamed = actor === "unit" || requester?.actor === "unit";
         const update = traceLine(trace);
-        lines.push(isNamed ? update : `${nameOf(trace.app_id)}: ${update}`);
+        lines.push(isNamed ? update : `${nameOf(trace.unit_id)}: ${update}`);
     }
     return { who: nameActor(record, nameOf), lines };
 }
 
-const COMPONENT_NAMES: Record<string, string> = {
-    view: "what you see",
-    watcher: "its background program",
-};
-
 /** What an update changed, one line each. */
 export function changeLines(revision: RevisionSummary, labelOf: (capabilityId: string) => string): string[] {
-    const { changes, version, view_check: viewCheck } = revision;
+    const { changes, is_damaged: isDamaged, view_check: viewCheck } = revision;
     const lines: string[] = [];
 
-    if (version === null) {
+    if (isDamaged) {
         lines.push("Its saved files are damaged, so wyco won't run it.");
     }
     if (changes) {
         lines.push(...changes.reasons);
         lines.push(...changes.removed.map((id) => `No longer uses: ${labelOf(id)}`));
 
-        if (changes.components.length > 0) {
-            const names = changes.components.map((name) => COMPONENT_NAMES[name] ?? name);
-            lines.push(`New code for ${names.join(" and ")}`);
+        if (changes.code) {
+            lines.push("New code");
         }
     }
     if (viewCheck === "not_checked") {

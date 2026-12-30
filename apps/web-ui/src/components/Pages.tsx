@@ -1,6 +1,7 @@
 import type { BoundaryAttestation, CapabilityDescriptor, DecisionRecord } from "@wyco/core";
+import { unitTitle } from "@wyco/core/shell";
 import { useEffect, useState } from "react";
-import { fetchAudit, type AppSummary, type PendingRequests, type SourceStatus } from "../api.js";
+import { fetchAudit, type PendingRequests, type SourceStatus, type UnitSummary } from "../api.js";
 import { REACH_TITLE, factsOf, reachOf, whoDecided } from "../describe.js";
 import { Fields } from "./Disclosure.js";
 import { Time } from "./Icon.js";
@@ -112,7 +113,7 @@ function Decision({
     nameOf,
 }: {
     record: DecisionRecord;
-    nameOf: (appId: string, installationId: string | undefined) => string;
+    nameOf: (unitId: string, installationId: string | undefined) => string;
 }) {
     const { who, lines } = whoDecided(record, nameOf);
 
@@ -138,10 +139,10 @@ function Decision({
 }
 
 export function HistoryPage({
-    apps,
+    units,
     caps,
 }: {
-    apps: AppSummary[];
+    units: UnitSummary[];
     caps: ReadonlyMap<string, CapabilityDescriptor>;
 }) {
     const [records, setRecords] = useState<DecisionRecord[] | null>(null);
@@ -160,17 +161,17 @@ export function HistoryPage({
         return () => clearInterval(timer);
     }, []);
 
-    const nameOf = (appId: string, installationId: string | undefined) => {
-        const app = apps.find((a) => a.id === appId && a.installation_id === installationId);
-        return app?.manifest.name ?? appId;
+    const nameOf = (unitId: string, installationId: string | undefined) => {
+        const isSame = units.some((u) => u.id === unitId && u.installation_id === installationId);
+        return isSame ? unitTitle(unitId) : `${unitTitle(unitId)} (removed)`;
     };
     return (
         <div className="page">
             <h1>History</h1>
-            <Updates apps={apps} caps={caps} />
+            <Updates units={units} caps={caps} />
             <h2>Decisions</h2>
             <p>
-                The latest 200 decisions, who made each one, and which update of the app it is about. Values are
+                The latest 200 decisions, who made each one, and which update it is about. Values are
                 never recorded.
             </p>
             {error && <p className="bad">Couldn't load the history. Trying again.</p>}

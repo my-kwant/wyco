@@ -9,143 +9,72 @@ export const ConfirmationModeSchema = z.enum([
 ]);
 export type ConfirmationMode = z.infer<typeof ConfirmationModeSchema>;
 
-/** Application lifecycle states. */
-export const ApplicationLifecycleSchema = z.enum([
+/** Unit lifecycle states. */
+export const UnitLifecycleSchema = z.enum([
     "planned",
     "approved",
     "running",
     "stopped",
     "errored",
 ]);
-export type ApplicationLifecycle = z.infer<typeof ApplicationLifecycleSchema>;
+export type UnitLifecycle = z.infer<typeof UnitLifecycleSchema>;
 
-/** The parts an application can have. Their names also say which file and runtime each one has. */
-export const COMPONENT_NAMES = ["view", "watcher"] as const;
-export type ComponentName = (typeof COMPONENT_NAMES)[number];
+/** No dot, so that it can't be mistaken for a capability of a source, such as `nas.shares`. */
+export const UNIT_ID = /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/;
 
-/** Capability grant requested by an Application in wyco.json. */
-export const ManifestCapabilityGrantSchema = z
+/** What a unit may do with one capability, or with another unit. */
+export const GrantSchema = z
     .object({
-        id: z.string().min(1),
         /** No default: whoever says nothing must not get everything without anyone noticing. */
         tier: z.string().min(1),
-        /** The components that may use it. No other one can, whatever its code says. */
-        used_by: z
-            .array(z.enum(COMPONENT_NAMES), {
-                required_error:
-                    'List the components that use it, such as ["view"]. This replaces allowed_capabilities in the components.',
-            })
-            .transform((names) => COMPONENT_NAMES.filter((name) => names.includes(name))),
         confirm: ConfirmationModeSchema.optional(),
         max_calls_per_minute: z.number().int().positive().optional(),
         /** Optional user/plan JSON Schema overlay narrowing allowed capability inputs. */
         input_constraints: JsonSchemaSchema.optional(),
     })
     .strict();
-export type ManifestCapabilityGrant = z.infer<typeof ManifestCapabilityGrantSchema>;
+export type Grant = z.infer<typeof GrantSchema>;
 
-/** Sandboxed browser iframe component (`view.tsx`). */
-const ViewComponentSchema = z
+export const UnitOutputSchema = z
     .object({
-        entry: z.string().min(1).default("view.tsx"),
-        runtime: z.literal("browser_iframe").default("browser_iframe"),
-        allowed_streams: z.array(z.string().min(1)).optional(),
-        /** Optional JSON Schema for agent-supplied props passed to `export default function View(props)`. */
-        props_schema: JsonSchemaSchema.optional(),
+        /** `request` returns one value for each call, and `stream` goes on. */
+        shape: z.enum(["request", "stream"]),
+        schema: JsonSchemaSchema,
     })
     .strict();
+export type UnitOutput = z.infer<typeof UnitOutputSchema>;
 
-/** Default-deny Deno background worker component (`watcher.ts`). */
-const WatcherComponentSchema = z
+/** Code that is given some capabilities, and can become one itself. Its ID is not part of it. */
+export const UnitManifestSchema = z
     .object({
-        entry: z.string().min(1).default("watcher.ts"),
-        runtime: z.literal("deno_worker").default("deno_worker"),
-        output_schema: JsonSchemaSchema,
-    })
-    .strict();
-
-/** Static manifest (`wyco.json`) governing an Application's capabilities and components. */
-export const ApplicationManifestSchema = z
-    .object({
-        id: z.string().min(1),
-        name: z.string().min(1),
-        version: z.string().min(1),
         purpose: z.string().min(1),
-        capabilities: z.array(ManifestCapabilityGrantSchema),
-        components: z
-            .object({
-                view: ViewComponentSchema.optional(),
-                watcher: WatcherComponentSchema.optional(),
-            })
-            .strict(),
+        /** `screen` is a view in a sandboxed frame, and `background` a program without any access of its own. */
+        runs: z.enum(["screen", "background"]),
+        /** All that its code can call, by ID: capabilities of the sources, and other units. */
+        uses: z.record(z.string().min(1), GrantSchema).default({}),
+        input: JsonSchemaSchema.optional(),
+        /** Only a unit with an output can be used by others. */
+        output: UnitOutputSchema.optional(),
     })
     .strict()
-    .superRefine((manifest, ctx) => {
-        if (!manifest.components.view && !manifest.components.watcher) {
-            ctx.addIssue({
-                code: z.ZodIssueCode.custom,
-                path: ["components"],
-                message: "Application manifest must declare at least one component (view or watcher)",
-            });
+    .superRefine(({ runs, input, output }, ctx) => {
+        const refuse = (path: string, message: string) => {
+            ctx.addIssue({ code: z.ZodIssueCode.custom, path: [path], message });
+        };
+        if (runs === "screen" && output) {
+            refuse("output", "A unit that runs on the screen can't have an output yet");
         }
-
-        const declaredCaps = new Set<string>();
-        manifest.capabilities.forEach((cap, idx) => {
-            if (declaredCaps.has(cap.id)) {
-                ctx.addIssue({
-                    code: z.ZodIssueCode.custom,
-                    path: ["capabilities", idx, "id"],
-                    message: `Duplicate capability grant "${cap.id}" in manifest`,
-                });
-            }
-            declaredCaps.add(cap.id);
-
-            if (cap.used_by.length === 0) {
-                ctx.addIssue({
-                    code: z.ZodIssueCode.custom,
-                    path: ["capabilities", idx, "used_by"],
-                    message: "Name at least one component, or leave out a capability that nothing uses",
-                });
-            }
-            for (const name of cap.used_by) {
-                if (!manifest.components[name]) {
-                    ctx.addIssue({
-                        code: z.ZodIssueCode.custom,
-                        path: ["capabilities", idx, "used_by"],
-                        message: `"${cap.id}" is used by "${name}", but the app has no "${name}" component`,
-                    });
-                }
-            }
-        });
-
-        if (manifest.components.view) {
-            const declaredStreams = new Set<string>();
-            if (manifest.components.watcher) {
-                declaredStreams.add("watcher");
-            }
-
-            for (const streamId of manifest.components.view.allowed_streams ?? []) {
-                if (!declaredStreams.has(streamId)) {
-                    const available =
-                        declaredStreams.size > 0
-                            ? `declared streams: [${[...declaredStreams].join(", ")}]`
-                            : "no watcher component is declared";
-                    ctx.addIssue({
-                        code: z.ZodIssueCode.custom,
-                        path: ["components", "view", "allowed_streams"],
-                        message: `View references unknown stream "${streamId}" (${available})`,
-                    });
-                }
-            }
+        // Either would need a run of its own for each caller
+        if (runs === "background" && input) {
+            refuse("input", "A unit that runs in the background can't have an input yet");
+        }
+        if (runs === "background" && output?.shape === "request") {
+            refuse("output", 'A unit that runs in the background can only have an output of shape "stream" yet');
         }
     });
+export type UnitManifest = z.infer<typeof UnitManifestSchema>;
 
-export type ApplicationManifest = z.infer<typeof ApplicationManifestSchema>;
-
-/** What one component may use. */
-export function grantsOf(
-    manifest: ApplicationManifest,
-    component: ComponentName,
-): ManifestCapabilityGrant[] {
-    return manifest.capabilities.filter((grant) => grant.used_by.includes(component));
-}
+/** What an agent plans at once, by ID. Units that use each other belong in one plan. */
+export const UnitPlanSchema = z
+    .object({ units: z.record(z.string().regex(UNIT_ID), z.unknown()) })
+    .strict();

@@ -1,17 +1,17 @@
 import { bodyLimit } from "hono/body-limit";
 import { getCookie } from "hono/cookie";
 import { startWith, Subject } from "rxjs";
-import { ProgramRunner } from "../apps/programs.js";
-import { SubmissionQueue } from "../apps/submissions.js";
-import { WorkerSupervisor } from "../apps/supervisor.js";
+import { ProgramRunner } from "../units/programs.js";
+import { SubmissionQueue } from "../units/submissions.js";
+import { WorkerSupervisor } from "../units/supervisor.js";
 import { WycoGate } from "../gate/gate.js";
 import type { RenderChecker } from "../preview/render-check.js";
 import type { SourceStatus } from "../sources/mcp-client.js";
 import { answerError } from "./answers.js";
-import { appRoutes } from "./app-routes.js";
+import { unitRoutes } from "./unit-routes.js";
 import { DaemonAuth, SHELL_COOKIE, isAgentRoute, isPublicRoute, isTrustedOrigin } from "./auth.js";
 import { callRoutes } from "./call-routes.js";
-import { newRoutes, type DaemonRoutes, type OpenedApp, type RouteContext } from "./context.js";
+import { newRoutes, type DaemonRoutes, type OpenedUnit, type RouteContext } from "./context.js";
 import { shellPage } from "./shell-page.js";
 import { shellRoutes } from "./shell-routes.js";
 
@@ -39,16 +39,12 @@ export function createDaemonApp(
         supervisor,
         programs: new ProgramRunner(gate, supervisor),
         submissions: new SubmissionQueue(gate, opts.renderChecker),
-        opened$: new Subject<OpenedApp>(),
+        opened$: new Subject<OpenedUnit>(),
         sources: opts.sources ?? (() => []),
     };
 
-    // In the background, one at a time for each app. They wait for the user after that
-    gate.registry.changes$.pipe(startWith(null)).subscribe(() => {
-        for (const { id } of gate.listApps()) {
-            void context.submissions.renew(id);
-        }
-    });
+    // In the background. They wait for the user after that
+    gate.registry.changes$.pipe(startWith(null)).subscribe(() => void context.submissions.renewAll());
 
     const app = newRoutes();
     app.onError(answerError);
@@ -79,7 +75,7 @@ export function createDaemonApp(
     app.get("/health", (c) => c.json({ ok: true, service: "wyco-daemon" }));
 
     app.route("/", shellRoutes(context));
-    app.route("/", appRoutes(context));
+    app.route("/", unitRoutes(context));
     app.route("/", callRoutes(context));
     app.route("/", shellPage());
     return app;
