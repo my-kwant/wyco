@@ -119,6 +119,68 @@ describe("questions that the user switched off for a unit", () => {
     });
 });
 
+describe("calls of a program that wyco has to ask about", () => {
+    const USES: Uses = { "home.light": {}, "news.read": {} };
+    const blocked = (gate: WycoGate, unitId: string) => gate.blockedCallsOf(gate.getUnit(unitId)!);
+
+    it("are listed once they were blocked, until the user lets it make them", async () => {
+        const gate = newGate();
+        install(gate, { watch: program(USES) });
+        let added = 0;
+        gate.calls.blocked.added$.subscribe(() => added++);
+        assert.deepEqual(blocked(gate, "watch"), []);
+
+        await asks(gate, "watch", "news.read");
+        assert.deepEqual(blocked(gate, "watch"), []);
+        await asks(gate, "watch", "home.light");
+        await asks(gate, "watch", "home.light");
+        assert.deepEqual([blocked(gate, "watch"), added], [["home.light"], 1]);
+
+        gate.setUnasked("watch", ["untrusted"]);
+        assert.deepEqual(blocked(gate, "watch"), []);
+    });
+
+    it("are no longer listed after an update", async () => {
+        const gate = newGate();
+        install(gate, { watch: program(USES) });
+        await asks(gate, "watch", "home.light");
+        install(gate, { watch: program(USES) }, "// another way");
+        assert.deepEqual(blocked(gate, "watch"), []);
+    });
+
+    it("don't include those of a view, which can ask", async () => {
+        const gate = newGate();
+        install(gate, { board: view(USES) });
+        assert.equal(await asks(gate, "board", "home.light"), "per_invocation");
+        assert.deepEqual(blocked(gate, "board"), []);
+    });
+
+    it("are listed with the program that they were made for, because the user decides there", async () => {
+        const gate = newGate();
+        const lamp = program({ "home.light": {} }, { input: TEXT });
+        install(gate, { lamp, watch: program({ lamp: {}, "news.read": {} }) });
+        const caller = gate.calls.callerOf(gate.calls.openSession("watch").id)!;
+        const { id: sessionId } = gate.calls.openSession("lamp", undefined, caller);
+        const result = await gate.calls.invokeAsUnit({ sessionId, capabilityId: "home.light", input: {} });
+        assert.equal(result.status, "awaiting_approval");
+        assert.deepEqual([blocked(gate, "watch"), blocked(gate, "lamp")], [["home.light"], []]);
+    });
+
+    it("are shown to the user, and not to agents", async () => {
+        const gate = newGate();
+        install(gate, { watch: program(USES) });
+        await asks(gate, "watch", "home.light");
+        const auth = new DaemonAuth();
+        const app = createDaemonApp(gate, undefined, { auth });
+        const read = async (token: string, route: string) =>
+            (await app.request(`http://localhost${route}`, { headers: { Authorization: `Bearer ${token}` } })).text();
+        assert.deepEqual(JSON.parse(await read(auth.shellToken, "/units")).units[0].blocked, ["home.light"]);
+        for (const route of ["/units", "/units/watch"]) {
+            assert.doesNotMatch(await read(auth.agentToken, route), /blocked/);
+        }
+    });
+});
+
 describe("an update of a unit with questions switched off", () => {
     const START: Uses = { "bank.read": {}, "home.light": {}, "news.read": {}, "web.search": {} };
 

@@ -317,6 +317,24 @@ export default () => concat(of(1, 2, 3), ${end}).pipe(finalize(() => notify({ le
         assert.deepEqual(problems(), ["again"]);
     });
 
+    it("stays blocked if that ended it, and not once the user stops it", async (t) => {
+        const gate = new WycoGate();
+        install(gate, { ending: program({ "core.notify": { confirm: "per_invocation" } }, streamOf({ type: "number" })) });
+        const supervisor = new WorkerSupervisor(gate, shell(t));
+        t.after(() => supervisor.shutdown());
+        const blocked = () => gate.blockedCallsOf(gate.getUnit("ending")!);
+        const input = { level: "info", message: "hello" };
+        const tries = `echo '${JSON.stringify({ type: "invoke", req_id: "r1", capability_id: "core.notify", input })}'`;
+
+        supervisor.start("ending", `${tries}; read answer; exit 1`);
+        await waitFor(() => !supervisor.isRunning("ending"));
+        assert.deepEqual(blocked(), ["core.notify"]);
+
+        supervisor.start("ending", `${tries}; sleep 5`);
+        await supervisor.stop("ending");
+        assert.deepEqual(blocked(), []);
+    });
+
     it("is read to the end when it is gone before its last value was read", async (t) => {
         // The part in the background writes to the same output after the program itself has ended
         const late = `(sleep 0.2; echo '{"type":"emit","value":1}'; echo "last words" >&2) &`;

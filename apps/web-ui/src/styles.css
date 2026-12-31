@@ -64,6 +64,10 @@ summary { cursor: pointer; }
 .rail li button:not(.link, .needs-you, .remove):hover { background: var(--hover); }
 .rail [aria-current="true"], .rail [aria-current="page"] { background: var(--panel); font-weight: 600; }
 .unit-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* On a line of its own, because the switch of a program leaves little room beside the name */
+.unit-name:has(~ .bad) { flex-basis: 100%; }
+.rail li button:has(.bad) { flex-wrap: wrap; row-gap: 0; }
+.rail .bad { font-size: 13px; font-weight: 600; }
 .running { width: 8px; height: 8px; border-radius: 50%; background: var(--running); flex: none; }
 .count { font-size: 13px; font-weight: 600; color: var(--accent); }
 .needs-you { background: var(--ask); color: var(--ask-ink); border-radius: 5px; padding: 1px 7px; font-size: 13px; font-weight: 600; }
@@ -75,7 +79,7 @@ summary { cursor: pointer; }
 .rail .units li:has(.needs-you) button:not(.needs-you, .remove) { padding-inline-end: 104px; }
 .rail .units li:has(.switch) button:not(.needs-you, .remove) { padding-inline-end: 76px; }
 .units .switch { position: absolute; inset-block-start: 50%; inset-inline-end: 36px; translate: 0 -50%; }
-.units .remove { position: absolute; inset-block-start: 3px; inset-inline-end: 3px; }
+.units .remove { position: absolute; inset-block-start: 50%; inset-inline-end: 3px; translate: 0 -50%; }
 .free-switching { margin-top: auto; padding: 0 10px; font-size: 14px; display: grid; gap: 8px; justify-items: start; }
 .free-switching .device-head { width: 100%; }
 .window-note { padding: 0 10px; color: var(--muted); font-size: 13px; }

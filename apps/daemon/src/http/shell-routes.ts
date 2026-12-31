@@ -28,6 +28,7 @@ export function shellRoutes({ gate, auth, supervisor, opened$, pages, sources }:
             map(() => undefined),
         ),
         supervisor.programChanges$.pipe(map(() => undefined)),
+        gate.calls.blocked.added$,
     ).pipe(auditTime(50));
 
     /** Exchanges a one-time pairing code for the browser's shell session. */

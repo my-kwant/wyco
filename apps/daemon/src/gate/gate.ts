@@ -378,6 +378,17 @@ export class WycoGate {
             : [];
     }
 
+    /** What a unit couldn't do because nobody could be asked, as long as it would be blocked again. */
+    blockedCallsOf({ id, active, slot, unasked }: UnitRecord): string[] {
+        const blocked = slot.current && this.calls.blocked.of(id, slot.current.revisionId);
+        if (!active || !blocked?.size) {
+            return [];
+        }
+        const isAsked = ({ reasons }: UnitCall) => reasons.some((reason) => !unasked.includes(reason));
+        const calls = this.callsInUse(active).filter((call) => blocked.has(call.use.id) && isAsked(call));
+        return [...new Set(calls.map(({ use }) => use.id))];
+    }
+
     /** All calls that can be made for a version of a unit, with the other units as they are. */
     callsInUse(unit: RecordedUnit): UnitCall[] {
         return callsOf(unit, this.registry, this.runsInUse);

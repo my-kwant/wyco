@@ -138,6 +138,8 @@ export interface UnitSummary {
     approved_unasked: AskReason[];
     /** What its sources say now that the user never agreed to. It is paused if there is any. */
     paused_by: string[];
+    /** The capabilities that it tried to use in vain: wyco has to ask first, and can't in a program. */
+    blocked: string[];
     /**
      * The units that one decision covers, with this one: each after those that it uses. Empty while
      * nothing waits for the user.

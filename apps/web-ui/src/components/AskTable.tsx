@@ -2,7 +2,7 @@ import type { AskReason, CapabilityDescriptor, UnitManifest } from "@wyco/core";
 import { runsPerCall } from "@wyco/core/shell";
 import { useState } from "react";
 import type { UnitAccess } from "../api.js";
-import { ASK_TITLE, UNASKED_MEANS, askRules, quoted } from "../describe.js";
+import { ASK_TITLE, UNASKED_MEANS, askRules, nameOfCall } from "../describe.js";
 
 /** What wyco asks about before the calls of a unit. The user can switch each part off, and on again. */
 export function AskTable({
@@ -56,10 +56,7 @@ export function AskTable({
                             {ASK_TITLE[reason]}
                         </label>
                         <p className="faint">
-                            {ids.map((id) => {
-                                const description = catalogue.get(id)?.description;
-                                return description ? quoted(description, 80) : id;
-                            }).join(", ")}
+                            {ids.map((id) => nameOfCall(id, catalogue)).join(", ")}
                         </p>
                         {!isAsked && <p className="unasked">{UNASKED_MEANS[reason]}</p>}
                     </li>

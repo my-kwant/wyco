@@ -35,7 +35,7 @@ import {
 import { UnitPanel } from "./components/UnitPanel.js";
 import { WindowNote } from "./components/WindowNote.js";
 import { DEMOS, mainUnitOf, type Demo } from "./demos.js";
-import { deviceQuestions, mainOf, reviewsOf, shownDevices, withUnits } from "./describe.js";
+import { deviceQuestions, mainOf, reviewsOf, shownDevices, stopOf, withUnits } from "./describe.js";
 import { useDaemon } from "./useDaemon.js";
 import { usePersisted } from "./usePersisted.js";
 
@@ -366,7 +366,7 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
 
     // --- Inbox and notifications ---------------------------------------------------------------
     const reviews = useMemo(() => reviewsOf(units ?? []), [units]);
-    const paused = useMemo(() => (units ?? []).filter((u) => u.paused_by.length > 0), [units]);
+    const stops = useMemo(() => (units ?? []).flatMap(stopOf), [units]);
     const notifications = daemon.notifications.filter((n) => n.at > (clearedAt[n.unit_id] ?? 0));
     const unread = notifications.filter((n) => n.at > readAt && !muted.includes(n.unit_id));
     const devices = useMemo(() => shownDevices(daemon.devices, units ?? []), [daemon.devices, units]);
@@ -395,16 +395,15 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
 
     // Outside this tab: say who, never what, because it may show on a lock screen
     const announced = useRef(new Set<string>());
-    const pausedAtStart = useRef<string[] | null>(null);
+    const stoppedAtStart = useRef<string[] | null>(null);
     useEffect(() => {
-        const pauses = paused.map((u) => ({ id: `${u.id}:${u.paused_by.join()}`, name: unitTitle(u.id) }));
         if (units) {
-            pausedAtStart.current ??= pauses.map(({ id }) => id);
+            stoppedAtStart.current ??= stops.map(({ id }) => id);
         }
         const fresh = [
-            ...pauses
-                .filter(({ id }) => !pausedAtStart.current?.includes(id))
-                .map(({ id, name }) => ({ id, at: Date.now(), text: `${name} is paused` })),
+            ...stops
+                .filter(({ id }) => !stoppedAtStart.current?.includes(id))
+                .map((stop) => ({ ...stop, at: Date.now() })),
             ...waiting.map((r) => ({ id: `${r.id}:${r.status}`, at: r.created_at, text: "wyco is waiting for your answer" })),
             ...questions.map(({ id, since }) => ({ id, at: since, text: "wyco is waiting for your answer" })),
             ...unread
@@ -420,7 +419,7 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
         }
         const note = new Notification("wyco", { body: fresh[0]!.text, tag: "wyco" });
         note.onclick = () => window.focus();
-    }, [units, paused, waiting, questions, unread, desktopAlerts]);
+    }, [units, stops, waiting, questions, unread, desktopAlerts]);
 
     const toggleDesktopAlerts = async () => {
         if (desktopAlerts) {
@@ -530,6 +529,7 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
                     {(units ?? []).map((unit) => {
                         const title = unitTitle(unit.id);
                         const isPaused = unit.paused_by.length > 0;
+                        const isBlocked = unit.blocked.length > 0;
                         const needsReview = unit.decided_with.length > 0 && !isPaused;
                         const count = unread.filter((n) => n.unit_id === unit.id).length;
                         const hasSwitch =
@@ -546,7 +546,8 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
                                 >
                                     <span className="unit-name">{title}</span>
                                     {isPaused && <span className="stopped">Paused</span>}
-                                    {!isPaused && unit.problems > 0 && <span className="bad">Problem</span>}
+                                    {isBlocked && <span className="bad">Blocked</span>}
+                                    {!isPaused && !isBlocked && unit.problems > 0 && <span className="bad">Problem</span>}
                                     {!isPaused && !needsReview && count > 0 && <span className="count" aria-label={`${count} new`}>{count}</span>}
                                     {unit.running && !unit.switched_on && (
                                         <span className="running" title="Running while something uses it" />

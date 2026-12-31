@@ -415,6 +415,24 @@ export function whyClosed(unit: UnitSummary): string | null {
     return `${name} isn't finished yet. Its agent still has to submit working code.`;
 }
 
+/** What wyco kept a program from doing, for the user to decide about. */
+export function blockedLine(
+    { blocked }: UnitSummary,
+    catalogue: ReadonlyMap<string, CapabilityDescriptor>,
+): string {
+    const [first = "", ...others] = blocked;
+    const more = others.length > 0 ? ` and ${others.length} more` : "";
+    return `wyco blocked ${nameOfCall(first, catalogue)}${more}, because it can't ask you about an app in the background. Open it to decide.`;
+}
+
+/** What keeps a unit from doing its work, if anything. Says who, but not what: it may show on a lock screen. */
+export function stopOf({ id, paused_by: changes, blocked }: UnitSummary): Array<{ id: string; text: string }> {
+    if (changes.length > 0) {
+        return [{ id: `${id}:${changes.join()}`, text: `${unitTitle(id)} is paused` }];
+    }
+    return blocked.length > 0 ? [{ id: `${id}:${blocked.join()}`, text: `wyco blocked ${unitTitle(id)}` }] : [];
+}
+
 /** The devices to show: those that an approved app can change, and those with something for the user to undo. */
 export function shownDevices(devices: readonly DeviceStatus[], units: Iterable<UnitSummary>): DeviceStatus[] {
     const access = [...units].flatMap((unit) => unit.approved_access ?? []);
@@ -548,6 +566,12 @@ export function reveal(text: string): string {
 export function quoted(text: string, maxLength = Infinity): string {
     const words = text.replace(/["“”„‟«»❝❞〝〞〟＂]/g, "'").trim();
     return `“${reveal(words.length > maxLength ? `${words.slice(0, maxLength)}…` : words)}”`;
+}
+
+/** What a capability does, short enough for a list. */
+export function nameOfCall(id: string, catalogue: ReadonlyMap<string, CapabilityDescriptor>): string {
+    const description = catalogue.get(id)?.description;
+    return description ? quoted(description, 80) : id;
 }
 
 /** What became of a request that the user is still reading. */

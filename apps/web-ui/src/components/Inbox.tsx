@@ -2,7 +2,7 @@ import type { ApprovalRequest, CapabilityDescriptor } from "@wyco/core";
 import { unitTitle } from "@wyco/core/shell";
 import { useState } from "react";
 import type { DeviceStatus, PendingRequests, UnitNotification, UnitSummary } from "../api.js";
-import { deviceQuestions, mainOf, namesOf, reveal, reviewLine } from "../describe.js";
+import { blockedLine, deviceQuestions, mainOf, namesOf, reveal, reviewLine } from "../describe.js";
 import { DeviceQuestionCard, DeviceRow } from "./DeviceRow.js";
 import { Icon, Time } from "./Icon.js";
 import { RequestCard } from "./Questions.js";
@@ -126,6 +126,7 @@ export function Inbox({
     const waiting = requests.length + reviews.length + questions.length;
     // The others that are paused can be reviewed
     const stuck = [...units.values()].filter((u) => u.paused_by.length > 0 && u.decided_with.length === 0);
+    const blocked = [...units.values()].filter((u) => u.blocked.length > 0);
 
     return (
         <aside className="inbox" aria-label="Inbox">
@@ -165,6 +166,12 @@ export function Inbox({
                     <button type="button" key={unit.id} className="stopped-row" onClick={() => onShowUnit(unit.id)}>
                         <strong>{unitTitle(unit.id)}</strong>
                         is paused, because something it uses changed
+                    </button>
+                ))}
+                {blocked.map((unit) => (
+                    <button type="button" key={unit.id} className="stopped-row" onClick={() => onShowUnit(unit.id)}>
+                        <strong>{unitTitle(unit.id)}</strong>
+                        {blockedLine(unit, caps)}
                     </button>
                 ))}
                 {requests.map((r) =>
@@ -208,7 +215,7 @@ export function Inbox({
                 </section>
             )}
 
-            {waiting === 0 && stuck.length === 0 && groups.size === 0 && (
+            {waiting === 0 && stuck.length === 0 && blocked.length === 0 && groups.size === 0 && (
                 <p className="faint">Nothing needs you. Questions from wyco and messages from your apps arrive here.</p>
             )}
 

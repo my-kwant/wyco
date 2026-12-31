@@ -44,6 +44,7 @@ import {
 import { accessInForce, callsOf, readableBy } from "./access.js";
 import type { ApprovalBroker, DecidedRequest } from "./approvals.js";
 import type { AuditLog, RecordDecisionInput } from "./audit.js";
+import { BlockedCalls } from "./blocked.js";
 import type { DeviceControl } from "./control.js";
 import { AGENT_HOLDS, reasonsToAsk, type Askable } from "./difc.js";
 import type { CapabilityUse } from "./environments.js";
@@ -253,6 +254,7 @@ export interface CallingUnits {
  * and never changes it.
  */
 export class CallGate {
+    readonly blocked = new BlockedCalls();
     private readonly rateLimiter = new SlidingWindowRateLimiter();
     /** Ending a session also withdraws the questions it was asking the user. */
     private readonly sessions = new SessionRegistry(({ id }) =>
@@ -403,6 +405,7 @@ export class CallGate {
         // They can only be asked in an open view: for its own calls, and for those of the runs it started
         if (origin.runs !== "screen") {
             this.record(entry, "denied", { reason: "nobody_to_ask" });
+            this.blocked.add(origin, capabilityId);
             return result;
         }
         const request_id = this.approvals.create({

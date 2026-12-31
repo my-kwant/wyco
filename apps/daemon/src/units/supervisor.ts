@@ -223,6 +223,7 @@ export class WorkerSupervisor {
         // Those who follow it wait for the next run
         this.outputOf(unitId).next(null);
         await this.end(worker);
+        this.gate.calls.blocked.forget(unitId);
 
         const unit = this.gate.getUnit(unitId);
         if (unit?.slot === worker.slot) {

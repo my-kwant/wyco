@@ -23,6 +23,16 @@ M8 was added to 1.0 on 2026-12-27, after using the first apps that agents built 
 
 M7 comes first because the rest depend on it. An application can only be trusted with private data (M8) if an agent cannot quietly replace the code that reads it, and a template can only be reused (M9) if there is one known version to share.
 
+## wyco tells you when it blocks an app in the background (2026-12-31)
+
+An app that reads what others wrote has to ask you before it changes something. An app in the background can't ask yet, so its change was blocked, and nobody told you. The app ran, and nothing happened.
+
+- **The inbox says what was blocked,** such as "Turn the light on in one color". A click opens the app, where you can let it do that without asking. The app is marked "Blocked" in the list on the left, and there is a desktop alert if you have those on.
+- **It goes away by itself** once you decide, switch the app off, or its agent sends an update.
+- **The weather no longer counts as something that others wrote.** The example source lets only numbers and times through now, so nobody can put words into a forecast. "Check the weather in the background and update my lights" works without a question.
+
+**What you may notice:** an app you already have that reads the weather goes on asking as before, until its next update.
+
 ## Examples that you would use (2026-12-31)
 
 `pnpm demo` now comes with apps and sources that work with real things. Before, the largest example was a made-up NAS, and others needed the author's own devices or keys.

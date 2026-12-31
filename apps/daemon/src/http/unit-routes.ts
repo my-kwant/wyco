@@ -143,6 +143,8 @@ export function unitRoutes({
                 approved_unasked: unasked,
                 /** What its sources say now that the user never agreed to. It is paused if there is any. */
                 paused_by: slot.pausedBy,
+                /** What it couldn't do, because wyco has to ask first and can't in a program. */
+                blocked: gate.blockedCallsOf(unit),
                 /** The units that one decision covers, with this one. Empty while nothing waits. */
                 decided_with: gate.updatesWith(id),
                 approval_digest: gate.approvalDigest(unit),

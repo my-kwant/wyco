@@ -11,6 +11,7 @@ import type { DeviceStatus, DeviceRequest, RevisionSummary, UnitAccess, UnitSumm
 import {
     accessOrigin,
     askRules,
+    blockedLine,
     capabilitiesOf,
     changeLines,
     dependsOnCaller,
@@ -38,6 +39,7 @@ import {
     shownDevices,
     sinceRead,
     startsOnceAllowed,
+    stopOf,
     whoDecided,
     whyClosed,
     withUnasked,
@@ -107,6 +109,7 @@ const unit = (id: string, over: Partial<UnitSummary> = {}): UnitSummary =>
         decided_with: [],
         approval_digest: "",
         paused_by: [],
+        blocked: [],
         last_update_declined: false,
         escalation_reasons: [],
         ...over,
@@ -240,6 +243,22 @@ describe("disclosure descriptions", () => {
         assert.match(closed({ paused_by: ["It wipes now"], last_update_declined: true })!, /is paused.*It wipes now/);
         assert.equal(closed({ approved_manifest: manifest({}) }), null);
         assert.equal(closed({ decided_with: ["a"] }), null);
+    });
+
+    it("says what wyco kept a program from doing", () => {
+        const caps = new Map([["home.light", cap({ id: "home.light", description: "Turn the light on" })]]);
+        const line = (blocked: string[]) => blockedLine(unit("a", { blocked }), caps);
+        assert.match(line(["home.light"]), /^wyco blocked “Turn the light on”, because it can't ask/);
+        assert.match(line(["home.light", "home.door"]), /“Turn the light on” and 1 more,/);
+        assert.match(line(["home.door"]), /blocked home\.door,/);
+    });
+
+    it("alerts to a unit that stopped working, without saying what it is about", () => {
+        assert.deepEqual(stopOf(unit("weather-light")), []);
+        const [blocked] = stopOf(unit("weather-light", { blocked: ["home.light"] }));
+        assert.equal(blocked!.text, "wyco blocked Weather light");
+        const [paused] = stopOf(unit("weather-light", { paused_by: ["It wipes now"], blocked: ["home.light"] }));
+        assert.equal(paused!.text, "Weather light is paused");
     });
 
     it("describes the output of a unit as what other units can use", () => {

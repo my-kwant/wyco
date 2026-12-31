@@ -9,18 +9,19 @@ const Hour = z.object({
     rainChancePercent: z.number().nullable(),
 });
 
-type Series = (number | null)[];
+const Series = z.array(z.number().nullable());
 
-type OpenMeteo = {
-    utc_offset_seconds: number;
-    hourly: {
-        time: string[];
-        temperature_2m: Series;
-        relative_humidity_2m: Series;
-        wind_speed_10m: Series;
-        precipitation_probability: Series;
-    };
-};
+/** Lets only numbers and times through, so nobody can put words into a forecast. */
+const OpenMeteo = z.object({
+    utc_offset_seconds: z.number(),
+    hourly: z.object({
+        time: z.array(z.string().regex(/^\d{4}-\d\d-\d\dT\d\d:\d\d$/)),
+        temperature_2m: Series,
+        relative_humidity_2m: Series,
+        wind_speed_10m: Series,
+        precipitation_probability: Series,
+    }),
+});
 
 function utcOffset(seconds: number): string {
     const minutes = Math.abs(seconds) / 60;
@@ -34,7 +35,8 @@ weather.register(
     request("hourly", {
         description:
             "Hourly weather forecast for a location. hours[0] is the current hour and the rest are upcoming. Never includes past hours.",
-        labels: ["untrusted", "external"], // the coordinates are sent to Open-Meteo
+        // The coordinates are sent to Open-Meteo. Not `untrusted`, because no text comes back
+        labels: ["external"],
         input: z.object({
             latitude: z.number().min(-90).max(90),
             longitude: z.number().min(-180).max(180),
@@ -59,7 +61,12 @@ weather.register(
                 throw new Error(`Open-Meteo responded with ${response.status}`);
             }
 
-            const { hourly, utc_offset_seconds } = (await response.json()) as OpenMeteo;
+            const { data } = OpenMeteo.safeParse(await response.json());
+            if (!data) {
+                throw new Error("Open-Meteo sent something other than a forecast");
+            }
+
+            const { hourly, utc_offset_seconds } = data;
             const offset = utcOffset(utc_offset_seconds);
             return {
                 hours: hourly.time.map((time, i) => ({

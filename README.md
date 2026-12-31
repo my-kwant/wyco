@@ -223,7 +223,7 @@ light.register(
 
 The first app that changes the light then has it, wyco asks you before another one gets it, and the light goes back to how it was once an app is done. Sources that others made can't do this yet.
 
-Labels are yours to get right: `sensitive` for private output, `external` if the input leaves this computer, `untrusted` if others wrote the output, and `effect` for anything that changes something. An unlabelled capability is treated as harmless. For a narrower view that tiers can't express, register a second capability.
+Labels are yours to get right: `sensitive` for private output, `external` if the input leaves this computer, `untrusted` if others wrote the output, and `effect` for anything that changes something. A source that checks what it gets and lets only numbers and times through, as the weather example does, doesn't need `untrusted`. An unlabelled capability is treated as harmless. For a narrower view that tiers can't express, register a second capability.
 
 Third-party MCP servers work too, and default to `sensitive`, `untrusted` and `external`. Say in `wyco.yaml` whether each one returns private data (see [Who Can Do What](#who-can-do-what)). `examples/servers/` has four sources made with `@wyco/sdk`. For your own, write a `wyco.yaml` in a folder outside this one, and start wyco with `WYCO_CONFIG=/path/to/wyco.yaml pnpm --filter @wyco/daemon start`. The commands in it run in its folder.
 
@@ -342,7 +342,7 @@ servers:
     private: true
 ```
 
-An app that can read private data asks you before every call that leaves this computer, searches included. An app that can read what others wrote (`untrusted`) asks you before every change. A background program can't ask, so such a call fails there. What an app gets from another one counts as everything that the other can read.
+An app that can read private data asks you before every call that leaves this computer, searches included. An app that can read what others wrote (`untrusted`) asks you before every change. A background program can't ask, so such a call fails there. Your inbox then says what was blocked, and leads to where you can let the app do it. What an app gets from another one counts as everything that the other can read.
 
 Until you answer, a third-party source counts as private. `private: false` stops the first kind of question, so use it only for sources with nothing private in them. Changes still ask.
 
