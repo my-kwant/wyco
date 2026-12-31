@@ -1,4 +1,5 @@
 export * from "./client.js";
+export * from "./measure.js";
 export * from "./typecheck.js";
 export * from "./runtime.js";
 export * from "./tasks.js";

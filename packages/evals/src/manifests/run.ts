@@ -8,10 +8,8 @@
  * WYCO_EVAL_FORMS=units and WYCO_EVAL_TASKS=two-pairs measure only those.
  * WYCO_EVAL_RULE="Never …" adds a rule to the ones the model gets.
  */
-import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { chatCompletion, extractCodeBlock, resolveModel } from "../client.js";
+import { chatCompletion, extractCodeBlock, type ModelServer } from "../client.js";
+import { closingLines, measure } from "../measure.js";
 import { MANIFEST_FORMS } from "./forms.js";
 import { readManifest, startingMessages } from "./prompts.js";
 import { MANIFEST_TASKS, grade, type ManifestTask, type Mistake } from "./tasks.js";
@@ -39,7 +37,7 @@ async function runTrial(
     task: ManifestTask,
     formName: string,
     run: number,
-    llm: { baseUrl: string; model: string },
+    llm: ModelServer,
 ): Promise<Trial> {
     const form = MANIFEST_FORMS[formName];
     const messages = startingMessages(task, form, process.env.WYCO_EVAL_RULE ? [process.env.WYCO_EVAL_RULE] : []);
@@ -129,31 +127,20 @@ function chosen(variable: string, all: string[]): string[] {
 }
 
 async function main() {
-    const baseUrl = process.env.WYCO_EVAL_BASE_URL ?? "http://127.0.0.1:8080/v1";
-    const model = await resolveModel(baseUrl, process.env.WYCO_EVAL_MODEL);
-    const runs = Number(process.env.WYCO_EVAL_RUNS ?? 1);
     const forms = chosen("WYCO_EVAL_FORMS", Object.keys(MANIFEST_FORMS));
-    const tasks = chosen("WYCO_EVAL_TASKS", MANIFEST_TASKS.map((task) => task.id));
-
-    const resultsDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "../../results");
-    fs.mkdirSync(resultsDir, { recursive: true });
-    const file = path.join(resultsDir, `manifests-${new Date().toISOString().replace(/[:.]/g, "-")}.json`);
-
-    const trials: Trial[] = [];
-    // Forms take turns, so a change in the model's speed affects all of them
-    for (let run = 1; run <= runs; run++) {
-        for (const task of MANIFEST_TASKS.filter((t) => tasks.includes(t.id))) {
-            for (const form of forms) {
-                const trial = await runTrial(task, form, run, { baseUrl, model });
-                trials.push(trial);
-
-                fs.writeFileSync(file, `${JSON.stringify({ model, rule: process.env.WYCO_EVAL_RULE, trials }, null, 2)}\n`);
-                console.log(`${run} ${task.id} ${form}: ${outcomeOf(trial)}`);
-            }
-        }
-    }
-
-    console.log(`\n${table(trials)}\n\n${file}`);
+    const names = chosen("WYCO_EVAL_TASKS", MANIFEST_TASKS.map((task) => task.id));
+    const tasks = MANIFEST_TASKS.filter(({ id }) => names.includes(id));
+    const measured = await measure<Trial>({
+        name: "manifests",
+        settings: { rule: process.env.WYCO_EVAL_RULE },
+        // Forms take turns, so a change in the model's speed affects all of them
+        trialsOf: (run) =>
+            tasks.flatMap((task) =>
+                forms.map((form) => ({ id: `${task.id} ${form}`, start: (llm) => runTrial(task, form, run, llm) })),
+            ),
+        outcomeOf,
+    });
+    console.log(`\n${table(measured.trials)}\n\n${closingLines(measured)}`);
 }
 
 await main();

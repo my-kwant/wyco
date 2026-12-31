@@ -7,11 +7,10 @@
  *
  * WYCO_EVAL_FORMS=blocks,list measures only those.
  */
-import fs from "node:fs";
-import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { applyEdits } from "@wyco/daemon";
-import { chatCompletion, resolveModel, type ChatMessage } from "../client.js";
+import { chatCompletion, type ChatMessage, type ModelServer } from "../client.js";
+import { closingLines, measure } from "../measure.js";
 import { median } from "../runner.js";
 import { CODE, DECLARATIONS, EDIT_TASKS, mistakesIn, type EditTask } from "./tasks.js";
 
@@ -88,7 +87,7 @@ interface Trial {
 
 const ATTEMPTS = 2;
 
-async function runTrial(task: EditTask, form: string, llm: { baseUrl: string; model: string }): Promise<Trial> {
+async function runTrial(task: EditTask, form: string, llm: ModelServer): Promise<Trial> {
     const { argument, read } = EDIT_FORMS[form];
     const parameters = {
         type: "object",
@@ -152,28 +151,23 @@ function table(trials: Trial[]): string {
     return lines.join("\n");
 }
 
-async function main() {
-    const baseUrl = process.env.WYCO_EVAL_BASE_URL ?? "http://127.0.0.1:8080/v1";
-    const model = await resolveModel(baseUrl, process.env.WYCO_EVAL_MODEL);
-    const forms = process.env.WYCO_EVAL_FORMS?.split(",") ?? Object.keys(EDIT_FORMS);
-    const resultsDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "../../results");
-    fs.mkdirSync(resultsDir, { recursive: true });
-    const file = path.join(resultsDir, `edits-${new Date().toISOString().replace(/[:.]/g, "-")}.json`);
+function outcomeOf({ refused, mistakes }: Trial): string {
+    const outcome = mistakes ? mistakes.join("; ") || "right" : "not usable";
+    return [...refused, outcome].join(" -> ").slice(0, 300);
+}
 
-    const trials: Trial[] = [];
-    for (let run = 1; run <= Number(process.env.WYCO_EVAL_RUNS ?? 1); run++) {
-        for (const task of EDIT_TASKS) {
-            // Forms take turns, so a change in the model's speed affects all of them
-            for (const form of forms) {
-                const trial = await runTrial(task, form, { baseUrl, model });
-                trials.push(trial);
-                fs.writeFileSync(file, `${JSON.stringify({ model, trials }, null, 2)}\n`);
-                const outcome = trial.mistakes ? trial.mistakes.join("; ") || "right" : "not usable";
-                console.log(`${run} ${task.id} ${form}: ${[...trial.refused, outcome].join(" -> ").slice(0, 300)}`);
-            }
-        }
-    }
-    console.log(`\n${table(trials)}\n\n${file}`);
+async function main() {
+    const forms = process.env.WYCO_EVAL_FORMS?.split(",") ?? Object.keys(EDIT_FORMS);
+    const measured = await measure<Trial>({
+        name: "edits",
+        // Forms take turns, so a change in the model's speed affects all of them
+        trialsOf: () =>
+            EDIT_TASKS.flatMap((task) =>
+                forms.map((form) => ({ id: `${task.id} ${form}`, start: (llm) => runTrial(task, form, llm) })),
+            ),
+        outcomeOf,
+    });
+    console.log(`\n${table(measured.trials)}\n\n${closingLines(measured)}`);
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

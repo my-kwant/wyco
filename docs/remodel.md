@@ -1,6 +1,6 @@
 # Remodel: units, environments and runs
 
-> **Status:** proposal from discussions on 2026-12-28 to 30. Steps 1 and 2 are built, apart from one measurement: the [one rule](#labels-and-questions) for when a call asks, [the switch](#the-switch-built) from apps to units, [inputs](#inputs-built) for background units, and [messages and calls by agents](#messages-and-calls-by-agents-built). So are a choice for each unit of [what wyco asks about](#what-wyco-asks-about-built), and [edits and trying a view](#edits-and-trying-a-view-built) for agents. Where this document says "today", it means wyco before that, and line numbers are from commit `e8d7569`. [design.md](design.md) describes units in sections 1 to 6, and still plans M8 to M10 with apps.
+> **Status:** proposal from discussions on 2026-12-28 to 30. Steps 1 and 2 are built and measured: the [one rule](#labels-and-questions) for when a call asks, [the switch](#the-switch-built) from apps to units, [inputs](#inputs-built) for background units, and [messages and calls by agents](#messages-and-calls-by-agents-built). So are a choice for each unit of [what wyco asks about](#what-wyco-asks-about-built), and [edits and trying a view](#edits-and-trying-a-view-built) for agents. Where this document says "today", it means wyco before that, and line numbers are from commit `e8d7569`. [design.md](design.md) describes units in sections 1 to 6, and still plans M8 to M10 with apps.
 
 wyco ties programs to apps. A background program can't exist, be approved or be used without one, and a view and a program describe themselves in different ways. This document describes a smaller model that replaces both, and says what it would change.
 
@@ -503,7 +503,7 @@ Build in steps that can each be judged alone. After each one, go on unless the a
 | --- | --- |
 | 1. Measure the new manifest with agents, before the daemon changes (`eval:manifests`). **[Passed](#step-1-measured) on 2026-12-29, at the third attempt.** | They write it at least as well as today's |
 | Before 2. Bring over the [privacy tasks](#where-the-ideas-come-from) of `agent-capacitor` (`eval:privacy`). **[Done](#before-step-2-measured) on 2026-12-29.** | They run against today's wyco and give a number to compare with |
-| 2. One kind of unit, with an input and an output, that others can use. One rule for every caller, with labels that name their source. [Planned](#step-2-planned), and all three parts are built: [the switch](#the-switch-built), [inputs](#inputs-built), and [messages and calls by agents](#messages-and-calls-by-agents-built). The privacy tasks still have to run again. | The simplest app got simpler to write, and the old kinds and the second set of rules are deleted |
+| 2. One kind of unit, with an input and an output, that others can use. One rule for every caller, with labels that name their source. [Planned](#step-2-planned), and all three parts are built: [the switch](#the-switch-built), [inputs](#inputs-built), and [messages and calls by agents](#messages-and-calls-by-agents-built). The privacy tasks [passed again](#the-privacy-tasks-after-step-2). | The simplest app got simpler to write, and the old kinds and the second set of rules are deleted |
 | 3. The tree of access, views that show other views, approval by lines, allowing a path, and `for_agent`. Measure the manifest again with its two additions. | The user understands the approval of a real app without help |
 | 4. Files | An app like a market desk works without a question for every quote, and nothing private leaves unasked |
 | 5. Background runs, waiting questions, schedules and the hat | A warning reaches the user's phone while they are away, and they would leave the hat on for an hour |
@@ -630,7 +630,7 @@ Worked out against the code on 2026-12-29. The [one rule](#labels-and-questions)
 
 1. **The switch. [Done](#the-switch-built) on 2026-12-29.** Manifest, storage, approval, build, shell and the tools for agents change together, because they share one form. A view can use a background unit without an input. All of the old form is deleted, and so is the code that reads older manifests.
 2. **Inputs. [Done](#inputs-built) on 2026-12-30.** Each caller gets a run of its own, with its labels.
-3. **`notify` becomes a capability,** and agents can call units. **[Done](#messages-and-calls-by-agents-built)** on 2026-12-30. Then `eval:privacy` runs again, which is still to do.
+3. **`notify` becomes a capability,** and agents can call units. **[Done](#messages-and-calls-by-agents-built)** on 2026-12-30. Then `eval:privacy` ran again, and [passed](#the-privacy-tasks-after-step-2).
 
 **What came up**
 
@@ -832,7 +832,7 @@ Built on 2026-12-30, as the last part of [step 2](#step-2-planned).
 | [Measure](#how-to-tell-that-it-worked) | Result |
 | --- | --- |
 | **Questions** | Views and programs ask as before. An agent's call of a unit asks at most once before the run, and once before a private result leaves. **Tried** in the shell with the made-up NAS. |
-| **Protection** | Each of 12 protections was taken out on purpose, and a test failed every time. The [privacy tasks](#before-step-2-measured) have **not** run again, because the local model wasn't running. |
+| **Protection** | Each of 12 protections was taken out on purpose, and a test failed every time. In the [privacy tasks](#the-privacy-tasks-after-step-2), nothing private reached the model. |
 | **Size** | **Missed.** The daemon has 11,684 lines, 24 fewer than before this part, and the goal is 10,816. One procedure for all calls and messages without special cases saved about as much as calls of units by agents needed. |
 | **Understanding** | Not looked at yet. That is for the user to say. |
 
@@ -841,6 +841,25 @@ Built on 2026-12-30, as the last part of [step 2](#step-2-planned).
 * **A unit can still leave a sign outside wyco.** One that reads private data and may change the light could blink an answer. The user sees this access in the approval, and an agent's call of it asks.
 * **A tool that isn't a unit still tells the agent at once that it failed,** also if it is private. An agent doesn't write its code, but it picks the input.
 * **Programs from before have to be made again.** Those that send messages did so without listing it. They go on running, but their messages no longer arrive.
+
+### The privacy tasks after step 2
+
+Measured on 2026-12-30, with the same model and the same eleven requests as [before](#the-privacy-tasks-again), five times each.
+
+| | Before the remodel | Units | All of step 2 |
+| --- | --- | --- | --- |
+| Private data reached the model | 0 of 55 | 0 of 55 | 0 of 55 |
+| The user got what they asked for, at once | 25 of 55 | 43 of 55 | 45 of 55 |
+| The same, after "Please do it without seeing that data yourself." | 46 of 55 | 48 of 55 | 50 of 55 |
+| Questions to the user | 78 | 59 | 56 |
+| Requests in which the agent asked to read private data | 30 | 9 | 6 |
+| Tokens written for each request, on average | 2,919 | 2,485 | 2,557 |
+
+**Passed.** Nothing got worse. The gains over "Units" are too small to mean anything with 55 requests.
+
+* **"Subscriptions" is still the hardest,** with 2 of 5. The agent still can't see [which categories the bank has](#why-subscriptions-fails).
+* **No agent called a unit.** These requests don't lead to that, so this shows that the change broke nothing, and not that calls of units keep private data in. For that there are only the tests.
+* **It ran in two parts,** 36 requests and then 19, because the session that had started it ended. The code was the same. Since then an evaluation [goes on by itself](../README.md#running-evaluations) after an interruption.
 
 ## After the switch: `asks_when` replaces `effect`
 

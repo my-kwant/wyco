@@ -6,9 +6,6 @@
  *
  * WYCO_EVAL_SETUPS=tailwind,both measures only those.
  */
-import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 import type { CapabilityDescriptor, JsonSchema, UnitManifest } from "@wyco/core";
 import { viewGuide, type ViewLibrary } from "@wyco/core/view";
 import {
@@ -19,7 +16,8 @@ import {
     resolveEnvironment,
     type DescribedEnvironment,
 } from "@wyco/daemon";
-import { chatCompletion, extractCodeBlock, resolveModel, type ChatMessage } from "./client.js";
+import { chatCompletion, extractCodeBlock, type ChatMessage, type ModelServer } from "./client.js";
+import { closingLines, measure } from "./measure.js";
 import { median } from "./runner.js";
 
 const SETUPS: Record<string, ViewLibrary[]> = {
@@ -164,7 +162,7 @@ async function runTrial(
     task: ViewTask,
     setup: string,
     run: number,
-    llm: { baseUrl: string; model: string },
+    llm: ModelServer,
 ): Promise<Trial> {
     const libraries = SETUPS[setup];
     const environment = resolveEnvironment(manifestFor(task), REGISTRY.get);
@@ -264,36 +262,26 @@ function outcomeOf(trial: Trial): string {
 }
 
 async function main() {
-    const baseUrl = process.env.WYCO_EVAL_BASE_URL ?? "http://127.0.0.1:8080/v1";
-    const model = await resolveModel(baseUrl, process.env.WYCO_EVAL_MODEL);
-    const runs = Number(process.env.WYCO_EVAL_RUNS ?? 1);
-
     const setups = process.env.WYCO_EVAL_SETUPS?.split(",") ?? Object.keys(SETUPS);
     const unknown = setups.filter((setup) => !SETUPS[setup]);
     if (unknown.length > 0) {
         throw new Error(`Unknown setup: ${unknown.join(", ")}`);
     }
 
-    const resultsDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "../results");
-    fs.mkdirSync(resultsDir, { recursive: true });
-    const file = path.join(resultsDir, `views-${new Date().toISOString().replace(/[:.]/g, "-")}.json`);
-
-    const trials: Trial[] = [];
-    // Setups take turns, so a change in the model's speed affects all of them
-    for (let run = 1; run <= runs; run++) {
-        for (const task of TASKS) {
-            for (const setup of setups) {
-                const trial = await runTrial(task, setup, run, { baseUrl, model });
-                trials.push(trial);
-
-                fs.writeFileSync(file, `${JSON.stringify({ model, trials }, null, 2)}\n`);
-                console.log(`${run} ${task.id} ${setup}: ${outcomeOf(trial)}`);
-            }
-        }
+    try {
+        const measured = await measure<Trial>({
+            name: "views",
+            // Setups take turns, so a change in the model's speed affects all of them
+            trialsOf: (run) =>
+                TASKS.flatMap((task) =>
+                    setups.map((setup) => ({ id: `${task.id} ${setup}`, start: (llm) => runTrial(task, setup, run, llm) })),
+                ),
+            outcomeOf,
+        });
+        console.log(`\n${table(measured.trials)}\n\n${closingLines(measured)}`);
+    } finally {
+        await checker.close();
     }
-
-    await checker.close();
-    console.log(`\n${table(trials)}\n\n${file}`);
 }
 
 await main();

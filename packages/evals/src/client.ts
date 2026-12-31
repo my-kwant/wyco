@@ -17,10 +17,20 @@ export interface ToolSpec {
     parameters: object;
 }
 
-export interface ChatCompletionOptions {
+/** Where a model is, and which one. */
+export interface ModelServer {
     baseUrl: string;
     model: string;
     apiKey?: string;
+}
+
+/** The model couldn't be reached, or wasn't ready. That says nothing about how well it does. */
+export class ModelAwayError extends Error {}
+
+/** What a proxy answers while there is no model behind it. */
+const AWAY = [502, 503, 504];
+
+export interface ChatCompletionOptions extends ModelServer {
     messages: ChatMessage[];
     tools?: ToolSpec[];
     temperature?: number;
@@ -61,6 +71,8 @@ export async function resolveModel(
     const res = await fetch(`${baseUrl.replace(/\/$/, "")}/models`, {
         headers,
         signal: AbortSignal.timeout(10_000),
+    }).catch((err: Error) => {
+        throw new ModelAwayError(`No model answers at ${baseUrl}: ${reasonOf(err)}`);
     });
     if (!res.ok) {
         throw new Error(`GET ${baseUrl}/models failed: ${res.status} ${await res.text()}`);
@@ -72,6 +84,14 @@ export async function resolveModel(
         throw new Error(`No models returned by ${baseUrl}/models`);
     }
     return firstId;
+}
+
+export async function isAnswering({ baseUrl, apiKey }: Omit<ModelServer, "model">): Promise<boolean> {
+    try {
+        return Boolean(await resolveModel(baseUrl, undefined, apiKey));
+    } catch {
+        return false;
+    }
 }
 
 /** Strip <think>...</think> reasoning blocks if the model emits them inline. */
@@ -144,19 +164,29 @@ export async function chatCompletion(opts: ChatCompletionOptions): Promise<ChatC
     }
 
     const start = performance.now();
-    const res = await fetch(url, {
-        method: "POST",
-        headers,
-        body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(opts.timeoutMs ?? 120_000),
-    });
+    let status: number;
+    let body: string;
+    try {
+        const res = await fetch(url, {
+            method: "POST",
+            headers,
+            body: JSON.stringify(payload),
+            signal: AbortSignal.timeout(opts.timeoutMs ?? 120_000),
+        });
+        status = res.status;
+        body = await res.text();
+    } catch (err) {
+        // The connection failed or broke off. A model that takes too long is another error.
+        throw err instanceof TypeError ? new ModelAwayError(`POST ${url} failed: ${reasonOf(err)}`) : err;
+    }
     const latencyMs = Math.round(performance.now() - start);
 
-    if (!res.ok) {
-        throw new Error(`POST ${url} failed: ${res.status} ${await res.text()}`);
+    if (status !== 200) {
+        const message = `POST ${url} failed: ${status} ${body}`;
+        throw AWAY.includes(status) ? new ModelAwayError(message) : new Error(message);
     }
 
-    const json = (await res.json()) as {
+    const json = JSON.parse(body) as {
         model?: string;
         choices?: Array<{
             finish_reason?: string | null;
@@ -197,4 +227,9 @@ export async function chatCompletion(opts: ChatCompletionOptions): Promise<ChatC
         tokensPerSec,
         finishReason: choice?.finish_reason ?? null,
     };
+}
+
+/** `fetch` only says that it failed, and keeps the reason in the cause. */
+function reasonOf({ message, cause }: Error): string {
+    return cause instanceof Error && cause.message ? cause.message : message;
 }

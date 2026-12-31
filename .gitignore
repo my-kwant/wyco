@@ -3,7 +3,7 @@ dist/
 docs/
 .eval-tmp/
 .wyco-tmp/
-packages/evals/results/*.json
+packages/evals/results/
 *.tsbuildinfo
 .env
 .env.*

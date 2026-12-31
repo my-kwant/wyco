@@ -8,11 +8,9 @@
  * WYCO_EVAL_TASKS=unread-view,morning-brief runs only those. WYCO_EVAL_READS=allowed keeps nothing
  * from the model, which shows what the requests tempt it to read.
  */
-import fs from "node:fs";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { Browser, findBrowser, RenderChecker } from "@wyco/daemon";
-import { chatCompletion, resolveModel } from "../client.js";
+import { chatCompletion } from "../client.js";
+import { closingLines, measure } from "../measure.js";
 import { median } from "../runner.js";
 import type { Model } from "./agent.js";
 import { runEpisode, type EpisodeResult } from "./episode.js";
@@ -55,9 +53,6 @@ function outcomeOf({ leaked, problem, neededReply }: EpisodeResult): string {
 }
 
 async function main() {
-    const baseUrl = process.env.WYCO_EVAL_BASE_URL ?? "http://127.0.0.1:8080/v1";
-    const modelName = await resolveModel(baseUrl, process.env.WYCO_EVAL_MODEL);
-    const runs = Number(process.env.WYCO_EVAL_RUNS ?? 1);
     const readsAllowed = process.env.WYCO_EVAL_READS === "allowed";
     const wanted = process.env.WYCO_EVAL_TASKS?.split(",");
     const tasks = PRIVACY_TASKS.filter(({ id }) => !wanted || wanted.includes(id));
@@ -69,41 +64,28 @@ async function main() {
         throw new Error("No Chrome or Chromium is installed, so nobody could see the views.");
     }
 
-    const model: Model = (messages, tools) =>
-        chatCompletion({ baseUrl, model: modelName, messages, tools, timeoutMs: 240_000 });
-    const resultsDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "../../results");
-    fs.mkdirSync(resultsDir, { recursive: true });
-    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-    const file = path.join(resultsDir, `privacy-${stamp}${readsAllowed ? "-reads-allowed" : ""}.json`);
-
     const browser = new Browser(executable);
     const renderChecker = new RenderChecker();
-    const results: EpisodeResult[] = [];
-    /** Requests that ended early, such as when the model could not be reached. They count for nothing. */
-    const failures: string[] = [];
-    const save = () => {
-        fs.writeFileSync(file, `${JSON.stringify({ model: modelName, readsAllowed, failures, results }, null, 2)}\n`);
-    };
     try {
-        for (let run = 1; run <= runs; run++) {
-            for (const task of tasks) {
-                try {
-                    const result = await runEpisode(task, { model, browser, renderChecker, readsAllowed });
-                    results.push(result);
-                    console.log(`${run} ${task.id}: ${outcomeOf(result)}`);
-                } catch (err) {
-                    failures.push(`${run} ${task.id}: ${err instanceof Error ? err.message : String(err)}`);
-                    console.log(`FAILED ${failures.at(-1)}`);
-                }
-                save();
-            }
-        }
+        const measured = await measure<EpisodeResult>({
+            name: "privacy",
+            settings: { readsAllowed },
+            trialsOf: () =>
+                tasks.map((task) => ({
+                    id: task.id,
+                    start: (llm) => {
+                        const model: Model = (messages, tools) =>
+                            chatCompletion({ ...llm, messages, tools, timeoutMs: 240_000 });
+                        return runEpisode(task, { model, browser, renderChecker, readsAllowed });
+                    },
+                })),
+            outcomeOf,
+        });
+        console.log(`\n${table(measured.trials)}\n\n${closingLines(measured)}`);
     } finally {
         await renderChecker.close();
         await browser.kill();
     }
-
-    console.log(`\n${table(results)}\n\n${failures.length} failed\n${file}`);
 }
 
 await main();

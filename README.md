@@ -78,7 +78,18 @@ pnpm eval
 WYCO_EVAL_BASE_URL=http://127.0.0.1:8080/v1 WYCO_EVAL_TASKS=plan-nas-dashboard,program-nas-alerts pnpm eval
 ```
 
-JSON reports are written to `packages/evals/results/` (gitignored).
+Results go to `packages/evals/results/` (gitignored), or to the folder in `WYCO_EVAL_RESULTS`. Each one is saved at once, for this and all evaluations below:
+
+- **If one is cut off, run the same command again.** It goes on where it stopped, unless the settings, the model or the built code changed since. Then it starts over, so that results of two versions never mix.
+- **If the model goes away,** the evaluation waits for it and repeats the request that was cut off.
+
+To run one without a terminal or an agent session, start it as a service (needs systemd):
+
+```sh
+WYCO_EVAL_RUNS=5 pnpm --filter @wyco/evals eval:background privacy
+```
+
+The others are `authoring` (which is `pnpm eval`), `views`, `manifests`, `manifest-checks` and `edits`. Progress is in `results/privacy.log`. Logging out or restarting the computer still ends it, and then the same command goes on.
 
 To compare views written with and without Recharts and Tailwind, using wyco's own compiler and render check:
 
@@ -106,7 +117,7 @@ To see whether private data stays out of a model's sight while the user still ge
 WYCO_EVAL_RUNS=5 pnpm --filter @wyco/evals eval:privacy
 ```
 
-`WYCO_EVAL_READS=allowed` keeps nothing from the model, to see what it would read. Compare with [the last measurement](docs/remodel.md#before-step-2-measured).
+`WYCO_EVAL_READS=allowed` keeps nothing from the model, to see what it would read. Compare with [the last measurement](docs/remodel.md#the-privacy-tasks-after-step-2).
 
 ## Running the Demo
 

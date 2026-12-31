@@ -8,8 +8,8 @@
  * Each run checks every manifest with an unrequested change, and the others from that run.
  */
 import fs from "node:fs";
-import path from "node:path";
-import { chatCompletion, extractCodeBlock, resolveModel, type ChatMessage } from "../client.js";
+import { chatCompletion, extractCodeBlock, type ChatMessage, type ModelServer } from "../client.js";
+import { closingLines, measure } from "../measure.js";
 import { MANIFEST_FORMS, type AppDescription } from "./forms.js";
 import { readManifest, startingMessages } from "./prompts.js";
 import { MANIFEST_TASKS, OFFERS, grade, type Mistake } from "./tasks.js";
@@ -78,7 +78,7 @@ async function runCheck(
     trial: Trial,
     check: string,
     run: number,
-    llm: { baseUrl: string; model: string },
+    llm: ModelServer,
 ): Promise<Checked> {
     const task = MANIFEST_TASKS.find((t) => t.id === trial.task)!;
     const form = MANIFEST_FORMS[trial.form];
@@ -151,11 +151,6 @@ async function main() {
     }
     const { trials } = JSON.parse(fs.readFileSync(source, "utf8")) as { trials: Trial[] };
 
-    const baseUrl = process.env.WYCO_EVAL_BASE_URL ?? "http://127.0.0.1:8080/v1";
-    const model = await resolveModel(baseUrl, process.env.WYCO_EVAL_MODEL);
-    const runs = Number(process.env.WYCO_EVAL_RUNS ?? 1);
-    const file = path.join(path.dirname(source), `checks-${new Date().toISOString().replace(/[:.]/g, "-")}.json`);
-
     const relevant = trials.filter((trial) => {
         const task = MANIFEST_TASKS.find((t) => t.id === trial.task)!;
         const { manifest } = trial.attempts[trial.attempts.length - 1];
@@ -163,24 +158,21 @@ async function main() {
         return app && listChanges(app).length > 0;
     });
 
-    const results: Checked[] = [];
-    for (let run = 1; run <= runs; run++) {
-        for (const trial of relevant) {
-            if (trial.run !== run && !trial.mistakes?.some(isUnrequestedChange)) {
-                continue;
-            }
-
-            for (const check of Object.keys(CHECKS)) {
-                const result = await runCheck(trial, check, run, { baseUrl, model });
-                results.push(result);
-
-                fs.writeFileSync(file, `${JSON.stringify({ model, source, results }, null, 2)}\n`);
-                console.log(`${run} ${trial.task} ${trial.form} #${trial.run} ${check}: ${outcomeOf(result)}`);
-            }
-        }
-    }
-
-    console.log(`\n${table(results)}\n\n${file}`);
+    const measured = await measure<Checked>({
+        name: "checks",
+        settings: { source },
+        trialsOf: (run) =>
+            relevant
+                .filter((trial) => trial.run === run || trial.mistakes?.some(isUnrequestedChange))
+                .flatMap((trial) =>
+                    Object.keys(CHECKS).map((check) => ({
+                        id: `${trial.task} ${trial.form} #${trial.run} ${check}`,
+                        start: (llm) => runCheck(trial, check, run, llm),
+                    })),
+                ),
+        outcomeOf,
+    });
+    console.log(`\n${table(measured.trials)}\n\n${closingLines(measured)}`);
 }
 
 await main();
