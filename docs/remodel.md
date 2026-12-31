@@ -1,6 +1,6 @@
 # Remodel: units, environments and runs
 
-> **Status:** proposal from discussions on 2026-12-28 to 30. Built so far are the [one rule](#labels-and-questions) for when a call asks, [the switch](#the-switch-built) from apps to units, [inputs](#inputs-built) for background units, a choice for each unit of [what wyco asks about](#what-wyco-asks-about-built), and [edits and trying a view](#edits-and-trying-a-view-built) for agents. Where this document says "today", it means wyco before that, and line numbers are from commit `e8d7569`. [design.md](design.md) describes units in sections 1 to 6, and still plans M8 to M10 with apps.
+> **Status:** proposal from discussions on 2026-12-28 to 30. Steps 1 and 2 are built, apart from one measurement: the [one rule](#labels-and-questions) for when a call asks, [the switch](#the-switch-built) from apps to units, [inputs](#inputs-built) for background units, and [messages and calls by agents](#messages-and-calls-by-agents-built). So are a choice for each unit of [what wyco asks about](#what-wyco-asks-about-built), and [edits and trying a view](#edits-and-trying-a-view-built) for agents. Where this document says "today", it means wyco before that, and line numbers are from commit `e8d7569`. [design.md](design.md) describes units in sections 1 to 6, and still plans M8 to M10 with apps.
 
 wyco ties programs to apps. A background program can't exist, be approved or be used without one, and a view and a program describe themselves in different ways. This document describes a smaller model that replaces both, and says what it would change.
 
@@ -30,6 +30,7 @@ wyco ties programs to apps. A background program can't exist, be approved or be 
 * [Edits and trying a view, built](#edits-and-trying-a-view-built)
 * [Inputs, built](#inputs-built)
 * [Splitting the gate](#splitting-the-gate)
+* [Messages and calls by agents, built](#messages-and-calls-by-agents-built)
 * [After the switch: `asks_when` replaces `effect`](#after-the-switch-asks_when-replaces-effect)
 * [Where the ideas come from](#where-the-ideas-come-from)
 
@@ -344,7 +345,7 @@ Claude asks for "Hot share count"
 * **Results can wait.** A unit runs at night and the agent asks in the morning. With the mark, wyco keeps the latest result and hands it over.
 * **It covers what the agent receives, not what a call does.** Today's `agent_access: { allow_tiers }` skips both questions ([registry.ts:21](../apps/daemon/src/sources/registry.ts#L21)).
 * **The agent often picks the input.** "How many mails contain this word?" gives a harmless number, but asked often enough it tells a lot. So the input has to be fixed or limited, or the approval warns about it.
-* **"No" and a failure look the same to the agent.** Otherwise a unit could tell it something by failing.
+* **"No" and a failure look the same to the agent.** Otherwise a unit could tell it something by failing. **Built** for calls of units that can read private data, [and what else would tell it something](#messages-and-calls-by-agents-built).
 * **An agent is never cleared.** wyco can't see what it remembers. That is why M6.5 removed clearing for agents. A unit's inputs and outputs all pass through wyco, so a path between units can be opened.
 * **What an agent has received can't be taken back,** and wyco doesn't control where it goes from there.
 
@@ -399,7 +400,7 @@ The limits below are suggestions.
 | Two sets of rules, for agents and for apps, and the second looks at everything an app can read | [One rule](#labels-and-questions) for each path |
 | `agent_access: { allow_tiers }` | `for_agent` on an access level |
 | Planned: "Let agents read private data without asking" and "Don't ask again for this tool" ([design.md](design.md#6-fewer-questions-from-agents)) | Entries in the one list of what the user allowed |
-| `notify`, which programs get without listing it ([codegen.ts:293](../apps/daemon/src/build/codegen.ts#L293)) | A capability like any other |
+| `notify`, which programs get without listing it | A capability like any other: `core.notify`. **Built.** |
 | M8: a `state` section owned by an app | [Files](#files), which are units |
 | M8: "Private" or "Not private" for an app | One line in the approval |
 | M8.5: apps inside apps, connected through shared state | Units that use units, and files that both may use |
@@ -502,7 +503,7 @@ Build in steps that can each be judged alone. After each one, go on unless the a
 | --- | --- |
 | 1. Measure the new manifest with agents, before the daemon changes (`eval:manifests`). **[Passed](#step-1-measured) on 2026-12-29, at the third attempt.** | They write it at least as well as today's |
 | Before 2. Bring over the [privacy tasks](#where-the-ideas-come-from) of `agent-capacitor` (`eval:privacy`). **[Done](#before-step-2-measured) on 2026-12-29.** | They run against today's wyco and give a number to compare with |
-| 2. One kind of unit, with an input and an output, that others can use. One rule for every caller, with labels that name their source. [Planned](#step-2-planned), and two of three parts are built: [the switch](#the-switch-built) and [inputs](#inputs-built). | The simplest app got simpler to write, and the old kinds and the second set of rules are deleted |
+| 2. One kind of unit, with an input and an output, that others can use. One rule for every caller, with labels that name their source. [Planned](#step-2-planned), and all three parts are built: [the switch](#the-switch-built), [inputs](#inputs-built), and [messages and calls by agents](#messages-and-calls-by-agents-built). The privacy tasks still have to run again. | The simplest app got simpler to write, and the old kinds and the second set of rules are deleted |
 | 3. The tree of access, views that show other views, approval by lines, allowing a path, and `for_agent`. Measure the manifest again with its two additions. | The user understands the approval of a real app without help |
 | 4. Files | An app like a market desk works without a question for every quote, and nothing private leaves unasked |
 | 5. Background runs, waiting questions, schedules and the hat | A warning reaches the user's phone while they are away, and they would leave the hat on for an hour |
@@ -611,7 +612,7 @@ Measured on 2026-12-29 with `eval:privacy` and the same local model: [eleven req
 
 ## Step 2, planned
 
-Worked out against the code on 2026-12-29. The [one rule](#labels-and-questions) and the first of the three parts are [built](#the-switch-built).
+Worked out against the code on 2026-12-29. The [one rule](#labels-and-questions) and all three parts are built.
 
 **A unit is what an app is today, with a single part.** The daemon already keeps all that a unit needs for each app: its versions, a saved record of what it may use, the user's decision, and a way to follow changes. So most of this step takes the fixed names `view` and `watcher` out of 23 files. An app with a view and a program becomes two units, and the view uses the program.
 
@@ -629,7 +630,7 @@ Worked out against the code on 2026-12-29. The [one rule](#labels-and-questions)
 
 1. **The switch. [Done](#the-switch-built) on 2026-12-29.** Manifest, storage, approval, build, shell and the tools for agents change together, because they share one form. A view can use a background unit without an input. All of the old form is deleted, and so is the code that reads older manifests.
 2. **Inputs. [Done](#inputs-built) on 2026-12-30.** Each caller gets a run of its own, with its labels.
-3. **`notify` becomes a capability,** and agents can call units. Then `eval:privacy` runs again.
+3. **`notify` becomes a capability,** and agents can call units. **[Done](#messages-and-calls-by-agents-built)** on 2026-12-30. Then `eval:privacy` runs again, which is still to do.
 
 **What came up**
 
@@ -799,10 +800,47 @@ Done on 2026-12-30, before the last part of step 2, which changes how calls work
 
 **It didn't make the daemon smaller.** That has 11,612 lines, 77 more than before, and the goal is still 10,816. Two more cuts were discussed that day:
 
-* **One way for calls by units and by agents.** They go through the same checks in two procedures, although there is only [one rule](#labels-and-questions). Agents calling units, in the last part of step 2, is the time to merge them.
+* **One way for calls by units and by agents.** They go through the same checks in two procedures, although there is only [one rule](#labels-and-questions). Agents calling units, in the last part of step 2, is the time to merge them. **[Done](#messages-and-calls-by-agents-built).**
 * **One way to run programs.** A run for each call is a stream: listening starts it, and leaving ends it. A shared program still has bookkeeping of its own for starting and stopping. It could be the same stream with several listeners, and "switched on" a listener that stays. An update must still never pass on values from the version before.
 
 **Building and previewing could be a process of its own.** They are 2,630 lines that decide nothing about access. **Measured:** while a small view is built, the daemon does nothing else for 0.4 to 1.0 seconds, so live data and the light wait. Four builds took the memory of a test process from 130 to about 480 MB. This moves lines and doesn't remove any, so it doesn't count towards the goal.
+
+## Messages and calls by agents, built
+
+Built on 2026-12-30, as the last part of [step 2](#step-2-planned).
+
+**Messages.** `core.notify` is a capability of wyco itself, and a unit has to list it like any other. The approval says "Send you messages". It never asks, because a message stays on this computer.
+
+* **Views can send messages too,** through the daemon and with the same limits: 30 a minute for each unit, and 1,000 characters each.
+* **One too many is dropped without an error.** An error would end a program that doesn't expect one.
+* **Only the code of a unit can send one.** An agent that calls it is refused, because the inbox would show its words without saying that they come from an agent.
+
+**Calls by agents.** An agent calls an approved unit by its ID, like a tool. All calls go through one procedure now, `start` in `calls.ts`. What only applies to agents is in one method, `agentCall`.
+
+* **The call is judged by all that the unit can do,** itself and through the units it uses. If anything can be sent or changed, the user sees the input first and allows it once.
+* **A unit that would ask during its run is refused.** Nobody would be there to answer. The agent hears that it can open a view that uses the unit instead.
+* **An agent gets one value.** From a program that sends many, that is the latest. If nothing comes within 60 seconds, the agent hears that.
+
+**What the plan didn't say: the run itself can carry a message.** An agent writes the code of a unit. If that unit reads private data, it could fail for "yes" and answer for "no", or take longer. The agent would learn something that the user never released. So for a unit that can read private data:
+
+| What could tell the agent something | What it hears instead |
+| --- | --- |
+| Whether the run failed, and how long it took | "Waiting for the user", at once and in every case. A failure is a result too, and the user gives it to the agent or keeps it private. |
+| Whether there is room for another run | The limit of 20 runs counts for each unit |
+| That the unit stopped because of an error, in the list of units | "Approved". The shell shows the user what is wrong. |
+
+| [Measure](#how-to-tell-that-it-worked) | Result |
+| --- | --- |
+| **Questions** | Views and programs ask as before. An agent's call of a unit asks at most once before the run, and once before a private result leaves. **Tried** in the shell with the made-up NAS. |
+| **Protection** | Each of 12 protections was taken out on purpose, and a test failed every time. The [privacy tasks](#before-step-2-measured) have **not** run again, because the local model wasn't running. |
+| **Size** | **Missed.** The daemon has 11,684 lines, 24 fewer than before this part, and the goal is 10,816. One procedure for all calls and messages without special cases saved about as much as calls of units by agents needed. |
+| **Understanding** | Not looked at yet. That is for the user to say. |
+
+**What is still open**
+
+* **A unit can still leave a sign outside wyco.** One that reads private data and may change the light could blink an answer. The user sees this access in the approval, and an agent's call of it asks.
+* **A tool that isn't a unit still tells the agent at once that it failed,** also if it is private. An agent doesn't write its code, but it picks the input.
+* **Programs from before have to be made again.** Those that send messages did so without listing it. They go on running, but their messages no longer arrive.
 
 ## After the switch: `asks_when` replaces `effect`
 

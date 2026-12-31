@@ -137,6 +137,7 @@ describe("disclosure descriptions", () => {
         assert.equal(reachOf(send), "changes");
         assert.deepEqual(factsOf(send), ["Its input leaves this computer", "Returns private data"]);
         assert.equal(reachOf(undefined), "unknown");
+        assert.equal(reachOf(cap({ id: "core.notify", server_id: "core", labels: [] })), "wyco");
     });
 
     it("marks new, changed and removed grants only against an approved manifest", () => {
@@ -439,6 +440,8 @@ describe("Saying who decided (M7)", () => {
     it("says when a call wasn't asked about, and what the user chose", () => {
         const details = (...unasked: AskReason[]) => ({ details: { unasked } });
         assert.deepEqual(say(details("untrusted")).lines, ["You switched its question off", "Update 3"]);
+        const allowed = say({ ...agent, trace: undefined, ...details("sensitive") });
+        assert.deepEqual(allowed.lines, ["You allow this without a question in wyco.yaml"]);
         const user = { actor: "user" as const, actor_id: "user", trace: undefined };
         const chosen = say({ ...user, ...details("destructive", "confirm") }).lines;
         assert.equal(chosen.length, 2);

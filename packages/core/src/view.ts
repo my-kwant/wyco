@@ -24,7 +24,7 @@ export const VIEW_CLASSES = [
  */
 export function viewGuide(libraries: readonly ViewLibrary[] = VIEW_LIBRARIES): string[] {
     const rules = [
-        "Write `export default function View(props: Input)` in React 19, or without props if the unit has no input. Import only from react, rxjs, @wyco/core, the @wyco modules in the declarations, and the libraries named here. A view cannot reach the network, load images or fonts from the web, or use localStorage.",
+        "Write `export default function View(props: Input)` in React 19, or without props if the unit has no input. Import only from react, rxjs, the @wyco modules in the declarations, and the libraries named here. A view cannot reach the network, load images or fonts from the web, or use localStorage.",
         "Capabilities that read, and other units, return an Observable, which makes the call when it is subscribed to. Subscribe in useEffect and unsubscribe in its cleanup. Those with an effect return a Promise: call them from a click.",
         "wyco asks the user to confirm a call by itself, above the view, so do not build your own confirmation. Disable the button until the Promise settles. It rejects if the user declines or the call fails.",
         `The view is one tile among others. It is usually ${USUAL_TILE_WIDTHS.from} to ${USUAL_TILE_WIDTHS.to}px wide, and has to work from ${NARROWEST_TILE_WIDTH}px up to the whole window. It grows with its content up to ${MAX_AUTO_TILE_HEIGHT}px high and then scrolls, so put what matters most at the top.`,

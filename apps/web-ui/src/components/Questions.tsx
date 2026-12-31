@@ -102,7 +102,7 @@ export function RequestCard({
                     {req.purpose ? <>The agent says: “{reveal(req.purpose)}”</> : "The agent gave no reason."}
                 </p>
             )}
-            {!release && cap?.effect === "destructive" && <p>This may not be undoable.</p>}
+            {!release && (cap?.effect === "destructive" || (req.kind === "agent_call" && needsTyped)) && <p>This may not be undoable.</p>}
             {!release && req.labels.includes("external") && (
                 <p>What you see here will be sent outside this computer.</p>
             )}

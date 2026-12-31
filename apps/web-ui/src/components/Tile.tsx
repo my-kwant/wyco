@@ -215,7 +215,6 @@ export function UnitTile({
     asks,
     onDecided,
     onRequestConfirmation,
-    onNotify,
     onReload,
     onUnasked,
     onReview,
@@ -234,7 +233,6 @@ export function UnitTile({
         required: ConfirmationMode,
         requestId: string,
     ) => Promise<boolean>;
-    onNotify: (unitId: string, level: string, message: string) => void;
     /** Replaces the view with the one now in use. */
     onReload: () => Promise<void>;
     onUnasked: (unasked: AskReason[]) => Promise<void>;
@@ -338,7 +336,6 @@ export function UnitTile({
                     viewProps={input}
                     capabilities={caps}
                     onRequestConfirmation={onRequestConfirmation}
-                    onIframeNotify={(level, message) => onNotify(unit.id, level, message)}
                     onContentHeight={setContentHeight}
                     onInput={updates.noteInput}
                 />

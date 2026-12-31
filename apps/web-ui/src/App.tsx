@@ -653,7 +653,6 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
                                         void refresh();
                                     }}
                                     onRequestConfirmation={onRequestConfirmation}
-                                    onNotify={daemon.addViewNote}
                                     onReload={() => loadView(id)}
                                     onUnasked={(unasked) => changeQuestions(unit, unasked)}
                                     onReview={() => openReview(id)}

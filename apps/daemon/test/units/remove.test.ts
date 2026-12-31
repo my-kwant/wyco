@@ -29,14 +29,15 @@ import { map, tap, timer } from "rxjs";
 import { notify } from "@wyco/core";
 const g = globalThis as unknown as { console: { error(text: string): void } };
 g.console.error("private detail");
-export default () => timer(0, 30).pipe(tap((n) => { if (n === 0) notify("info", "Hello"); }), map(() => ({})));`;
+export default () => timer(0, 30).pipe(tap((n) => { if (n === 0) notify({ level: "info", message: "Hello" }); }), map(() => ({})));`;
 
 /** One unit with these uses, each at most this often. */
 const usingOf = (kind: typeof view) => (id: string, uses = ["nas.shares"], limit?: number): Units => ({
     [id]: kind(Object.fromEntries(uses.map((used) => [used, { max_calls_per_minute: limit }]))),
 });
 const viewOf = usingOf(view);
-const programOf = usingOf(program);
+/** It also uses the inbox, for `PROGRAM`. */
+const programOf = usingOf((uses) => program({ ...uses, "core.notify": {} }));
 
 function start(stateDir: string, sources = ["nas", "web"], says: Partial<CapabilityDescriptor> = {}) {
     const gate = new WycoGate({
@@ -242,14 +243,14 @@ describe("Removing a unit", () => {
     });
 
     it("stops its program, and forgets what that wrote", async (t) => {
-        const { supervisor, install, remove, shell } = setup(t);
+        const { gate, supervisor, install, remove, shell } = setup(t);
         await install(programOf("notes"));
         await shell("POST", "/units/notes/start");
-        await until(() => supervisor.getNotifications().length > 0 && supervisor.getGatedErrors("notes").length > 0);
+        await until(() => gate.inbox.list().length > 0 && supervisor.getGatedErrors("notes").length > 0);
 
         assert.equal((await remove()).status, 200);
         assert.equal(supervisor.isRunning("notes"), false);
-        assert.deepEqual(supervisor.getNotifications(), []);
+        assert.deepEqual(gate.inbox.list(), []);
         assert.deepEqual(supervisor.getGatedErrors("notes"), []);
     });
 
@@ -322,7 +323,7 @@ describe("Removing a unit", () => {
         const { gate, stateDir, supervisor, install, submit, remove, shell, agent, change } = setup(t);
         await install(programOf("notes", ["nas.shares"]));
         await shell("POST", "/units/notes/start");
-        await until(() => supervisor.getNotifications().length > 0);
+        await until(() => gate.inbox.list().length > 0);
         const before = gate.getUnit("notes")!.active!;
         // Paused: its program is to go on once the source is back to what it was
         change("nas", { labels: ["sensitive"] });

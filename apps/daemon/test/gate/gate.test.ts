@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import type { CapabilityDescriptor } from "@wyco/core";
 import { Subject } from "rxjs";
 import {
     CapabilityRegistry,
     DaemonAuth,
     SlidingWindowRateLimiter,
     WycoGate,
-    agentCallPolicy,
     createDaemonApp,
     parseWycoYaml,
     projectJsonSchema,
@@ -246,50 +246,67 @@ describe("The declarations an agent writes against", () => {
     });
 });
 
-describe("Direct agent call policy (design §4)", () => {
-    const read = (...labels: Array<"sensitive" | "untrusted" | "external">) => ({
-        labels,
-        effect: "none" as const,
-    });
-    const effect = (e: "mutating" | "destructive") => ({ labels: [], effect: e });
+describe("Direct calls by agents (design §4)", () => {
+    type Says = Pick<CapabilityDescriptor, "labels" | "effect">;
+    const read = (...labels: CapabilityDescriptor["labels"]): Says => ({ labels, effect: "none" });
+    const effect = (e: "mutating" | "destructive"): Says => ({ labels: [], effect: e });
 
-    it("applies the default table, taking the strictest matching row", () => {
-        const allow = { allowed: true, confirm: "none", release: false };
-        assert.deepEqual(agentCallPolicy(read(), "full", "agent"), allow);
-        assert.deepEqual(agentCallPolicy(read("untrusted"), "full", "agent"), allow);
-        assert.deepEqual(agentCallPolicy(read("sensitive"), "full", "view_only"), allow);
-        assert.deepEqual(agentCallPolicy(read("sensitive"), "full", "agent"), {
-            ...allow,
-            release: true,
-        });
-        assert.deepEqual(agentCallPolicy(read("sensitive", "external"), "full", "agent"), {
-            allowed: true,
-            confirm: "per_invocation",
-            release: true,
-        });
-        assert.equal(confirmOf(agentCallPolicy(read("external"), "full", "view_only")), "per_invocation");
-        assert.equal(confirmOf(agentCallPolicy(effect("mutating"), "full", "agent")), "per_invocation");
-        assert.equal(confirmOf(agentCallPolicy(effect("destructive"), "full", "agent")), "typed_confirm");
-        assert.equal(agentCallPolicy(effect("mutating"), "full", "view_only").allowed, false);
+    /** What an agent gets, or what the user is asked before it does. */
+    async function outcomeOf(
+        says: Says,
+        { tier = "full", channel = "agent", access }: { tier?: string; channel?: "agent" | "view_only"; access?: object | "deny" } = {},
+    ): Promise<string> {
+        const gate = new WycoGate();
+        const settings = access ? { overrides: { t: { agent_access: access } } } : {};
+        gate.registry.loadConfig(parseWycoYaml(JSON.stringify({ servers: { s: { command: ["x"], ...settings } } })));
+        const descriptor: CapabilityDescriptor = {
+            id: "s.t",
+            server_id: "s",
+            description: "",
+            shape: "request",
+            input_schema: {},
+            output_schema: { type: "array" },
+            tiers: { count: { reduce: "count" }, full: { reduce: "full" } },
+            tier_order: ["count", "full"],
+            attested: true,
+            ...says,
+        };
+        gate.registry.register(descriptor, async () => ["PRIVATE"]);
+
+        const call = { capabilityId: "s.t", tier, channel, input: {}, purpose: "" };
+        const { status, code, request_id: id } = await gate.calls.invokeAsAgent(call);
+        const [asked] = gate.approvals.list();
+        if (!asked) {
+            return code ?? status;
+        }
+        assert.equal(asked.id, id);
+        if (asked.status === "awaiting_release") {
+            return "release";
+        }
+        return `${asked.required}, ${(await gate.decideRequest(asked.id, "confirmation", "approve", "s.t")).status}`;
+    }
+
+    it("ask by the one rule, for a caller that may have read anything", async () => {
+        assert.equal(await outcomeOf(read()), "ok");
+        assert.equal(await outcomeOf(read("untrusted")), "ok");
+        assert.equal(await outcomeOf(read("sensitive")), "release");
+        assert.equal(await outcomeOf(read("sensitive", "external")), "per_invocation, awaiting_release");
+        assert.equal(await outcomeOf(read("external")), "per_invocation, released");
+        assert.equal(await outcomeOf(effect("mutating")), "per_invocation, released");
+        assert.equal(await outcomeOf(effect("destructive")), "typed_confirm, released");
+
+        const channel = "view_only" as const;
+        assert.equal(await outcomeOf(read("sensitive"), { channel }), "ok");
+        assert.equal(await outcomeOf(read("external"), { channel }), "per_invocation, released");
+        assert.equal(await outcomeOf(effect("mutating"), { channel }), "VIEW_ONLY_HAS_EFFECT");
     });
 
-    it("honours user settings per tier but never relaxes destructive calls", () => {
+    it("honour the user's settings for each tier", async () => {
         const access = { allow_tiers: ["count"] };
-        assert.deepEqual(agentCallPolicy(read("sensitive", "external"), "count", "agent", access), {
-            allowed: true,
-            confirm: "none",
-            release: false,
-        });
-        assert.deepEqual(agentCallPolicy(read("sensitive"), "full", "agent", access), {
-            allowed: true,
-            confirm: "none",
-            release: true,
-        });
-        assert.equal(agentCallPolicy(read(), "full", "agent", "deny").allowed, false);
-        assert.equal(
-            confirmOf(agentCallPolicy(effect("destructive"), "count", "agent", access)),
-            "typed_confirm",
-        );
+        assert.equal(await outcomeOf(read("sensitive", "external"), { tier: "count", access }), "ok");
+        assert.equal(await outcomeOf(effect("mutating"), { tier: "count", access }), "ok");
+        assert.equal(await outcomeOf(read("sensitive"), { access }), "release");
+        assert.equal(await outcomeOf(read(), { access: "deny" }), "ACCESS_DENIED");
     });
 
     it("rejects wyco.yaml that allows a destructive capability or names an unknown tier", () => {
@@ -319,10 +336,6 @@ describe("Direct agent call policy (design §4)", () => {
         assert.doesNotThrow(() => register("read", "full", "none"));
     });
 });
-
-function confirmOf(policy: ReturnType<typeof agentCallPolicy>): string | undefined {
-    return policy.allowed ? policy.confirm : undefined;
-}
 
 describe("WycoGate runtime enforcement, rate limits, output, and wyco.yaml", () => {
     it("enforces input limits, rate limits, what each unit may use, and what it may return", async () => {
@@ -441,13 +454,12 @@ servers:
         const catRes = await app.request("/catalogue", { headers });
         assert.equal(catRes.status, 200);
         const { capabilities } = (await catRes.json()) as { capabilities: unknown[] };
-        assert.equal(capabilities.length, 5);
-        // Units are listed elsewhere, and agents can't call them
+        // With wyco's own `core.notify`
+        assert.equal(capabilities.length, 6);
+        // Units are listed elsewhere
         install(gate, { alerts: program() });
         const again = await app.request("/catalogue", { headers });
         assert.deepEqual(((await again.json()) as { capabilities: unknown[] }).capabilities, capabilities);
-        const direct = { capabilityId: "alerts", channel: "agent" as const, input: {}, purpose: "" };
-        assert.equal((await gate.calls.invokeAsAgent(direct)).code, "UNIT_NOT_CALLABLE");
 
         const res = await app.request("/invoke/agent", {
             method: "POST",

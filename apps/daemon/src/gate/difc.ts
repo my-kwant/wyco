@@ -1,13 +1,11 @@
 import type {
     AskReason,
-    CallerChannel,
     CapabilityEffect,
     CapabilityLabel,
     ConfirmationMode,
     TaintLabel,
 } from "@wyco/core";
 import { confirmationMode } from "@wyco/core/shell";
-import type { AgentAccess } from "../sources/registry.js";
 
 const CONFIRM_RANK: Record<ConfirmationMode, number> = {
     none: 0,
@@ -19,7 +17,7 @@ export function maxConfirmation(a: ConfirmationMode, b: ConfirmationMode): Confi
     return CONFIRM_RANK[a] >= CONFIRM_RANK[b] ? a : b;
 }
 
-interface Askable {
+export interface Askable {
     labels: readonly CapabilityLabel[];
     effect: CapabilityEffect;
 }
@@ -62,51 +60,4 @@ export function confirmationFor(
 }
 
 /** An agent may have read anything before, and wyco can't see what it remembers. */
-const AGENT_HOLDS: ReadonlySet<CapabilityLabel> = new Set(["sensitive", "untrusted"]);
-
-export type AgentCallPolicy =
-    | { allowed: false; code: string; message: string }
-    | {
-          allowed: true;
-          /** Decision needed before the call runs. */
-          confirm: ConfirmationMode;
-          /** Whether the user must release the result before the agent receives it. */
-          release: boolean;
-      };
-
-/**
- * Direct agent call policy (design §4). A pure function of the capability, tier, channel and
- * the user's configured access. It never depends on what the agent did before.
- */
-export function agentCallPolicy(
-    cap: Askable,
-    tierId: string,
-    channel: CallerChannel,
-    access?: AgentAccess,
-): AgentCallPolicy {
-    if (access === "deny") {
-        return {
-            allowed: false,
-            code: "ACCESS_DENIED",
-            message: "The user has not made this capability available to agents",
-        };
-    }
-    if (channel === "view_only" && cap.effect !== "none") {
-        return {
-            allowed: false,
-            code: "VIEW_ONLY_HAS_EFFECT",
-            message: "view_only is limited to capabilities with no side effects",
-        };
-    }
-
-    const preapproved = access?.allow_tiers.includes(tierId) ?? false;
-    const { mode } = confirmationFor(cap, AGENT_HOLDS);
-    // Settings never relax a destructive call
-    const confirm = preapproved && cap.effect !== "destructive" ? "none" : mode;
-
-    return {
-        allowed: true,
-        confirm,
-        release: channel === "agent" && cap.labels.includes("sensitive") && !preapproved,
-    };
-}
+export const AGENT_HOLDS: ReadonlySet<CapabilityLabel> = new Set(["sensitive", "untrusted"]);

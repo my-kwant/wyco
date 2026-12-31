@@ -20,7 +20,7 @@ const SUMMARY = `wyco lets you build small apps that run on the user's computer 
 
 const UNITS = `An app is made of units. A unit is one piece of code with a list of what it may use, and runs in one of two places:
 - \`screen\`: a React view that the user sees. It can use capabilities and background units, and show input that you give it. It runs only while it is open.
-- \`background\`: an RxJS program without a screen. It can send values to the units that use it, and messages to the user's inbox. It runs while a view uses it, and the user can switch it on to go on without a view. If it takes an input or gives a single answer, it runs once for each call instead, like a function.
+- \`background\`: an RxJS program without a screen. It can send values to the units that use it, and messages to the user's inbox with \`core.notify\`. It runs while a view uses it, and the user can switch it on to go on without a view. If it takes an input or gives a single answer, it runs once for each call instead, like a function.
 
 Use no more than the job needs:
 - Data you already have, such as a comparison or a calculator: a view with an input, which uses nothing.
@@ -93,10 +93,9 @@ If it shows \`paused_by\`, something that the unit uses changed, and the unit ha
 /** How to write a unit in the background. `viewGuide` is the same for views. */
 const BACKGROUND_GUIDE = [
     "If the Observable errors or completes, the program ends, so handle failures inside it with retry or catchError.",
-    "Import only from rxjs, @wyco/core and the @wyco modules in the declarations. There is no network, file system or DOM. For anything periodic use timer or interval from rxjs.",
+    "Import only from rxjs and the @wyco modules in the declarations. There is no network, file system or DOM. For anything periodic use timer or interval from rxjs.",
     "Capabilities that read return an Observable, which makes the call when it is subscribed to. Those with an effect return a Promise.",
     "Every value you send is checked against the output of the manifest. One that does not fit is dropped, and only the user is told.",
-    "notify(level, message) from @wyco/core puts a message in the user's inbox, at most 30 a minute. Call it when something changes, such as a limit being passed, and not for every reading.",
 ];
 
 /** For those that have one run, whoever uses them. */
@@ -120,6 +119,9 @@ function perCallGuide({ input, output }: UnitManifest): string[] {
     ];
 }
 
+const NOTIFY_GUIDE =
+    "notify({ level, message }) from @wyco/core puts a message in the user's inbox, at most 30 a minute. Call it when something changes, such as a limit being passed, and not for every reading.";
+
 /** For units that use others. */
 const USES_UNITS_GUIDE = [
     "Each unit that you use is a function in @wyco/units, such as hotShares(), and returns an Observable. It first repeats up to 100 earlier values, and does so again after a lost connection. Show the latest value instead of collecting them.",
@@ -133,6 +135,7 @@ export function guideFor(manifest: UnitManifest): string[] {
     const background = runsPerCall(manifest) ? perCallGuide(manifest) : SHARED_GUIDE;
     return [
         ...(manifest.runs === "screen" ? viewGuide() : background),
+        ...(manifest.uses["core.notify"] ? [NOTIFY_GUIDE] : []),
         ...(usesUnits ? USES_UNITS_GUIDE : []),
     ];
 }

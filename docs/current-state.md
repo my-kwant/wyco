@@ -1,6 +1,6 @@
 # wyco as it is now
 
-> Written on 2026-12-26. Part 1 was written again on 2026-12-29, when units replaced apps ([remodel.md](remodel.md#step-2-planned)), and brought up to date on 2026-12-30 for inputs and the split of the gate. In part 2, line numbers are from the day of each entry and will drift.
+> Written on 2026-12-26. Part 1 was written again on 2026-12-29, when units replaced apps ([remodel.md](remodel.md#step-2-planned)), and brought up to date on 2026-12-30 for inputs, the split of the gate, and calls of units by agents. In part 2, line numbers are from the day of each entry and will drift.
 
 [design.md](design.md) says what wyco should be. This document says what it is, so that you can look for things to simplify or change.
 
@@ -32,12 +32,12 @@ Two things follow from this picture:
 
 | Part | Lines | Job |
 | --- | --- | --- |
-| `apps/daemon` | 10,616 | Rules, storage, building and checking views, running programs, HTTP |
-| `apps/web-ui` | 4,768 | The shell: approvals, questions, tiles, history |
-| `apps/mcp-server` | 658 | Turns agents' MCP calls into HTTP calls, and starts the daemon if needed |
-| `packages/core` | 719 | Shared types, wire frames, the sandbox document, the guide for writing views |
-| `packages/sdk` | 687 | For writing sources: `request`, `stream`, `fire` |
-| `packages/evals` | 4,890 | Measures how well models write units, and whether private data stays private |
+| `apps/daemon` | 11,684 | Rules, storage, building and checking views, running programs, HTTP |
+| `apps/web-ui` | 5,170 | The shell: approvals, questions, tiles, history |
+| `apps/mcp-server` | 744 | Turns agents' MCP calls into HTTP calls, and starts the daemon if needed |
+| `packages/core` | 762 | Shared types, wire frames, the sandbox document, the guide for writing views |
+| `packages/sdk` | 691 | For writing sources: `request`, `stream`, `fire` |
+| `packages/evals` | 4,755 | Measures how well models write units, and whether private data stays private |
 
 ## 2. The ideas
 
@@ -140,7 +140,7 @@ Each value that a program sends is checked against its output schema, wrapped in
 
 ### An agent calls a capability itself
 
-`invokeAsAgent` ([calls.ts:489](../apps/daemon/src/gate/calls.ts#L489)) asks by the same rule as a unit's call ([difc.ts:29](../apps/daemon/src/gate/difc.ts#L29)), as if the agent could read everything. It may ask before running, hold the result until you release it, or both. The agent gets a request ID and collects the outcome later, once. It can't call units yet.
+`invokeAsAgent` ([calls.ts:404](../apps/daemon/src/gate/calls.ts#L404)) asks by the same rule as a unit's call ([difc.ts:30](../apps/daemon/src/gate/difc.ts#L30)), as if the agent could read everything. It may ask before running, hold the result until you release it, or both. The agent gets a request ID and collects the outcome later, once. It can call a unit in the same way. If that can read private data, the agent hears nothing of how the run went, unless you release it ([remodel.md](remodel.md#messages-and-calls-by-agents-built)).
 
 ### An agent gives a view another input
 
@@ -156,7 +156,7 @@ Each value that a program sends is checked against its output schema, wrapped in
 | --- | --- | --- |
 | Which routes may this caller use? | ([auth.ts:116](../apps/daemon/src/http/auth.ts#L116)) | Shell cookie or agent token |
 | Does this update need you? | ([escalation.ts:99](../apps/daemon/src/gate/escalation.ts#L99)) | Two manifests, and the saved environments of both |
-| Does this call need you? | ([difc.ts:29](../apps/daemon/src/gate/difc.ts#L29)) | Its labels and effect, `confirm`, and the labels of all that the caller can read. For a unit the approved ones ([access.ts:54](../apps/daemon/src/gate/access.ts#L54)), and for an agent all of them |
+| Does this call need you? | ([difc.ts:30](../apps/daemon/src/gate/difc.ts#L30)) | Its labels and effect, `confirm`, and the labels of all that the caller can read. For a unit the approved ones ([access.ts:54](../apps/daemon/src/gate/access.ts#L54)), and for an agent all of them |
 | May an agent call this at all, and get the result? | ([difc.ts:64](../apps/daemon/src/gate/difc.ts#L64)) | Labels, effect, `agent_access` in `wyco.yaml` |
 | Does a new input need you? | ([gate.ts:618](../apps/daemon/src/gate/gate.ts#L618)) | Whether the unit, or one that it passes input to, has anything external or with an effect |
 | How much of the output is passed on? | ([projector.ts:68](../apps/daemon/src/gate/projector.ts#L68)) | The tier, as it was approved |
@@ -367,7 +367,7 @@ Most of this is right: you approved the app, and its data stays here. Two rows l
 
 **Since 2026-12-27** an app that can read what others wrote asks before every change. Until then `untrusted` only counted together with `sensitive`, so such an app could post or switch something without asking. The app's column is now in design.md §4. The two rows are still open.
 
-**Since 2026-12-29** one rule decides for both ([difc.ts:29](../apps/daemon/src/gate/difc.ts#L29)). It treats an agent as if it could read everything. You type the name before every `destructive` call, also by an app, and click for the others. Before, an app that could read both `sensitive` and `untrusted` data made you type for `external` calls too. Nothing limits agents yet.
+**Since 2026-12-29** one rule decides for both ([difc.ts:30](../apps/daemon/src/gate/difc.ts#L30)). It treats an agent as if it could read everything. You type the name before every `destructive` call, also by an app, and click for the others. Before, an app that could read both `sensitive` and `untrusted` data made you type for `external` calls too. Nothing limits agents yet.
 
 ### T5. Two ways of asking you
 
@@ -390,7 +390,7 @@ Similarly, `meta.json` keeps a second copy of the approved manifest that is read
 
 **I would** remove both, and tell agents `installed`, `waiting` and `running` separately.
 
-**Since 2026-12-29** the second copy is gone, with the code for apps from before M7. `lifecycle` is still there, but planning no longer says `planned` for a unit that is installed.
+**Since 2026-12-29** the second copy is gone, with the code for apps from before M7. `lifecycle` is still there, but planning no longer says `planned` for a unit that is installed, and agents only see `approved` for a unit that can read private data.
 
 ### T7. The tier rule is written three times
 

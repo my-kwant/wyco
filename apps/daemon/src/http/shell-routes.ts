@@ -36,8 +36,8 @@ export function shellRoutes({ gate, auth, supervisor, opened$, sources }: RouteC
 
     routes.post("/shell/pair-code", (c) => c.json({ code: auth.createPairCode() }));
 
-    /** Notifications from every program since the daemon started, oldest first. */
-    routes.get("/notifications", (c) => c.json({ notifications: supervisor.getNotifications() }));
+    /** What units told the user since the daemon started, oldest first. */
+    routes.get("/notifications", (c) => c.json({ notifications: gate.inbox.list() }));
 
     /** Configured sources, including those that failed to start and why. */
     routes.get("/sources", (c) => c.json({ sources: sources() }));
@@ -58,7 +58,7 @@ export function shellRoutes({ gate, auth, supervisor, opened$, sources }: RouteC
                 }
             };
 
-            const unsubNotif = supervisor.onNotification((n) => send("notify", n));
+            const messages = gate.inbox.added$.subscribe((message) => send("notify", message));
             const unsubViewJson = gate.calls.onViewJson((entry) => send("view_json", entry));
             const unsubInput = gate.onInputApplied(sendInput);
             const opened = opened$.subscribe((unit: OpenedUnit) => send("open_unit", unit));
@@ -69,7 +69,7 @@ export function shellRoutes({ gate, auth, supervisor, opened$, sources }: RouteC
 
             await new Promise<void>((resolve) => {
                 sse.onAbort(() => {
-                    unsubNotif();
+                    messages.unsubscribe();
                     unsubViewJson();
                     unsubInput();
                     opened.unsubscribe();

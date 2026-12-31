@@ -264,7 +264,8 @@ export function unitRoutes({
         }
 
         await programs.switchOff(unitId);
-        supervisor.forgetMessages(unitId);
+        supervisor.forgetErrorsOf(unitId);
+        gate.inbox.forget(unitId);
         return c.json({ ok: true, files_deleted: filesDeleted });
     });
 
@@ -362,7 +363,7 @@ export function unitRoutes({
             id: unitId,
             lifecycle: record.lifecycle,
             running: supervisor.hasRuns(unitId),
-            notifications: supervisor.getNotifications(unitId),
+            notifications: gate.inbox.list(unitId),
             gated_errors: supervisor.getGatedErrors(unitId),
         });
     });

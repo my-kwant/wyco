@@ -185,7 +185,7 @@ export function capabilitiesOf(
     );
 }
 
-export type Reach = "changes" | "outside" | "private" | "open" | "unknown";
+export type Reach = "changes" | "outside" | "private" | "open" | "wyco" | "unknown";
 
 /** The most consequential thing about a capability, for grouping. */
 export function reachOf(cap: CapabilityDescriptor | undefined): Reach {
@@ -201,7 +201,7 @@ export function reachOf(cap: CapabilityDescriptor | undefined): Reach {
     if (cap.labels.includes("sensitive")) {
         return "private";
     }
-    return "open";
+    return cap.server_id === "core" ? "wyco" : "open";
 }
 
 export const REACH_TITLE: Record<Reach, string> = {
@@ -209,6 +209,7 @@ export const REACH_TITLE: Record<Reach, string> = {
     outside: "Contact services outside this computer",
     private: "Read your private data",
     open: "Read other data",
+    wyco: "Send you messages",
     unknown: "Use something wyco can't find",
 };
 
@@ -502,6 +503,8 @@ export function whoDecided(
     const unasked = (details?.unasked ?? null) as AskReason[] | null;
     if (unasked && actor === "unit") {
         lines.push("You switched its question off");
+    } else if (unasked && actor === "agent") {
+        lines.push("You allow this without a question in wyco.yaml");
     } else if (unasked) {
         lines.push(...unasked.map((reason) => `No longer asks about: ${ASK_TITLE[reason]}`));
 

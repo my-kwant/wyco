@@ -159,11 +159,11 @@ const CORE_MCP_TOOLS = [
     {
         name: "wyco.invoke",
         description:
-            "Invoke a governed capability directly with explicit disclosure tier and purpose. Sensitive results, external calls and calls with side effects return status 'awaiting_approval' and a request_id: the user decides in the Trusted Shell, then you fetch the outcome with wyco.collect. Use channel='view_only' to send a read-only result straight to the user's /view/json inspector (0 bytes returned to agent). For an answer from `sensitive` data, build a view that shows it instead: the user gets it without having to let you see the data.",
+            "Invoke a governed capability, or an approved background unit that has an output, directly with explicit disclosure tier and purpose. Sensitive results, external calls and calls with side effects return status 'awaiting_approval' and a request_id: the user decides in the Trusted Shell, then you fetch the outcome with wyco.collect. Use channel='view_only' to send a read-only result straight to the user's /view/json inspector (0 bytes returned to agent). For an answer from `sensitive` data, build a view that shows it instead: the user gets it without having to let you see the data.",
         inputSchema: {
             type: "object",
             properties: {
-                capability_id: { type: "string" },
+                capability_id: { type: "string", description: "From wyco.catalogue, or the ID of a unit" },
                 tier: {
                     type: "string",
                     description:
@@ -191,6 +191,8 @@ const CORE_MCP_TOOLS = [
 export function isDirectlyExposableCapability(cap: CapabilityDescriptor): boolean {
     return (
         cap.effect === "none" &&
+        // What wyco offers itself is for the code of units
+        cap.server_id !== "core" &&
         !cap.labels.includes("sensitive") &&
         !cap.labels.includes("external") &&
         // The tool takes the capability's own input, which has no place to name a tier

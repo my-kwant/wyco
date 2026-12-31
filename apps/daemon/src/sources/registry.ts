@@ -65,8 +65,11 @@ export type ServerConfig = z.infer<typeof ServerConfigSchema>;
 /** The source of the capabilities that the user's own units offer. */
 export const UNITS = "units";
 
+/** The source of what wyco offers units itself. */
+export const CORE = "core";
+
 /** Code imports from `@wyco/<source>`, so no server can have the name of a module of wyco's own. */
-const RESERVED = [UNITS, "core"];
+const RESERVED = [UNITS, CORE];
 
 const WycoYamlSchema = z
     .object({
@@ -342,7 +345,7 @@ export class CapabilityRegistry {
         return map;
     }
 
-    /** What the sources offer. Units are listed by themselves: agents can use them, and not call them yet. */
+    /** What the sources offer. Units are listed by themselves, with what they use and whether they run. */
     catalogue(): CapabilityDescriptor[] {
         return [...this.entries.values()]
             .filter(({ descriptor }) => descriptor.server_id !== UNITS)

@@ -64,7 +64,7 @@ const ASKS: Record<ConfirmationMode, string> = {
     per_invocation: "Asks you every time",
     typed_confirm: "Asks you to type its name every time",
 };
-const ASKS_FOR_CALLER = "Whether it asks you depends on the app that uses it";
+const ASKS_FOR_CALLER = "Whether it asks you depends on the app that uses it. A call by an agent always does";
 
 function Grant({
     diff: { grant, change, previousTier, previousAsks },
@@ -120,7 +120,7 @@ function Grant({
     );
 }
 
-const ORDER: Reach[] = ["unknown", "changes", "outside", "private", "open"];
+const ORDER: Reach[] = ["unknown", "changes", "outside", "private", "open", "wyco"];
 
 /** Which update gave a unit its access. Extra detail: empty if it can't be loaded. */
 export function useOrigins({ id, updated_at: updatedAt }: UnitSummary, isShown: boolean): AccessOrigin[] {

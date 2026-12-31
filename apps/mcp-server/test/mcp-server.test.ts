@@ -31,6 +31,19 @@ describe("WycoMcpFrontend stdio MCP contract (M5 + M6)", () => {
                     JSON.stringify({
                         capabilities: [
                             {
+                                id: "core.notify",
+                                server_id: "core",
+                                description: "Put a message in the user's inbox",
+                                shape: "fire",
+                                labels: [],
+                                effect: "none",
+                                input_schema: { type: "object", properties: {} },
+                                output_schema: { type: "null" },
+                                tiers: { full: { reduce: "full" } },
+                                tier_order: ["full"],
+                                attested: true,
+                            },
+                            {
                                 id: "nas.shares.list",
                                 server_id: "nas",
                                 description: "Private NAS shares",
@@ -172,6 +185,9 @@ describe("WycoMcpFrontend stdio MCP contract (M5 + M6)", () => {
         assert.ok(!toolNames.includes("cap.github.list_issues"));
         assert.ok(!toolNames.includes("cap.nas.shares.list"));
         assert.ok(!toolNames.includes("cap.nas.service.restart"));
+
+        // It is for the code of units
+        assert.ok(!toolNames.includes("cap.core.notify"));
 
         // Calling an auto-exposed tool routes through daemon /invoke/agent with the agent credential
         const directCall = await frontend.handleRequest({

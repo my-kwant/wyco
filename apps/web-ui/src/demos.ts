@@ -19,6 +19,7 @@ const NAS_ALERTS_MANIFEST: UnitManifest = {
     uses: {
         "nas.shares.list": { tier: "metadata_only" },
         "nas.metrics.watch": { tier: "full" },
+        "core.notify": { tier: "full" },
     },
     output: {
         shape: "stream",
@@ -55,7 +56,7 @@ const shareAlerts$ = timer(0, 60_000).pipe(
 );
 
 export default () => merge(tempAlerts$, shareAlerts$).pipe(
-    tap((a) => notify("alert", a.message)),
+    tap((a) => notify({ level: "alert", message: a.message })),
 );
 `.trim();
 

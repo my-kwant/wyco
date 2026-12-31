@@ -22,6 +22,16 @@ M8 was added to 1.0 on 2026-12-27, after using the first apps that agents built 
 
 M7 comes first because the rest depend on it. An application can only be trusted with private data (M8) if an agent cannot quietly replace the code that reads it, and a template can only be reused (M9) if there is one known version to share.
 
+## Remodel: agents can call units (2026-12-30)
+
+An agent could build a program for you, and then couldn't use it. Now it can call one that you allowed, like any tool.
+
+- **You decide once per call.** If the program, or another one that it uses, can send or change something, you see what the agent passes to it and allow that call. The program then runs to the end without further questions.
+- **Private stays private, also in small signs.** An agent writes the program, so it could agree on a sign with it, such as "fail if the balance is low". That's why an agent that calls a program with access to private data always hears the same: that you have to decide. You see the answer or the error, and give it to the agent or keep it.
+- **Messages to your inbox are listed as access.** Before, every program could send them without saying so. The approval now shows "Send you messages". Agents can't write to your inbox themselves.
+
+**What you may notice:** programs from before that send messages have to be built again. They go on running, but their messages no longer arrive. Ask your agent to add `core.notify`.
+
 ## Remodel, first part: apps are made of units (2026-12-29)
 
 A background program belonged to one app and couldn't exist without it. Now a view and a program are two **units**. Each has its own list of what it may use, and you allow each one once.

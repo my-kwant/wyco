@@ -375,7 +375,6 @@ describe("M6.5 input steering and audit contents", () => {
             });
             await agent("POST", `/requests/${read.json.request_id}/collect`, {});
             await agent("POST", "/invoke/agent", { capability_id: "t.broken" });
-            gate.calls.checkNotify("board", "alert");
 
             const audit = fs.readFileSync(path.join(stateDir, "audit.jsonl"), "utf8");
             assert.match(audit, /release:t\.read/);

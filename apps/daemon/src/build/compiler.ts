@@ -27,7 +27,7 @@ export interface BundleResult {
 }
 
 function allowedImportsFor(environment: DescribedEnvironment, libraries: readonly ViewLibrary[]): Set<string> {
-    const allowed = new Set<string>(["rxjs", "rxjs/operators", "@wyco/core"]);
+    const allowed = new Set<string>(["rxjs", "rxjs/operators"]);
 
     if (environment.runs === "screen") {
         allowed.add("react");
@@ -270,10 +270,6 @@ export function __wycoInvokePromise(capabilityId, input) {
         });
     });
 }
-
-export function __wycoNotify(level, message) {
-    __wycoSendFrame({ type: "notify", level, message: String(message) });
-}
 `.trim();
 
 const BROWSER_BRIDGE_SOURCE = `
@@ -360,10 +356,6 @@ export function __wycoInvokePromise(capabilityId, input) {
         });
     });
 }
-
-export function __wycoNotify(level, message) {
-    sendFrame({ type: "notify", level, message: String(message) });
-}
 `.trim();
 
 function buildServerShimSource(caps: readonly CapabilityUse[], bridgeImport: string): string {
@@ -390,10 +382,7 @@ function buildVirtualModules(
     bridgeSource: string,
 ): Map<string, string> {
     const bridgeId = "@wyco/__bridge";
-    const modules = new Map([
-        [bridgeId, bridgeSource],
-        ["@wyco/core", `import { __wycoNotify } from "${bridgeId}";\nexport const notify = __wycoNotify;\n`],
-    ]);
+    const modules = new Map([[bridgeId, bridgeSource]]);
     for (const [source, uses] of usesBySource(capabilities)) {
         modules.set(`@wyco/${source}`, buildServerShimSource(uses, bridgeId));
     }

@@ -16,7 +16,11 @@ describe("eval extraction & grading sanity checks", () => {
                 "nas-alerts": {
                     purpose: "Alert the user when a share is full or the NAS is hot",
                     runs: "background",
-                    uses: { "nas.shares.list": { tier: "metadata_only" }, "nas.metrics.watch": { tier: "full" } },
+                    uses: {
+                        "nas.shares.list": { tier: "metadata_only" },
+                        "nas.metrics.watch": { tier: "full" },
+                        "core.notify": { tier: "full" },
+                    },
                     output: {
                         shape: "stream",
                         schema: {
@@ -65,7 +69,7 @@ const cap$ = timer(0, 15 * 60 * 1000).pipe(
 );
 
 export default () => merge(temp$, cap$).pipe(
-    tap((a) => notify("alert", a.message)),
+    tap((a) => notify({ level: "alert", message: a.message })),
 );
 \`\`\``;
 

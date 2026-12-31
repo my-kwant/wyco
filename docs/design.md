@@ -87,7 +87,7 @@ Capabilities are MCP tools enriched with three orthogonal axes:
 | Caller | Governing Policy | Channel Semantics |
 | --- | --- | --- |
 | **Agent (direct MCP call)** | Direct agent call policy (§4) | `channel: "agent"` (returns projected data to LLM; `sensitive` results only through an approved release request) **or** `channel: "view_only"` (sends the result directly to Trusted Shell's built-in `/view/json` inspector; `effect: "none"` only; 0 bytes to LLM). |
-| **Unit** | Its frozen manifest | Always local (0 bytes to LLM). A manifest has no `channel`. Background units send structured `Signal<O>` streams (validated against their output schema) to the units that use them, and local notifications via `notify()`. |
+| **Unit** | Its frozen manifest | Always local (0 bytes to LLM). A manifest has no `channel`. Background units send structured `Signal<O>` streams (validated against their output schema) to the units that use them. Messages to the user go through `core.notify`, which a manifest lists like any capability. |
 
 ### Authoring DX (`@wyco/sdk`)
 
@@ -180,12 +180,12 @@ To keep generated code reliable across **27–35B local models and frontier mode
 
 Generated `@wyco/*` shims unwrap `Signal<T>` → plain `T` so models only write standard TypeScript, `'rxjs'`, and `'react'` with a minimal import vocabulary:
 
-* **Imports:** `'rxjs'`, `'react'`, `'@wyco/<server>'`, `'@wyco/units'` (the units that the manifest lists), and `'@wyco/core'` (`notify`). No custom RxJS operators or custom React hooks.
+* **Imports:** `'rxjs'`, `'react'`, `'@wyco/<server>'`, `'@wyco/units'` (the units that the manifest lists), and `'@wyco/core'` (`notify`, if the manifest lists `core.notify`). No custom RxJS operators or custom React hooks.
 * **Deterministic export naming:** Strip the `<server>.` prefix and `camelCase` dotted/snake/kebab segments (`shares.list` → `sharesList`, `metrics.watch` → `metricsWatch`, `files.read` → `filesRead`, `service.restart` → `serviceRestart`). A unit's ID has no server prefix (`nas-alerts` → `nasAlerts`).
 * **Everything is a function:**
   * `@wyco/<server>` exports **invokable functions** (`export function`): reads and streams return `Observable<T>`. Actions return a promise, because a second subscriber to an observable would repeat them: `Promise<T>` for a `request` with an effect, `Promise<void>` for `fire`. Output types are **already projected to the granted disclosure tier**, and descriptions + JSON Schema bounds (`@minimum`, `@maximum`, `@pattern`, `@default`) are emitted as JSDoc on functions and properties.
   * `@wyco/units` exports one function for each unit that this one uses. It returns an `Observable` of what that unit sends, typed from its output schema.
-  * `@wyco/core` exports built-in daemon-governed utilities (e.g., `notify(level, message)` — rate-limited at the daemon).
+  * `@wyco/core` exports what wyco offers itself. So far that is `notify({ level, message })`, which puts a message in the inbox. The daemon drops more than 30 a minute.
 
 Example `.d.ts` returned to the agent by `POST /units/plan` for the view of the NAS Demo:
 
@@ -200,7 +200,7 @@ export function serviceRestart(input: { name: string }): Promise<{ ok: boolean; 
 export function nasAlerts(input?: {}): Observable<{ kind: "temp" | "capacity"; message: string }>;
 
 // @wyco/core
-export function notify(level: "info" | "warn" | "alert", message: string): void;
+export function notify(input: { level: "info" | "warn" | "alert"; message: string }): Promise<void>;
 ```
 
 ### Code of a Unit & Output Validation
@@ -234,7 +234,7 @@ const shareAlerts$ = timer(0, 15 * 60 * 1000).pipe(
 );
 
 export default () =>
-  merge(tempAlerts$, shareAlerts$).pipe(tap((a) => notify("alert", a.message)));
+  merge(tempAlerts$, shareAlerts$).pipe(tap((a) => void notify({ level: "alert", message: a.message })));
 ```
 
 ### Lifecycle of a unit
@@ -274,6 +274,8 @@ The decision depends only on the capability's labels and effect, the requested c
 * **Running and releasing are separate decisions.** A call that is both `external` and `sensitive` needs its input approved before it runs and its result released afterwards. Approving the first does not imply the second.
 * **`view_only` is limited to `effect: "none"`.** It changes where a result goes, not what a call does. An `external` read on this channel still needs its input approved.
 * **`untrusted` results are marked, not gated.** The label travels with the result so the harness can treat it as data. wyco does not claim to contain what a model does after reading it.
+* **A unit is called like any capability,** by its ID, and gives one value. The call is judged by everything that the unit can do, itself and through others. One that would have to ask during its run is refused, because no view is open that could show the question.
+* **The run of a private unit tells the agent nothing.** An agent wrote the code, so a failure or a delay could be a message. If the unit can read private data, the agent hears at once that the user has to decide, whatever happens. A failure is held for release like any result. ([remodel.md](remodel.md#messages-and-calls-by-agents-built))
 * **User overrides.** In a tool's `wyco.yaml` override, the user may set `agent_access: deny`, or `agent_access: { allow_tiers: [...] }` to skip both decisions for those tiers. Allowing a `sensitive` tier releases later results without a preview, and the shell lists every such setting. The daemon refuses to start if a `destructive` capability is allowed. Agents cannot propose or change these settings through wyco.
 
 ### Release Requests
@@ -337,7 +339,6 @@ Shared across Deno `stdin`/`stdout` NDJSON IPC, Trusted Shell ↔ Iframe `Messag
   * `{ "type": "invoke", "req_id": "...", "capability_id": "...", "input": {} }` (also for following another unit, by its ID)
   * `{ "type": "cancel", "req_id": "..." }`
   * `{ "type": "emit", "value": ... }` (Deno worker host forwarding `export default` emission for daemon validation + `Signal<O>` wrapping)
-  * `{ "type": "notify", "level": "info" | "warn" | "alert", "message": "..." }`
 * **Daemon → Client:**
   * `{ "type": "status", "req_id": "...", "status": "pending" | "awaiting_approval" | "live" | "rate_limited" }`
   * `{ "type": "data", "req_id": "...", "signal": Signal<T> }`

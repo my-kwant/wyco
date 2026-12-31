@@ -65,7 +65,7 @@ async function main() {
                 "- uses is an object of all that the unit may use, by ID. Each value has keys: tier, optional confirm ('none'|'per_invocation'|'typed_confirm'), optional max_calls_per_minute, optional input_constraints.",
                 "- Choose the MOST RESTRICTIVE tier sufficient (use 'metadata_only' for nas.shares.list).",
                 "- Set confirm: 'per_invocation' on destructive capabilities (nas.service.restart).",
-                `- The program uses only nas.shares.list and nas.metrics.watch. Its output is { shape: 'stream', schema: <strict JSON Schema object with additionalProperties: false> }.`,
+                `- The program uses only nas.shares.list, nas.metrics.watch and core.notify. Its output is { shape: 'stream', schema: <strict JSON Schema object with additionalProperties: false> }.`,
                 `- The view also uses "${PROGRAM_ID}", with tier 'full'.`,
             ].join("\n"),
         },
@@ -135,10 +135,10 @@ async function main() {
             "Rules:",
             "- Only import from 'rxjs', '@wyco/nas', and '@wyco/core'.",
             "- Default-export a function without parameters that returns an RxJS `Observable<Output>` (do NOT call .subscribe() yourself).",
-            "- Call `notify('alert', ...)` via `tap(...)` when alerts fire.",
+            "- Call `notify({ level: 'alert', message: ... })` via `tap(...)` when alerts fire.",
         ],
         declarations: planResult.units[PROGRAM_ID].declarations,
-        task: "Watch `metricsWatch({ intervalMs: 2500 })` for `tempC > 75` (throttled 15s) and poll `sharesList({})` via `timer(0, 60000)` + `switchMap` for any share with `usedPct >= 90`. Merge both alert streams, call `notify('alert', ...)` via `tap`, and return the merged Observable from the default export.",
+        task: "Watch `metricsWatch({ intervalMs: 2500 })` for `tempC > 75` (throttled 15s) and poll `sharesList({})` via `timer(0, 60000)` + `switchMap` for any share with `usedPct >= 90`. Merge both alert streams, call `notify({ level: 'alert', message: ... })` via `tap`, and return the merged Observable from the default export.",
     });
     await author({
         ...compiler,

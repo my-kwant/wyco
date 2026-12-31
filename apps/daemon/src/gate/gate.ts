@@ -4,6 +4,7 @@ import {
     UnitManifestSchema,
     UnitPlanSchema,
     type ApprovalDecision,
+    type ApprovalKind,
     type ApprovalStage,
     type ApprovalStatus,
     type AskReason,
@@ -42,11 +43,12 @@ import {
 import { UnitSlot, type RunnableRevision, type SlotProvider, type WaitingUpdate } from "../units/slots.js";
 import { unitIdProblem, type DiskUnitStore } from "../units/storage.js";
 import { generateDeclarations } from "../build/codegen.js";
-import { CapabilityRegistry, UNITS, type CapabilityInvoker } from "../sources/registry.js";
+import { CapabilityRegistry, CORE, UNITS, type CapabilityInvoker } from "../sources/registry.js";
 import {
     accessInForce,
     approvedAccess,
     callsOf,
+    readableBy,
     stillUnasked,
     type FindRun,
     type RecordedUnit,
@@ -72,6 +74,7 @@ import {
     traceGrants,
     type ComparedUnit,
 } from "./escalation.js";
+import { Inbox } from "./inbox.js";
 import { UnitError, UnitSet, offeredBy, refuseCircles, usedFirst, type OtherUnits } from "./unit-set.js";
 import { SchemaValidator } from "./validator.js";
 
@@ -186,7 +189,6 @@ export interface WycoGateOptions {
     validator?: SchemaValidator;
     audit?: AuditLog;
     store?: DiskUnitStore;
-    notifyRateLimitPerMinute?: number;
 }
 
 /** Runs a unit in the background for a caller, for as long as that listens. */
@@ -236,6 +238,8 @@ export class WycoGate {
     readonly audit: AuditLog;
     /** What every call by a unit or an agent goes through. */
     readonly calls: CallGate;
+    /** What units tell the user. */
+    readonly inbox = new Inbox();
     readonly store?: DiskUnitStore;
     private readonly revisions?: RevisionStore;
     private readonly environments?: EnvironmentStore;
@@ -295,14 +299,8 @@ export class WycoGate {
         this.store = opts.store;
         this.revisions = opts.store && new RevisionStore(opts.store.rootDir);
         this.environments = opts.store && new EnvironmentStore(opts.store.rootDir);
-        this.calls = new CallGate(
-            this,
-            this.registry,
-            this.approvals,
-            this.validator,
-            this.audit,
-            opts.notifyRateLimitPerMinute,
-        );
+        this.calls = new CallGate(this, this.registry, this.approvals, this.validator, this.audit);
+        this.registry.connect(CORE, [this.inbox.offered]);
         this.registry.connect(UNITS, []);
         this.registry.changes$.subscribe((changed) => this.followSources(changed));
     }
@@ -639,7 +637,7 @@ export class WycoGate {
                 id: record.id,
                 purpose,
                 runs,
-                lifecycle: record.lifecycle,
+                lifecycle: this.lifecycleForAgents(record),
                 uses: Object.fromEntries(Object.entries(uses).map(([id, { tier }]) => [id, tier])),
                 ...(input ? { input: structuredClone(input) } : {}),
                 ...(output ? { output: structuredClone(output) } : {}),
@@ -664,7 +662,7 @@ export class WycoGate {
         const { plannedManifest: manifest, plannedAccess, source, refused, input } = record;
         return {
             id: record.id,
-            lifecycle: record.lifecycle,
+            lifecycle: this.lifecycleForAgents(record),
             approved: record.active !== null,
             last_update_declined: record.declined !== null,
             /** What its sources say now that the user never agreed to. It is paused if there is any. */
@@ -1108,6 +1106,15 @@ export class WycoGate {
         };
     }
 
+    /**
+     * Whether it runs, or stopped because of an error, unless it can read private data: with code from an
+     * agent, it could tell that agent something in this way.
+     */
+    private lifecycleForAgents({ lifecycle, active }: UnitRecord): UnitLifecycle {
+        const isPrivate = active && readableBy(this.accessInForce(active).values()).has("sensitive");
+        return isPrivate ? "approved" : lifecycle;
+    }
+
     /** Why the user has to decide on a change from one version of a unit to another. */
     private reasonsBetween(before: RecordedUnit, after: RecordedUnit): string[] {
         return escalationReasons(this.comparable(before), this.comparable(after));
@@ -1307,18 +1314,26 @@ export class WycoGate {
                 changesOnceApproved: (unit) => changesAtSource(unit, this.registry, this.updates.find),
             });
             this.slots.set(unitId, slot);
-            this.withdrawInputOf(slot);
+            this.withdrawQuestionsOn(slot);
             this.newSlots.next(slot);
         }
         return slot;
     }
 
-    /** The user allowed a new input for the view they saw, and not for one that takes its place. */
-    private withdrawInputOf(slot: UnitSlot): void {
+    /**
+     * The user is asked about an agent's input for the version of a unit that they know, and not for one
+     * that takes its place. A call of a unit can also reach any other unit.
+     */
+    private withdrawQuestionsOn(slot: UnitSlot): void {
+        const isOver = ({ kind, status, target }: { kind: ApprovalKind; status: ApprovalStatus; target: string }) =>
+            kind === "input"
+                ? target === slot.unitId
+                : kind === "agent_call" && status === "awaiting_confirmation" && this.units.has(target);
+
         slot.current$.pipe(pairwise()).subscribe(([before]) => {
             // Before there was a view, it could only be meant for the first one
             if (before) {
-                this.approvals.withdraw(({ kind, target }) => kind === "input" && target === slot.unitId);
+                this.approvals.withdraw(isOver);
             }
         });
     }

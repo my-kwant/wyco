@@ -213,6 +213,8 @@ An app is made of **units**. Each is one piece of code with a manifest that list
 - `runs: "screen"` is a React view. `runs: "background"` is an RxJS program, which runs while a view uses it, or for as long as you switch it on.
 - **A background unit can take an input,** such as `quotes({ symbol })`. Then it runs once for each call, like a function, and stops when the caller has what it wanted. If wyco has to ask you about something it does, the question appears in the view that it runs for.
 - **A unit uses another one like any capability.** `nas-overview` calls `hotShares()` from `@wyco/units`, and a second view can use the same program without your approving that again.
+- **Messages to your inbox** need `core.notify` in a unit's list, like any other access.
+- **An agent can call a unit too,** if it gives an answer. If the unit can read private data, you see the answer first, and the agent doesn't even hear whether the call worked.
 - Units that need each other are approved with one click. If something a unit uses changes or is removed, the unit pauses.
 
 Agents are told what a unit can be, and where it appears, when they connect. Once a plan is accepted, `wyco.plan_units` answers with a `guide` for each unit, and `wyco.get_unit` does the same for an existing one. The rules for views are in [`packages/core/src/view.ts`](packages/core/src/view.ts), and everything else is in [`apps/mcp-server/src/guidance.ts`](apps/mcp-server/src/guidance.ts).

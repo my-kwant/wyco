@@ -74,7 +74,7 @@ servers:
         try {
             await mcp.connectAll(gate.registry, REPO_ROOT);
             const alerts = program(
-                { "nas.shares.list": { tier: "metadata_only" }, "nas.metrics.watch": {} },
+                { "nas.shares.list": { tier: "metadata_only" }, "nas.metrics.watch": {}, "core.notify": {} },
                 streamOf({
                     type: "object",
                     properties: { kind: { type: "string", enum: ["temp", "capacity"] }, message: { type: "string" } },
@@ -122,7 +122,7 @@ const shareAlerts$ = timer(0, 60_000).pipe(
     }),
 );
 
-export default () => merge(tempAlerts$, shareAlerts$).pipe(tap((a) => notify("alert", a.message)));
+export default () => merge(tempAlerts$, shareAlerts$).pipe(tap((a) => notify({ level: "alert", message: a.message })));
 `,
             );
             install(gate, { alerts });
@@ -134,7 +134,7 @@ export default () => merge(tempAlerts$, shareAlerts$).pipe(tap((a) => notify("al
             await waitFor(() => messageOf("temp") && messageOf("capacity"), 6000);
             assert.match(messageOf("temp")!, /79C/);
             assert.match(messageOf("capacity")!, /backups \(94%\)/);
-            const told = supervisor.getNotifications("alerts");
+            const told = gate.inbox.list("alerts");
             assert.ok(told.length >= 2 && told.every(({ level }) => level === "alert"));
 
             await supervisor.stop("alerts");
@@ -221,8 +221,8 @@ export default () => concat(said$, did$).pipe(map((text) => ({ text })));
 });
 
 describe("a program that ends", () => {
-    const ending = program({}, streamOf({ type: "number" }));
-    const environment = environmentOf(ending);
+    const ending = program({ "core.notify": {} }, streamOf({ type: "number" }));
+    const environment = environmentOf(ending, new WycoGate().registry);
 
     function installed() {
         const gate = new WycoGate();
@@ -240,7 +240,7 @@ describe("a program that ends", () => {
         await waitFor(() => !supervisor.isRunning("ending"));
         return {
             ...got,
-            notes: supervisor.getNotifications("ending").map(({ message }) => message),
+            notes: gate.inbox.list("ending").map(({ message }) => message),
             errors: supervisor.getGatedErrors("ending").map(({ message }) => message).join("\n"),
             lifecycle: gate.getUnit("ending")?.lifecycle,
         };
@@ -271,7 +271,7 @@ describe("a program that ends", () => {
                 `
 import { concat, EMPTY, finalize, of, throwError } from "rxjs";
 import { notify } from "@wyco/core";
-export default () => concat(of(1, 2, 3), ${end}).pipe(finalize(() => notify("info", "bye")));
+export default () => concat(of(1, 2, 3), ${end}).pipe(finalize(() => notify({ level: "info", message: "bye" })));
 `,
             );
             const ended = await run(t, code);
@@ -317,7 +317,7 @@ export default () => concat(of(1, 2, 3), ${end}).pipe(finalize(() => notify("inf
             // The timer would keep it alive, and its last message can't be written any more
             code: `
 interval(50).subscribe();
-export default () => concat(of(1), NEVER).pipe(finalize(() => notify("info", "bye")));`,
+export default () => concat(of(1), NEVER).pipe(finalize(() => notify({ level: "info", message: "bye" })));`,
         },
         {
             doing: "never pauses",

@@ -62,13 +62,13 @@ export function SourcesPage({
                 Everything agents and their apps can ask wyco for. Pick a level to see which fields it
                 passes on. Add sources in <code>wyco.yaml</code> and restart wyco.
             </p>
-            {ids.length === 0 && <p className="faint">No sources are configured.</p>}
+            {sources.length === 0 && <p className="faint">No sources are configured.</p>}
             {ids.map((id) => {
                 const source = sources.find((s) => s.id === id);
                 const missing = source?.missing_secrets ?? [];
                 return (
                     <section key={id}>
-                        <h2>{id}</h2>
+                        <h2>{id === "core" ? "wyco itself" : id}</h2>
                         {source?.error && <p className="bad">Couldn't start: {source.error}</p>}
                         {source?.stopped && (
                             <p className="bad">

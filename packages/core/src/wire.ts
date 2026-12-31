@@ -1,9 +1,6 @@
 import { z } from "zod";
 import { AnySignalSchema } from "./signal.js";
 
-const NotificationLevelSchema = z.enum(["info", "warn", "alert"]);
-export type NotificationLevel = z.infer<typeof NotificationLevelSchema>;
-
 const WireStatusValueSchema = z.enum([
     "pending",
     "awaiting_approval",
@@ -35,19 +32,10 @@ const EmitFrameSchema = z
     })
     .strict();
 
-const NotifyFrameSchema = z
-    .object({
-        type: z.literal("notify"),
-        level: NotificationLevelSchema,
-        message: z.string().min(1),
-    })
-    .strict();
-
 export const ClientFrameSchema = z.discriminatedUnion("type", [
     InvokeFrameSchema,
     CancelFrameSchema,
     EmitFrameSchema,
-    NotifyFrameSchema,
 ]);
 export type ClientFrame = z.infer<typeof ClientFrameSchema>;
 

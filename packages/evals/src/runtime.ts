@@ -57,11 +57,8 @@ export async function executeProgram(
     };
 
     const wycoCore = {
-        notify: (level: string, message: string) => {
-            notifications.push({
-                level: String(level),
-                message: String(message),
-            });
+        notify: async ({ level, message }: { level: string; message: string }) => {
+            notifications.push({ level: String(level), message: String(message) });
         },
     };
 

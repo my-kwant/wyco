@@ -23,7 +23,6 @@ export interface SandboxedViewHostProps {
         required: ConfirmationMode,
         requestId: string,
     ) => Promise<boolean>;
-    onIframeNotify?: (level: string, message: string) => void;
     /** Natural height of the view's content, as the view reports it. Untrusted. */
     onContentHeight?: (height: number) => void;
     /** The user entered something. Reported by the view's frame, so it is only a hint. */
@@ -38,7 +37,6 @@ export function SandboxedViewHost({
     viewProps,
     capabilities,
     onRequestConfirmation,
-    onIframeNotify,
     onContentHeight,
     onInput,
 }: SandboxedViewHostProps) {
@@ -46,14 +44,12 @@ export function SandboxedViewHost({
     const capabilitiesRef = useRef(capabilities);
     const viewPropsRef = useRef(viewProps);
     const onRequestConfirmationRef = useRef(onRequestConfirmation);
-    const onIframeNotifyRef = useRef(onIframeNotify);
     const onContentHeightRef = useRef(onContentHeight);
     const onInputRef = useRef(onInput);
 
     capabilitiesRef.current = capabilities;
     viewPropsRef.current = viewProps;
     onRequestConfirmationRef.current = onRequestConfirmation;
-    onIframeNotifyRef.current = onIframeNotify;
     onContentHeightRef.current = onContentHeight;
     onInputRef.current = onInput;
 
@@ -96,8 +92,6 @@ export function SandboxedViewHost({
                 void calls.invoke(frame.req_id, frame.capability_id, frame.input);
             } else if (frame.type === "cancel") {
                 calls.cancel(frame.req_id);
-            } else if (frame.type === "notify") {
-                onIframeNotifyRef.current?.(frame.level, frame.message);
             }
         };
 

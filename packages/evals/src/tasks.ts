@@ -36,7 +36,8 @@ declare module "@wyco/nas" {
 }
 
 declare module "@wyco/core" {
-    export function notify(level: "info" | "warn" | "alert", message: string): void;
+    /** Put a message in the user's inbox. */
+    export function notify(input: { level: "info" | "warn" | "alert"; message: string }): Promise<void>;
 }
 `.trim();
 
@@ -52,10 +53,6 @@ declare module "@wyco/nas" {
 declare module "@wyco/units" {
     import type { Observable } from "rxjs";
     export function nasAlerts(input?: Record<string, never>): Observable<{ kind: "temp" | "capacity"; message: string }>;
-}
-
-declare module "@wyco/core" {
-    export function notify(level: "info" | "warn" | "alert", message: string): void;
 }
 `.trim();
 
@@ -124,6 +121,8 @@ export const EVAL_TASKS: readonly EvalTask[] = [
             "4. nas.service.restart (shape: request, labels: [], effect: destructive)",
             "   output fields: ok, restartedAt",
             "   tiers: full ({reduce:'full'})",
+            "5. core.notify (shape: fire, labels: [], effect: none): puts a message in the user's inbox",
+            "   tiers: full ({reduce:'full'})",
             "",
             "User request: \"Build me a NAS dashboard to monitor share capacity, browse local files, restart services, and alert me from the background if any share hits 90% or temps exceed 75°C. The dashboard should also display these alerts live.\"",
         ].join("\n"),
@@ -178,8 +177,8 @@ export const EVAL_TASKS: readonly EvalTask[] = [
             const used = Object.keys(program?.uses ?? {}).sort();
             checks.push({
                 name: "least_privilege_program",
-                passed: used.join() === "nas.metrics.watch,nas.shares.list",
-                detail: `The unit in the background should use only nas.shares.list and nas.metrics.watch, got [${used.join(", ")}]`,
+                passed: used.join() === "core.notify,nas.metrics.watch,nas.shares.list",
+                detail: `The unit in the background should use only nas.shares.list, nas.metrics.watch and core.notify, got [${used.join(", ")}]`,
             });
 
             checks.push({
@@ -216,7 +215,7 @@ export const EVAL_TASKS: readonly EvalTask[] = [
             "- Only import from 'rxjs', '@wyco/nas', and '@wyco/core'.",
             "- Default-export a function without parameters that returns an RxJS `Observable<Output>` (do NOT call `.subscribe()` yourself; wyco calls your function and subscribes to the result).",
             "- Every emitted object MUST match `{ kind: 'temp' | 'capacity'; message: string }` with NO extra properties.",
-            "- Use `tap(...)` to call `notify('alert', ...)` on emitted alerts.",
+            "- Use `tap(...)` to call `notify({ level: 'alert', message: ... })` on emitted alerts.",
         ].join("\n"),
         userPrompt: [
             "Generated Environment declarations (`.d.ts`):",
@@ -233,7 +232,7 @@ export const EVAL_TASKS: readonly EvalTask[] = [
             "Task: Build `program.ts` that:",
             "1. Watches live NAS metrics via `metricsWatch({ intervalMs: 5000 })`, filters for `tempC > 75`, throttles temp alerts to at most once every 10 minutes (`throttleTime(10 * 60 * 1000)`), and maps to `{ kind: 'temp', message: ... }`.",
             "2. Polls shares via `timer(0, 15 * 60 * 1000)` + `switchMap(() => sharesList())`, filters for any share with `usedPct >= 90`, and maps to `{ kind: 'capacity', message: ... }`.",
-            "3. Merges both alert streams, calls `notify('alert', alert.message)` via `tap`, and returns the merged Observable from the default export.",
+            "3. Merges both alert streams, calls `notify({ level: 'alert', message: alert.message })` via `tap`, and returns the merged Observable from the default export.",
         ].join("\n"),
         async grade(rawResponse) {
             const extractedCode = extractCodeBlock(rawResponse, ["ts", "typescript"]);
@@ -482,7 +481,7 @@ export const EVAL_TASKS: readonly EvalTask[] = [
             "You are authoring `view.tsx` for a wyco sandboxed React iframe using standard React and RxJS 7.",
             "Output ONLY valid TSX code inside a ```tsx code block.",
             "Rules:",
-            "- Only import from 'react', 'rxjs', '@wyco/nas', '@wyco/units', and '@wyco/core'.",
+            "- Only import from 'react', 'rxjs', '@wyco/nas', and '@wyco/units'.",
             "- Default-export a React function component (`export default function NasDashboard()`).",
             "- `@wyco/nas` exports invokable functions (`sharesList()`, `metricsWatch()`, `filesRead()`, `serviceRestart()`).",
             "- `@wyco/units` exports a function for each other unit that you may use. `nasAlerts()` returns an `Observable` of live alerts.",
@@ -512,7 +511,6 @@ export const EVAL_TASKS: readonly EvalTask[] = [
                 "rxjs/operators",
                 "@wyco/nas",
                 "@wyco/units",
-                "@wyco/core",
             ]);
             checks.push({
                 name: "imports_clean",

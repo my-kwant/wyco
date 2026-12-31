@@ -180,7 +180,6 @@ describe("ApprovalRequest, DecisionRecord, and Wire Frames", () => {
             { type: "invoke", req_id: "r1", capability_id: "nas.shares.list", input: {} },
             { type: "cancel", req_id: "r1" },
             { type: "emit", value: { kind: "temp", message: "78C" } },
-            { type: "notify", level: "alert", message: "NAS temp critical: 78°C" },
         ] as const;
 
         for (const frame of clientFrames) {

@@ -8,7 +8,6 @@ import type {
     ConfirmationMode,
     DecisionRecord,
     DisclosureTierSpec,
-    NotificationLevel,
     Signal,
     UnitLifecycle,
     UnitManifest,
@@ -148,7 +147,7 @@ export interface UnitSummary {
 export interface UnitNotification {
     id: string;
     unit_id: string;
-    level: NotificationLevel;
+    level: "info" | "warn" | "alert";
     message: string;
     at: number;
 }

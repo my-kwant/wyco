@@ -281,16 +281,6 @@ export function generateDeclarations({ runs, capabilities, input, output }: Desc
         blocks.push(`declare module "@wyco/${source}" {\n${decls.join("\n\n")}\n}`);
     }
 
-    // Built-in `@wyco/core` utilities
-    blocks.push(
-        [
-            `declare module "@wyco/core" {`,
-            `    /** Send a local notification to the Trusted Shell (rate-limited by daemon). */`,
-            `    export function notify(level: "info" | "warn" | "alert", message: string): void;`,
-            `}`,
-        ].join("\n"),
-    );
-
     // React 18 -> 19 compatibility shim so generated views using `: JSX.Element` typecheck cleanly
     if (runs === "screen") {
         blocks.push(

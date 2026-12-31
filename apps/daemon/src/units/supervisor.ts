@@ -8,7 +8,6 @@ import {
     encodeFrame,
     lineReader,
     type DaemonFrame,
-    type NotificationLevel,
     type Signal,
 } from "@wyco/core";
 import {
@@ -29,14 +28,6 @@ import { UnitCallError } from "../gate/calls.js";
 import type { WycoGate } from "../gate/gate.js";
 import { originOf, type Caller, type Session } from "./caller.js";
 import type { SlotProvider } from "./slots.js";
-
-export interface UnitNotification {
-    id: string;
-    unit_id: string;
-    level: NotificationLevel;
-    message: string;
-    at: number;
-}
 
 export interface GatedErrorEntry {
     unit_id: string;
@@ -68,8 +59,6 @@ interface RunningWorker {
     isGone: boolean;
 }
 
-export type NotificationListener = (notif: UnitNotification) => void;
-
 function resolveDenoBinary(): string {
     if (process.env.WYCO_DENO_BIN && fs.existsSync(process.env.WYCO_DENO_BIN)) {
         return process.env.WYCO_DENO_BIN;
@@ -93,7 +82,7 @@ const MAX_OWN_RUNS = 20;
  * - Routes worker `invoke` frames through `WycoGate`.
  * - Checks worker `emit` frames against the unit's output, and passes them on to those who follow it.
  * - Asks the user before a call where wyco has to, if the program runs for an open view.
- * - Rate-limits `notify` frames and captures `stderr` in a Trusted-Shell-only gated error log.
+ * - Captures `stderr` in a Trusted-Shell-only gated error log.
  */
 export class WorkerSupervisor {
     private readonly gate: WycoGate;
@@ -104,8 +93,6 @@ export class WorkerSupervisor {
     private readonly ownRuns = new Set<RunningWorker>();
     /** The output of the latest run of each unit. */
     private readonly outputs = new Map<string, BehaviorSubject<ReplaySubject<unknown> | null>>();
-    private notifications: UnitNotification[] = [];
-    private readonly notificationListeners = new Set<NotificationListener>();
     private readonly errorLogs = new Map<string, GatedErrorEntry[]>();
     private readonly programChanges = new Subject<string>();
 
@@ -131,12 +118,6 @@ export class WorkerSupervisor {
         return this.isRunning(unitId) || [...this.ownRuns].some((worker) => worker.unitId === unitId);
     }
 
-    getNotifications(unitId?: string): UnitNotification[] {
-        return this.notifications
-            .filter((n) => !unitId || n.unit_id === unitId)
-            .map((n) => structuredClone(n));
-    }
-
     /** Trusted-Shell-only runtime error log (never auto-returned to LLM). */
     getGatedErrors(unitId: string): GatedErrorEntry[] {
         return (this.errorLogs.get(unitId) ?? []).map((e) => structuredClone(e));
@@ -155,17 +136,9 @@ export class WorkerSupervisor {
         );
     }
 
-    /** Drops what the program of a removed unit told the user. Another unit may get the ID later. */
-    forgetMessages(unitId: string): void {
+    /** Drops the errors of a removed unit. Another one may get the ID later. */
+    forgetErrorsOf(unitId: string): void {
         this.errorLogs.delete(unitId);
-        this.notifications = this.notifications.filter((n) => n.unit_id !== unitId);
-    }
-
-    onNotification(listener: NotificationListener): () => void {
-        this.notificationListeners.add(listener);
-        return () => {
-            this.notificationListeners.delete(listener);
-        };
     }
 
     /** Starts the run that all share. */
@@ -204,9 +177,13 @@ export class WorkerSupervisor {
     run$(slot: SlotProvider, code: { key: string; bundle: string }, input: unknown, caller?: Caller): Observable<unknown> {
         return new Observable((subscriber) => {
             const origin = caller ? originOf(caller) : null;
-            const others = [...this.ownRuns].filter((worker) => worker.origin?.id === origin?.id);
+            // Those that an agent starts count for each unit, or the runs of one that reads private data
+            // could tell the agent something by using up the places of another
+            const others = [...this.ownRuns].filter((worker) =>
+                origin ? worker.origin?.id === origin.id : !worker.origin && worker.unitId === slot.unitId,
+            );
             if (others.length >= MAX_OWN_RUNS) {
-                const who = origin ? `"${origin.unitId}"` : "The caller";
+                const who = origin ? `"${origin.unitId}"` : "The agent";
                 throw new UnitCallError(
                     "TOO_MANY_RUNS",
                     `${who} has ${MAX_OWN_RUNS} units running at once, which is the most. End one first`,
@@ -432,31 +409,6 @@ export class WorkerSupervisor {
                     worker.output.next(frame.value);
                 } else {
                     this.recordError(worker.unitId, "output_validation", errors.join("; "));
-                }
-                return;
-            }
-
-            case "notify": {
-                const decision = this.gate.calls.checkNotify(
-                    worker.unitId,
-                    frame.level,
-                );
-                if (!decision.allowed) {
-                    return;
-                }
-                const notif: UnitNotification = {
-                    id: crypto.randomUUID(),
-                    unit_id: worker.unitId,
-                    level: frame.level,
-                    message: frame.message,
-                    at: Date.now(),
-                };
-                this.notifications.push(notif);
-                if (this.notifications.length > 200) {
-                    this.notifications.shift();
-                }
-                for (const cb of this.notificationListeners) {
-                    cb(structuredClone(notif));
                 }
                 return;
             }

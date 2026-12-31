@@ -255,6 +255,53 @@ export default ({ n }: Input) => send({ n }).pipe(switchMap(() => NEVER));`;
     });
 });
 
+describe("An agent that calls a unit", () => {
+    const CLOCK = {
+        manifest: program({}, { output: stream }),
+        source: `import { concat, NEVER, of } from "rxjs"; export default () => concat(of({ n: 1 }, { n: 2 }), NEVER);`,
+    };
+    const FAILS = `import { throwError } from "rxjs"; export default (_: Input) => throwError(() => new Error("PRIVATE"));`;
+    const callOf = (gate: WycoGate) => (capabilityId: string, input: unknown = {}) =>
+        gate.calls.invokeAsAgent({ capabilityId, input, channel: "agent", purpose: "" });
+
+    it("gets one value, and leaves nothing running", { timeout: 30_000 }, async (t) => {
+        const { gate, supervisor } = await setup(t, { counter: COUNTER, clock: CLOCK });
+        const call = callOf(gate);
+        assert.deepEqual((await call("counter", { n: 10 })).signal?.value, { n: 10 });
+        assert.equal((await call("clock")).status, "ok");
+        await until(() => !supervisor.hasRuns("counter") && !supervisor.hasRuns("clock"), "both to stop");
+    });
+
+    it("hears in wyco's own words that one failed", { timeout: 30_000 }, async (t) => {
+        const { gate } = await setup(t, {
+            twice: { manifest: program({}, { input: NUMBER, output: once }), source: FAILS },
+        });
+        const { code, message } = await callOf(gate)("twice", { n: 1 });
+        assert.deepEqual([code, message], ["UNIT_FAILED", '"twice" stopped because of an error in its code']);
+    });
+
+    it("can't tell from one unit how many runs another has", { timeout: 30_000 }, async (t) => {
+        // Or the test would only end once wyco has given up on the calls
+        t.mock.timers.enable({ apis: ["setInterval"] });
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wyco-runs-"));
+        t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+        const waits = path.join(dir, "waits");
+        fs.writeFileSync(waits, "#!/bin/sh\nexec sleep 20\n", { mode: 0o755 });
+        const reads = program({ "web.bank": {} }, { input: NUMBER, output: stream });
+        const { gate, supervisor } = await setup(t, { counter: COUNTER, saldo: { ...COUNTER, manifest: reads } }, waits);
+
+        const call = callOf(gate);
+        for (let i = 0; i < 21; i++) {
+            // The last one can't run, and that isn't said either
+            assert.equal((await call("saldo", { n: 1 })).status, "awaiting_approval");
+        }
+        await until(() => gate.calls.listShellErrors().length > 0);
+        assert.match(gate.calls.listShellErrors()[0]!.message, /^The agent has 20 units running at once/);
+        void call("counter", { n: 1 });
+        await until(() => supervisor.hasRuns("counter"));
+    });
+});
+
 describe("A run that has to ask the user", () => {
     const SENDER = {
         manifest: program({ "web.send": {} }, { input: NUMBER, output: once }),

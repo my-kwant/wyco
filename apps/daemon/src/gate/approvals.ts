@@ -72,7 +72,8 @@ export type DecidedRequest = Readonly<
 
 export interface CreateRequestInput {
     kind: ApprovalKind;
-    status: "awaiting_confirmation" | "awaiting_release";
+    /** `running` for a call that needs no answer, and only waits for its result to be released. */
+    status: "awaiting_confirmation" | "running";
     required: ConfirmationMode;
     target: string;
     tierId?: string;
@@ -81,7 +82,6 @@ export interface CreateRequestInput {
     actorId: string;
     purpose: string;
     input: unknown;
-    payload?: unknown;
     binding?: string;
     sessionId?: string;
     viewId?: string;
@@ -138,7 +138,6 @@ export class ApprovalBroker {
             actorId: input.actorId,
             purpose: input.purpose,
             inputJson: JSON.stringify(input.input ?? null),
-            payloadJson: input.payload === undefined ? undefined : JSON.stringify(input.payload),
             binding: input.binding,
             sessionId: input.sessionId,
             viewId: input.viewId,
@@ -216,11 +215,12 @@ export class ApprovalBroker {
         return { ...req, input: JSON.parse(req.inputJson) as unknown };
     }
 
-    /** Stores the result of a confirmed call, held for release or ready to collect. */
+    /** Stores the result of a call, held for release or ready to collect, unless the request expired meanwhile. */
     complete(id: string, status: "awaiting_release" | "released", payload?: unknown): void {
-        const req = this.mustGet(id);
-        if (req.status !== "running") {
-            throw new ApprovalError("CONFLICT", `Request is ${req.status}, not running`);
+        this.sweep();
+        const req = this.requests.get(id);
+        if (req?.status !== "running") {
+            return;
         }
         req.status = status;
         req.payloadJson = payload === undefined ? undefined : JSON.stringify(payload);

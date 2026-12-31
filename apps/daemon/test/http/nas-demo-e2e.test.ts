@@ -32,7 +32,7 @@ const cap$ = timer(0, 60_000).pipe(
     map(() => ({ kind: "capacity" as const, message: "Share >= 90%" })),
 );
 
-export default () => merge(temp$, cap$).pipe(tap((a) => notify("alert", a.message)));
+export default () => merge(temp$, cap$).pipe(tap((a) => notify({ level: "alert", message: a.message })));
 `;
 
 const BOARD = `
@@ -67,7 +67,7 @@ export default function NasDashboard() {
 
 const SHARED = { "nas.shares.list": { tier: "metadata_only" }, "nas.metrics.watch": {} };
 const UNITS = {
-    "nas-alerts": program(SHARED, {
+    "nas-alerts": program({ ...SHARED, "core.notify": {} }, {
         purpose: "Tell the user when the NAS is hot or full",
         output: {
             shape: "stream",
@@ -113,7 +113,7 @@ describe("The NAS demo, from the plan to the stop (M5)", () => {
         try {
             await mcp.connectAll(gate.registry, path.dirname(configPath));
             const { attestation } = await json(await agent("GET", "/catalogue"));
-            assert.equal(attestation.governed_capabilities, 5);
+            assert.equal(attestation.governed_capabilities, 6);
 
             // An agent plans both units and sends their code
             const planned = await agent("POST", "/units/plan", { units: UNITS });

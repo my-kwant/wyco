@@ -7,18 +7,17 @@ import {
     type CallerChannel,
     type CapabilityLabel,
     type ConfirmationMode,
-    type NotificationLevel,
     type RevisionTrace,
     type Signal,
     type SignalSource,
     type TaintLabel,
     type UnitManifest,
 } from "@wyco/core";
-import { confirmationMode } from "@wyco/core/shell";
+import { confirmationMode, runsPerCall } from "@wyco/core/shell";
 import {
+    auditTime,
     defer,
     firstValueFrom,
-    from,
     fromEvent,
     map,
     of,
@@ -26,22 +25,25 @@ import {
     share,
     takeUntil,
     tap,
+    throwError,
     throwIfEmpty,
+    timeout,
     type Observable,
 } from "rxjs";
 import { originOf, type Caller, type Session } from "../units/caller.js";
 import { SessionRegistry } from "../units/sessions.js";
 import type { RunnableRevision, SlotProvider } from "../units/slots.js";
 import {
+    CORE,
     UNITS,
+    strictestEffect,
     type CapabilityInvoker,
     type CapabilityRegistry,
-    type RegisteredCapability,
 } from "../sources/registry.js";
-import { accessInForce, readableBy } from "./access.js";
+import { accessInForce, callsOf, readableBy } from "./access.js";
 import type { ApprovalBroker, DecidedRequest } from "./approvals.js";
-import type { AuditLog } from "./audit.js";
-import { agentCallPolicy, reasonsToAsk } from "./difc.js";
+import type { AuditLog, RecordDecisionInput } from "./audit.js";
+import { AGENT_HOLDS, reasonsToAsk, type Askable } from "./difc.js";
 import type { CapabilityUse } from "./environments.js";
 import { projectValue } from "./projector.js";
 import { SlidingWindowRateLimiter } from "./ratelimit.js";
@@ -80,9 +82,11 @@ export interface ShellErrorEntry {
 /** Larger results must use a narrower tier; nobody can meaningfully preview them. */
 const MAX_RELEASE_BYTES = 256 * 1024;
 
+/** How long an agent waits for a first value. A unit may have nothing to send for days. */
+const AGENT_PATIENCE_MS = 60_000;
+
 /** Raised instead of upstream errors, whose text may contain private values. */
 const GENERIC_CALL_FAILURE = {
-    status: "error",
     code: "CALL_FAILED",
     message: "The capability call failed. Details are available to the user in the Trusted Shell.",
 } as const;
@@ -96,10 +100,14 @@ interface UnitCallParams {
     nowMs?: number;
 }
 
-interface AuthorizedUnitCall {
-    caller: Caller;
-    use: CapabilityUse;
-    invoker: CapabilityInvoker;
+interface AgentCallParams {
+    capabilityId: string;
+    tier?: string;
+    channel: CallerChannel;
+    input: unknown;
+    purpose: string;
+    /** Self-reported label for the audit log. Never affects the decision. */
+    actorId?: string;
 }
 
 /** Why a unit's call failed, in wyco's own words. Any other error may quote private values. */
@@ -119,15 +127,60 @@ export class HeldAnswerError extends UnitCallError {
     }
 }
 
-/** What a caller may receive of a capability. */
-type Disclosed = Pick<CapabilityUse, "id" | "shape" | "labels" | "tier" | "shows">;
+/** Who makes a call and what for, as the history has it. */
+type CallEntry = Omit<RecordDecisionInput, "outcome">;
 
-export type UnitCallRefusal =
+/** A call, with all that decides on it. The same for every caller, so that one procedure can judge it. */
+interface Call {
+    entry: CallEntry;
+    /** What the caller may receive. */
+    use: Pick<CapabilityUse, "id" | "shape" | "labels" | "effect" | "tier" | "shows" | "max_calls_per_minute">;
+    invoker?: CapabilityInvoker;
+    /** The session that makes it. An agent has none. */
+    caller?: Caller;
+    input: unknown;
+    checkInput: () => ValidationResult;
+    /** Throws if the source's answer has to be held back. */
+    checkAnswer?: (raw: unknown) => void;
+    /** What it can do in the end. */
+    reach: Askable;
+    /** The labels of everything that the caller can read. */
+    holds: ReadonlySet<CapabilityLabel>;
+    /** What the author of the unit wants to be asked. */
+    wanted?: ConfirmationMode;
+    /** What the user doesn't want to be asked about. */
+    unasked: readonly AskReason[];
+    /** Whether the user has allowed exactly this call. True only once. */
+    isAllowed: (required: ConfirmationMode) => boolean;
+    nowMs?: number;
+}
+
+interface AgentCall extends Call {
+    channel: CallerChannel;
+    purpose: string;
+    actorId: string;
+    /** The user looks at the result before the agent gets it. */
+    isHeld: boolean;
+    /**
+     * It can read private data, with code that an agent wrote. That could tell the agent something by
+     * failing, or by taking longer. So the agent hears nothing of how it went, unless the user agrees.
+     */
+    isSecretive: boolean;
+}
+
+type CallError = { status: "error"; code: string; message: string };
+type CallRefusal = CallError | { status: "rate_limited"; retry_after_ms: number; code: string; message: string };
+type StartedCall = { status: "ok"; signal$: Observable<Signal<unknown>> };
+
+type AgentCallOutcome =
+    | { ok: true; signal: Signal<unknown> }
+    /** `shellError` is for the user only. */
+    | { ok: false; error: CallError; shellError: string };
+
+export type UnitCallResult =
+    | StartedCall
     | { status: "awaiting_approval"; required_confirmation: ConfirmationMode; request_id?: string }
-    | { status: "rate_limited"; retry_after_ms: number; code: string; message: string }
-    | { status: "error"; code: string; message: string };
-
-export type UnitCallResult = { status: "ok"; signal$: Observable<Signal<unknown>> } | UnitCallRefusal;
+    | CallRefusal;
 
 /** The caller was replaced by an update, or closed. A view that is still current may ask again. */
 const SESSION_ENDED = {
@@ -135,6 +188,19 @@ const SESSION_ENDED = {
     code: "SESSION_ENDED",
     message: "This version of the unit is no longer in use",
 } as const;
+
+/** Why a unit isn't among those that can be called now, for an agent. */
+function whyNotCallable(unitId: string, { active, slot }: CallingUnit): string {
+    if (!active) {
+        return `The user has to allow "${unitId}" first`;
+    }
+    if (active.manifest.runs === "screen") {
+        return `"${unitId}" is a view. Open it with wyco.open_unit instead`;
+    }
+    return slot.pausedBy.length > 0
+        ? `"${unitId}" is paused, because something it uses changed`
+        : `"${unitId}" has no output, so there is nothing to call it for`;
+}
 
 function taintOf(labels: readonly CapabilityLabel[]): TaintLabel[] {
     return labels.filter((label): label is TaintLabel => label !== "external");
@@ -175,7 +241,6 @@ export class CallGate {
         private readonly approvals: ApprovalBroker,
         private readonly validator: SchemaValidator,
         private readonly audit: AuditLog,
-        private readonly notifyRateLimitPerMinute = 30,
     ) {}
 
     /**
@@ -211,20 +276,93 @@ export class CallGate {
      * subscribed to, and stops when the subscriber leaves or the caller's session ends.
      */
     callAsUnit(params: UnitCallParams): UnitCallResult {
-        const authorized = this.authorizeUnitCall(params);
-        if (!authorized.ok) {
-            return authorized.refusal;
+        const { capabilityId, input, confirmationId, nowMs } = params;
+        const caller = this.callerOf(params.sessionId);
+        const unit = caller && this.units.getUnit(caller.unitId);
+        if (!caller || !unit?.active) {
+            return SESSION_ENDED;
         }
 
-        const { caller, use, invoker } = authorized.call;
-        const { slot } = this.units.mustGetUnit(caller.unitId);
-        const answer = (input: unknown) =>
-            from(invoker(input, caller)).pipe(tap((raw) => this.checkAnswer(slot, use, raw)));
-        const signal$ = this.run(answer, use, params.input);
-        if (isAction(use)) {
-            return { status: "ok", signal$: onceToTheEnd(signal$) };
+        const { unitId } = caller;
+        const { active, slot } = unit;
+        const { manifest } = active;
+        const reg = this.registry.get(capabilityId);
+        const use = accessInForce(active, this.registry).get(capabilityId);
+        const origin = originOf(caller);
+        const verb = (use ?? reg?.descriptor)?.shape === "stream" ? "stream" : "invoke";
+        const entry: CallEntry = {
+            actor: "unit",
+            actor_id: unitId,
+            purpose: manifest.purpose,
+            action: `${verb}:${capabilityId}`,
+            trace: this.units.activeTrace(unitId, capabilityId),
+            details: origin === caller ? {} : { caller: origin.unitId },
+        };
+        if (!use) {
+            const message = `"${unitId}" is not allowed to use "${capabilityId}"`;
+            return this.refuse(entry, "not_granted", "FORBIDDEN_CAPABILITY", message);
         }
-        return { status: "ok", signal$: signal$.pipe(takeUntil(aborted(caller.ended))) };
+        if (!reg) {
+            const message = `Capability "${capabilityId}" is not registered`;
+            return this.refuse(entry, "not_registered", "CAPABILITY_NOT_FOUND", message);
+        }
+
+        // The session is part of it, so an update cannot use what the user confirmed for another
+        const bindingFor = (required: ConfirmationMode) =>
+            JSON.stringify([caller.id, capabilityId, use.tier, required, input ?? null]);
+        const started = this.start({
+            entry,
+            use,
+            invoker: reg.invoker,
+            caller,
+            input,
+            // What the source accepts now can differ from what was approved, and has to fit both
+            checkInput: () => {
+                const { user, unit: own } = use.input_limits;
+                const approved = this.validator.validateInput(use.input_schema, input, user, own);
+                return approved.ok ? this.validator.validate(reg.descriptor.input_schema, input) : approved;
+            },
+            checkAnswer: (raw) => this.checkAnswer(slot, use, raw),
+            // What a unit does in a run for this one is asked about there, and nothing asks twice
+            reach: use,
+            holds: this.heldBy(caller),
+            wanted: manifest.uses[capabilityId]?.confirm,
+            // What a run does for a unit is listed with that one, and so the user decides about it there
+            unasked: this.units.getUnit(origin.unitId)!.unasked,
+            isAllowed: (required) => this.approvals.consumeUnitConfirmation(confirmationId, bindingFor(required)),
+            nowMs,
+        });
+
+        if (started.status === "ok" && !isAction(use)) {
+            return { status: "ok", signal$: started.signal$.pipe(takeUntil(aborted(caller.ended))) };
+        }
+        if (started.status !== "ask") {
+            return started;
+        }
+
+        const { required } = started;
+        const result = { status: "awaiting_approval" as const, required_confirmation: required };
+        // They can only be asked in an open view: for its own calls, and for those of the runs it started
+        if (origin.runs !== "screen") {
+            this.record(entry, "denied", { reason: "nobody_to_ask" });
+            return result;
+        }
+        const request_id = this.approvals.create({
+            kind: "unit_call",
+            status: "awaiting_confirmation",
+            required,
+            target: capabilityId,
+            tierId: use.tier,
+            labels: use.labels,
+            actorId: unitId,
+            purpose: manifest.purpose,
+            input,
+            binding: bindingFor(required),
+            sessionId: caller.id,
+            viewId: origin.unitId,
+            trace: entry.trace,
+        });
+        return { ...result, request_id };
     }
 
     /** `callAsUnit` for a caller that wants one value. `left` aborts when it stops waiting for it. */
@@ -260,155 +398,63 @@ export class CallGate {
     }
 
     /**
-     * Direct agent call. The decision depends only on the capability, tier, channel and the
-     * user's settings (design §4). Calls needing a decision return a `request_id` to collect.
+     * A call by an agent, which gets one value. It never depends on what the agent did before. If the
+     * user has to decide first, the answer has a `request_id` to collect the result with.
      */
-    async invokeAsAgent(params: {
-        capabilityId: string;
-        tier?: string;
-        channel: CallerChannel;
-        input: unknown;
-        purpose: string;
-        /** Self-reported label for the audit log. Never affects the decision. */
-        actorId?: string;
-    }): Promise<GateInvokeResult> {
-        const reg = this.registry.get(params.capabilityId);
-        if (!reg) {
-            return {
-                status: "error",
-                code: "CAPABILITY_NOT_FOUND",
-                message: `Capability "${params.capabilityId}" is not registered`,
-            };
+    async invokeAsAgent(params: AgentCallParams): Promise<GateInvokeResult> {
+        const call = this.agentCall(params, () => false);
+        if ("status" in call) {
+            return call;
         }
 
-        const tierId = params.tier ?? onlyTier(reg.descriptor);
-        if (tierId === undefined) {
-            return { status: "error", code: "INVALID_TIER", message: askForTier(reg.descriptor) };
-        }
-        if (!Object.hasOwn(reg.descriptor.tiers, tierId)) {
-            return {
-                status: "error",
-                code: "INVALID_TIER",
-                message: `Capability "${params.capabilityId}" has no tier "${tierId}"`,
-            };
-        }
-
-        if (reg.descriptor.server_id === UNITS) {
-            const message = "Agents can't call units yet. Call the capabilities that it uses instead";
-            return { status: "error", code: "UNIT_NOT_CALLABLE", message };
-        }
-
-        const actorId = params.actorId ?? "agent";
-        const policy = agentCallPolicy(reg.descriptor, tierId, params.channel, reg.agentAccess);
-        if (!policy.allowed) {
-            this.audit.record({
-                actor: "agent",
-                actor_id: actorId,
-                purpose: params.purpose,
-                action: `invoke:${params.capabilityId}`,
-                outcome: "denied",
-                details: { tier: tierId, channel: params.channel, reason: policy.code },
-            });
-            return { status: "error", code: policy.code, message: policy.message };
-        }
-
-        const inputCheck = this.validator.validateInput(
-            reg.descriptor.input_schema,
-            params.input,
-            reg.inputConstraints,
-        );
-        if (!inputCheck.ok) {
-            return {
-                status: "error",
-                code: "INVALID_INPUT",
-                message: inputCheck.errors.join("; "),
-            };
-        }
-
-        const request = {
-            kind: "agent_call" as const,
-            target: params.capabilityId,
-            tierId,
-            channel: params.channel,
-            labels: reg.descriptor.labels,
-            actorId,
-            purpose: params.purpose,
-            input: params.input,
-        };
-        const call = { ...params, tierId, actorId };
-
-        if (policy.confirm !== "none") {
-            return {
-                status: "awaiting_approval",
-                required_confirmation: policy.confirm,
-                request_id: this.approvals.create({
-                    ...request,
-                    status: "awaiting_confirmation",
-                    required: policy.confirm,
-                }),
-                channel: params.channel,
-            };
-        }
-
-        if (policy.release) {
+        const { channel, isHeld, isSecretive } = call;
+        if (isHeld) {
+            // Before it runs, because its result will need a place
             this.approvals.assertCapacity();
         }
-        const result = await this.runAgentCall(reg, call, policy.release);
-        if (!result.ok) {
-            return { ...GENERIC_CALL_FAILURE };
+        const started = this.start(call);
+        if (started.status === "ask") {
+            return this.waitForUser(call, "awaiting_confirmation", started.required);
+        }
+        if (started.status !== "ok") {
+            return started;
         }
 
-        if (policy.release) {
-            return {
-                status: "awaiting_approval",
-                required_confirmation: "per_invocation",
-                request_id: this.approvals.create({
-                    ...request,
-                    status: "awaiting_release",
-                    required: "none",
-                    payload: result.signal,
-                }),
-                channel: params.channel,
-            };
+        const outcome = this.outcomeOf(call, started.signal$);
+        if (!isSecretive) {
+            const known = await outcome;
+            if (!known.ok) {
+                return known.error;
+            }
+            if (!isHeld) {
+                // `view_only` results go to the shell; the caller never receives them
+                return { status: "ok", channel, ...(channel === "agent" ? { signal: known.signal } : {}) };
+            }
+        } else if (!isHeld) {
+            return { status: "ok", channel };
         }
-        return {
-            status: "ok",
-            channel: params.channel,
-            // `view_only` results go to the shell; the caller never receives them
-            ...(params.channel === "agent" ? { signal: result.signal } : {}),
-        };
+        const waiting = this.waitForUser(call, "running", "none");
+        void outcome.then((known) => this.settle(waiting.request_id, call, known));
+        return { ...waiting, required_confirmation: "per_invocation" };
     }
 
     /** Runs a call of an agent that the user allowed, and holds the result if they have to release that too. */
     async runAllowed(req: DecidedRequest): Promise<{ status: ApprovalStatus }> {
-        const reg = this.registry.get(req.target);
-        const tierId = req.tierId ?? "full";
-        const channel = req.channel ?? "agent";
-        const policy = reg && agentCallPolicy(reg.descriptor, tierId, channel, reg.agentAccess);
-        if (!reg || !policy?.allowed) {
-            this.approvals.fail(req.id, "Capability is no longer available to agents");
+        const { id, target, tierId, channel = "agent", input, purpose, actorId } = req;
+        const params = { capabilityId: target, tier: tierId, channel, input, purpose, actorId };
+        const call = this.agentCall(params, () => true);
+        const started = "status" in call ? call : this.start(call);
+        if ("status" in call || started.status !== "ok") {
+            this.approvals.fail(id, "message" in started ? started.message : "It would ask again");
             return { status: "failed" };
         }
 
-        const result = await this.runAgentCall(
-            reg,
-            {
-                capabilityId: req.target,
-                tierId,
-                channel,
-                input: req.input,
-                purpose: req.purpose,
-                actorId: req.actorId,
-            },
-            policy.release,
-        );
-        if (!result.ok) {
-            this.approvals.fail(req.id, result.error);
-            return { status: "failed" };
+        const outcome = this.outcomeOf(call, started.signal$);
+        if (call.isSecretive && !call.isHeld) {
+            this.approvals.complete(id, "released");
+            return { status: "released" };
         }
-        const status = policy.release ? "awaiting_release" : "released";
-        this.approvals.complete(req.id, status, channel === "agent" ? result.signal : undefined);
-        return { status };
+        return { status: this.settle(id, call, await outcome) };
     }
 
     /** Whether a unit may send a value to those that follow it. */
@@ -434,42 +480,6 @@ export class CallGate {
         return checked;
     }
 
-    /** Rate-limited local notification gate for `@wyco/core` `notify()`. */
-    checkNotify(
-        unitId: string,
-        level: NotificationLevel,
-        nowMs = Date.now(),
-    ): { allowed: boolean; retryAfterMs: number } {
-        const trace = this.units.activeTrace(unitId);
-        const rl = this.rateLimiter.checkAndConsume(
-            `notify:${unitId}:${trace?.installation_id}`,
-            this.notifyRateLimitPerMinute,
-            nowMs,
-        );
-        if (!rl.allowed) {
-            this.audit.record({
-                actor: "unit",
-                actor_id: unitId,
-                purpose: "local_notification",
-                action: "notify",
-                outcome: "denied",
-                trace,
-                details: { level, reason: "rate_limited" },
-            });
-        } else {
-            this.audit.record({
-                actor: "unit",
-                actor_id: unitId,
-                purpose: "local_notification",
-                action: "notify",
-                outcome: "granted",
-                trace,
-                details: { level },
-            });
-        }
-        return { allowed: rl.allowed, retryAfterMs: rl.retryAfterMs };
-    }
-
     /** Why calls by agents failed, and which answers were held back from units. Trusted Shell only. */
     listShellErrors(): ShellErrorEntry[] {
         return this.shellErrors.map((e) => ({ ...e }));
@@ -491,115 +501,142 @@ export class CallGate {
         };
     }
 
-    /**
-     * Everything a unit's call must pass before it runs, whichever way it returns its result.
-     * Records the decision here, before the call: a call that then fails may still have had effects.
-     */
-    private authorizeUnitCall(
-        params: UnitCallParams,
-    ): { ok: true; call: AuthorizedUnitCall } | { ok: false; refusal: UnitCallRefusal } {
-        const caller = this.callerOf(params.sessionId);
-        const unitRecord = caller && this.units.getUnit(caller.unitId);
-        const active = unitRecord?.active;
-        if (!caller || !active) {
-            return { ok: false, refusal: SESSION_ENDED };
-        }
-        const { unitId } = caller;
-        const { capabilityId } = params;
-        const { manifest } = active;
+    /** What an agent wants to call, or why it can't. Agents have rules of their own only for this. */
+    private agentCall(params: AgentCallParams, isAllowed: Call["isAllowed"]): AgentCall | CallError {
+        const { capabilityId, channel, input, purpose, actorId = "agent" } = params;
+        const error = (code: string, message: string): CallError => ({ status: "error", code, message });
         const reg = this.registry.get(capabilityId);
-        const use = accessInForce(active, this.registry).get(capabilityId);
-        const verb = (use ?? reg?.descriptor)?.shape === "stream" ? "stream" : "invoke";
-        const origin = originOf(caller);
-
-        const record = (outcome: "granted" | "denied", details: Record<string, unknown>) => {
-            this.audit.record({
-                actor: "unit",
-                actor_id: unitId,
-                purpose: manifest.purpose,
-                action: `${verb}:${capabilityId}`,
-                outcome,
-                trace: this.units.activeTrace(unitId, capabilityId),
-                details: origin === caller ? details : { ...details, caller: origin.unitId },
-            });
-        };
-        const refuse = (reason: string, code: string, message: string) => {
-            record("denied", { reason });
-            return { ok: false as const, refusal: { status: "error" as const, code, message } };
-        };
-
-        if (!use) {
-            return refuse(
-                "not_granted",
-                "FORBIDDEN_CAPABILITY",
-                `"${unitId}" is not allowed to use "${capabilityId}"`,
-            );
-        }
-
+        const unit = this.units.getUnit(capabilityId);
         if (!reg) {
-            return refuse(
-                "not_registered",
-                "CAPABILITY_NOT_FOUND",
-                `Capability "${capabilityId}" is not registered`,
-            );
-        }
-        if (!reg.invoker) {
-            return refuse(
-                "no_invoker",
-                "NO_INVOKER",
-                `Capability "${capabilityId}" has no runtime invoker attached`,
-            );
+            return unit
+                ? error("UNIT_NOT_CALLABLE", whyNotCallable(capabilityId, unit))
+                : error("CAPABILITY_NOT_FOUND", `Capability "${capabilityId}" is not registered`);
         }
 
-        // What the source accepts now can differ from what was approved, and has to fit both
-        const { user, unit } = use.input_limits;
-        const approvedCheck = this.validator.validateInput(use.input_schema, params.input, user, unit);
-        const inputCheck = approvedCheck.ok
-            ? this.validator.validate(reg.descriptor.input_schema, params.input)
-            : approvedCheck;
-        if (!inputCheck.ok) {
+        const { descriptor, agentAccess, inputConstraints, invoker } = reg;
+        const tier = params.tier ?? onlyTier(descriptor);
+        if (tier === undefined) {
+            return error("INVALID_TIER", askForTier(descriptor));
+        }
+        if (!Object.hasOwn(descriptor.tiers, tier)) {
+            return error("INVALID_TIER", `Capability "${capabilityId}" has no tier "${tier}"`);
+        }
+
+        const isUnit = descriptor.server_id === UNITS;
+        const entry: CallEntry = {
+            actor: "agent",
+            actor_id: actorId,
+            purpose,
+            action: `invoke:${capabilityId}`,
+            ...(isUnit ? { trace: this.units.activeTrace(capabilityId) } : {}),
+            details: { tier, channel },
+        };
+        const refuse = (code: string, message: string) => this.refuse(entry, code, code, message);
+        if (descriptor.server_id === CORE) {
+            return refuse("ONLY_FOR_UNITS", `Only a unit can use "${capabilityId}", from its code`);
+        }
+        if (agentAccess === "deny") {
+            return refuse("ACCESS_DENIED", "The user has not made this capability available to agents");
+        }
+        const reach = isUnit ? this.reachOf(unit!.active!) : descriptor;
+        if (channel === "view_only" && reach.effect !== "none") {
+            return refuse("VIEW_ONLY_HAS_EFFECT", "view_only is limited to capabilities with no side effects");
+        }
+        const asking = isUnit && this.asksDuringRun(unit!);
+        if (asking) {
+            const message = `"${capabilityId}" asks the user before it calls "${asking}", which needs an open view. Open one that uses it instead`;
+            return refuse("UNIT_ASKS", message);
+        }
+
+        // Settings never relax a destructive call
+        const isPreapproved = agentAccess?.allow_tiers.includes(tier) ?? false;
+        const isPrivate = descriptor.labels.includes("sensitive");
+        const isHeld = channel === "agent" && isPrivate && !isPreapproved;
+        return {
+            entry: isHeld ? { ...entry, details: { ...entry.details, held: true } } : entry,
+            use: { ...descriptor, tier, shows: descriptor.tiers[tier] },
+            invoker,
+            input,
+            checkInput: () => this.validator.validateInput(descriptor.input_schema, input, inputConstraints),
+            reach,
+            holds: AGENT_HOLDS,
+            unasked: isPreapproved ? ["sensitive", "untrusted"] : [],
+            isAllowed,
+            channel,
+            purpose,
+            actorId,
+            isHeld,
+            isSecretive: isUnit && isPrivate,
+        };
+    }
+
+    /** What a call of a unit can do in all: itself, and in the units that it starts. */
+    private reachOf(unit: RunnableRevision): Askable {
+        const uses = callsOf(unit, this.registry, (id) => this.units.getUnit(id)?.active ?? undefined);
+        return {
+            labels: [...new Set(uses.flatMap(({ use }) => use.labels))],
+            effect: uses.map(({ use }) => use.effect).reduce(strictestEffect, "none"),
+        };
+    }
+
+    /** What a unit asks about before it calls it, if anything. Without a view, nobody is there to answer. */
+    private asksDuringRun({ active, unasked }: CallingUnit): string | undefined {
+        const calls = callsOf(active!, this.registry, (id) => {
+            const used = this.units.getUnit(id)?.active;
+            return used && runsPerCall(used.manifest) ? used : undefined;
+        });
+        return calls.find(({ reasons }) => reasons.some((reason) => !unasked.includes(reason)))?.use.id;
+    }
+
+    /**
+     * Everything that a call must pass before it runs, whoever makes it. Records the decision here,
+     * before the call: one that then fails may still have had effects.
+     */
+    private start(call: Call): StartedCall | CallRefusal | { status: "ask"; required: ConfirmationMode } {
+        const { entry, use, invoker, unasked, wanted } = call;
+        if (!invoker) {
+            const message = `Capability "${use.id}" has no runtime invoker attached`;
+            return this.refuse(entry, "no_invoker", "NO_INVOKER", message);
+        }
+        const { ok, errors } = call.checkInput();
+        if (!ok) {
             // The errors can quote the input, so only the caller gets them
-            return refuse("invalid_input", "INVALID_INPUT", inputCheck.errors.join("; "));
+            return this.refuse(entry, "invalid_input", "INVALID_INPUT", errors.join("; "));
         }
 
-        // Enforce unit-level DIFC & manifest confirmation rules before consuming rate-limit quota
-        const wanted = manifest.uses[capabilityId]?.confirm;
-        const reasons = reasonsToAsk(use, this.heldBy(caller), wanted);
-        // What a run does for a unit is listed with that one, and so the user decides about it there
-        const switchedOff = this.units.getUnit(origin.unitId)!.unasked;
-        const asked = reasons.filter((reason) => !switchedOff.includes(reason));
+        const reasons = reasonsToAsk(call.reach, call.holds, wanted);
+        const asked = reasons.filter((reason) => !unasked.includes(reason));
         const required = confirmationMode(asked, wanted);
-        const pending = this.requireUnitConfirmation(params, caller, manifest, use, required);
-        if (pending) {
-            if (!pending.request_id) {
-                record("denied", { reason: "nobody_to_ask" });
-            }
-            return { ok: false, refusal: pending };
+        if (required !== "none" && !call.isAllowed(required)) {
+            return { status: "ask", required };
         }
 
+        // After the question, so that asking doesn't use any of it up
         if (use.max_calls_per_minute !== undefined) {
-            const rl = this.rateLimiter.checkAndConsume(
-                `unit:${unitId}:${active.installation_id}:${capabilityId}`,
+            const { allowed, retryAfterMs } = this.rateLimiter.checkAndConsume(
+                `${entry.actor_id}:${entry.trace?.installation_id}:${use.id}`,
                 use.max_calls_per_minute,
-                params.nowMs,
+                call.nowMs,
             );
-            if (!rl.allowed) {
-                record("denied", { reason: "rate_limited", retry_after_ms: rl.retryAfterMs });
-                return {
-                    ok: false,
-                    refusal: {
-                        status: "rate_limited",
-                        retry_after_ms: rl.retryAfterMs,
-                        code: "RATE_LIMITED",
-                        message: `Rate limit exceeded for "${capabilityId}"`,
-                    },
-                };
+            if (!allowed) {
+                this.record(entry, "denied", { reason: "rate_limited", retry_after_ms: retryAfterMs });
+                const message = `Rate limit exceeded for "${use.id}"`;
+                return { status: "rate_limited", retry_after_ms: retryAfterMs, code: "RATE_LIMITED", message };
             }
         }
 
-        const unasked = reasons.filter((reason) => !asked.includes(reason));
-        record("granted", { tier: use.tier, ...(unasked.length > 0 ? { unasked } : {}) });
-        return { ok: true, call: { caller, use, invoker: reg.invoker } };
+        const skipped = reasons.filter((reason) => !asked.includes(reason));
+        this.record(entry, "granted", { tier: use.tier, ...(skipped.length > 0 ? { unasked: skipped } : {}) });
+        return { status: "ok", signal$: this.run(invoker, call) };
+    }
+
+    private record(entry: CallEntry, outcome: "granted" | "denied", details: Record<string, unknown>): void {
+        this.audit.record({ ...entry, outcome, details: { ...entry.details, ...details } });
+    }
+
+    private refuse(entry: CallEntry, reason: string, code: string, message: string): CallError {
+        this.record(entry, "denied", { reason });
+        return { status: "error", code, message };
     }
 
     /** What a caller can read, and what those that it runs for can: its input could be made from that. */
@@ -607,61 +644,6 @@ export class CallGate {
         const active = this.units.getUnit(unitId)?.active;
         const own = active ? readableBy(accessInForce(active, this.registry).values()) : [];
         return new Set([...own, ...(caller ? this.heldBy(caller) : [])]);
-    }
-
-    /**
-     * Returns a pending result unless the user already confirmed this exact call. They can only be asked
-     * in an open view: for its own calls, and for those of the runs that it started.
-     */
-    private requireUnitConfirmation(
-        params: { capabilityId: string; input: unknown; confirmationId?: string },
-        caller: Caller,
-        manifest: UnitManifest,
-        { tier: tierId, labels }: CapabilityUse,
-        required: ConfirmationMode,
-    ): {
-        status: "awaiting_approval";
-        required_confirmation: ConfirmationMode;
-        request_id?: string;
-    } | null {
-        if (required === "none") {
-            return null;
-        }
-        // The session is part of it, so an update cannot use what the user confirmed for another
-        const binding = JSON.stringify([
-            caller.id,
-            params.capabilityId,
-            tierId,
-            required,
-            params.input ?? null,
-        ]);
-        if (this.approvals.consumeUnitConfirmation(params.confirmationId, binding)) {
-            return null;
-        }
-
-        const result = { status: "awaiting_approval" as const, required_confirmation: required };
-        const view = originOf(caller);
-        if (view.runs !== "screen") {
-            return result;
-        }
-        return {
-            ...result,
-            request_id: this.approvals.create({
-                kind: "unit_call",
-                status: "awaiting_confirmation",
-                required,
-                target: params.capabilityId,
-                tierId,
-                labels,
-                actorId: caller.unitId,
-                purpose: manifest.purpose,
-                input: params.input,
-                binding,
-                sessionId: caller.id,
-                viewId: view.unitId,
-                trace: this.units.activeTrace(caller.unitId, params.capabilityId),
-            }),
-        };
     }
 
     /**
@@ -694,19 +676,17 @@ export class CallGate {
      * The only place that runs a capability. Reduces each value to what the tier may disclose, and
      * adds where it came from.
      */
-    private run(
-        invoker: CapabilityInvoker,
-        { id, shape, labels, tier, shows }: Disclosed,
-        input: unknown,
-    ): Observable<Signal<unknown>> {
-        const sources = this.sourcesOf({ id, tier, labels });
-        return defer(() => invoker(input)).pipe(
+    private run(invoker: CapabilityInvoker, { use, input, caller, checkAnswer }: Call): Observable<Signal<unknown>> {
+        const sources = this.sourcesOf(use);
+        const signal$ = defer(() => invoker(input, caller)).pipe(
+            tap((raw) => checkAnswer?.(raw)),
             map((raw) => ({
-                value: shape === "fire" ? null : projectValue(raw, shows),
+                value: use.shape === "fire" ? null : projectValue(raw, use.shows),
                 sources,
                 timestamp: Date.now(),
             })),
         );
+        return isAction(use) ? onceToTheEnd(signal$) : signal$;
     }
 
     /** Where values come from. Those of a unit come from all that it can read itself. */
@@ -720,76 +700,85 @@ export class CallGate {
             : [{ capability_id: id, disclosure_tier_id: tier, labels: taintOf(labels) }];
     }
 
-    /** Runs an agent call that policy or the user has cleared to run. */
-    private async runAgentCall(
-        reg: RegisteredCapability,
-        call: {
-            capabilityId: string;
-            tierId: string;
-            channel: CallerChannel;
-            input: unknown;
-            purpose: string;
-            actorId: string;
-        },
-        held: boolean,
-    ): Promise<{ ok: true; signal: Signal<unknown> } | { ok: false; error: string }> {
-        const fail = (error: string) => {
-            this.addShellError({ capability_id: call.capabilityId, message: error });
-            return { ok: false as const, error };
-        };
+    /** Lets a call of an agent wait for the user, or for its result that the user has to release. */
+    private waitForUser(
+        { use, reach, channel, actorId, purpose, input, entry }: AgentCall,
+        status: "awaiting_confirmation" | "running",
+        required: ConfirmationMode,
+    ) {
+        const request_id = this.approvals.create({
+            kind: "agent_call",
+            status,
+            required,
+            target: use.id,
+            tierId: use.tier,
+            channel,
+            labels: reach.labels,
+            actorId,
+            purpose,
+            input,
+            trace: entry.trace,
+        });
+        return { status: "awaiting_approval" as const, required_confirmation: required, request_id, channel };
+    }
 
-        if (!reg.invoker) {
-            return fail("Capability has no runtime invoker attached");
+    /** What becomes of a request once its call has run. */
+    private settle(requestId: string, call: AgentCall, outcome: AgentCallOutcome): ApprovalStatus {
+        if (!outcome.ok && !call.isSecretive) {
+            this.approvals.fail(requestId, outcome.shellError);
+            return "failed";
         }
 
-        // Before it runs: a call that then fails may still have had effects
-        this.audit.record({
-            actor: "agent",
-            actor_id: call.actorId,
-            purpose: call.purpose,
-            action: `invoke:${call.capabilityId}`,
-            outcome: "granted",
-            details: { tier: call.tierId, channel: call.channel, ...(held ? { held: true } : {}) },
-        });
+        const signal = outcome.ok
+            ? outcome.signal
+            : { value: { error: outcome.error.message }, sources: this.sourcesOf(call.use), timestamp: Date.now() };
+        const status = call.isHeld ? "awaiting_release" : "released";
+        this.approvals.complete(requestId, status, call.channel === "agent" ? signal : undefined);
+        return status;
+    }
 
+    /** The one value that an agent gets from a call, or that the shell shows in its place. */
+    private async outcomeOf(
+        { use, isHeld, channel, purpose, actorId }: AgentCall,
+        signal$: Observable<Signal<unknown>>,
+    ): Promise<AgentCallOutcome> {
         let signal: Signal<unknown>;
         try {
-            const { descriptor, invoker } = reg;
-            const shows = descriptor.tiers[call.tierId];
-            const signal$ = this.run(invoker, { ...descriptor, tier: call.tierId, shows }, call.input);
-            signal = await firstValueFrom(
-                (isAction(descriptor) ? onceToTheEnd(signal$) : signal$).pipe(
-                    throwIfEmpty(() => new Error("It ended without a value")),
-                ),
-            );
+            const value$ = isAction(use) ? signal$ : signal$.pipe(latestWithin(AGENT_PATIENCE_MS));
+            signal = await firstValueFrom(value$.pipe(throwIfEmpty(() => new Error("It ended without a value"))));
+            if (isHeld && Buffer.byteLength(JSON.stringify(signal)) > MAX_RELEASE_BYTES) {
+                throw new Error(
+                    `Result is larger than ${MAX_RELEASE_BYTES / 1024} KB and cannot be previewed; use a narrower tier`,
+                );
+            }
         } catch (err) {
-            return fail(err instanceof Error ? err.message : String(err));
-        }
-        if (held && Buffer.byteLength(JSON.stringify(signal)) > MAX_RELEASE_BYTES) {
-            return fail(
-                `Result is larger than ${MAX_RELEASE_BYTES / 1024} KB and cannot be previewed; use a narrower tier`,
-            );
+            const shellError = err instanceof Error ? err.message : String(err);
+            this.addShellError({ capability_id: use.id, message: shellError });
+            const { code, message } = err instanceof UnitCallError ? err : GENERIC_CALL_FAILURE;
+            return { ok: false, error: { status: "error", code, message }, shellError };
         }
 
-        if (call.channel === "view_only") {
-            const entry: ViewJsonEntry = {
+        if (channel === "view_only") {
+            this.showInShell({
                 id: `vj_${crypto.randomUUID()}`,
-                session_id: call.actorId,
-                capability_id: reg.descriptor.id,
-                purpose: call.purpose,
+                session_id: actorId,
+                capability_id: use.id,
+                purpose,
                 signal,
                 at: Date.now(),
-            };
-            this.viewJsonEntries.push(entry);
-            if (this.viewJsonEntries.length > 100) {
-                this.viewJsonEntries.shift();
-            }
-            for (const cb of this.viewJsonListeners) {
-                cb(structuredClone(entry));
-            }
+            });
         }
-
         return { ok: true, signal };
+    }
+
+    private showInShell(entry: ViewJsonEntry): void {
+        this.viewJsonEntries.push(entry);
+        if (this.viewJsonEntries.length > 100) {
+            this.viewJsonEntries.shift();
+        }
+        for (const cb of this.viewJsonListeners) {
+            cb(structuredClone(entry));
+        }
     }
 
     private addShellError(entry: Omit<ShellErrorEntry, "at">): void {
@@ -802,6 +791,12 @@ export class CallGate {
 /** Emits when the signal aborts, or at once if it already has. */
 function aborted(signal: AbortSignal): Observable<unknown> {
     return defer(() => (signal.aborted ? of(null) : fromEvent(signal, "abort")));
+}
+
+/** One that follows a unit first gets all that it kept, oldest first, and only the latest still holds. */
+function latestWithin<T>(ms: number): (values$: Observable<T>) => Observable<T> {
+    const giveUp = () => new UnitCallError("NOTHING_SENT", `It sent nothing within ${ms / 1000} seconds`);
+    return (values$) => values$.pipe(auditTime(0), timeout({ first: ms, with: () => throwError(giveUp) }));
 }
 
 /**
