@@ -314,7 +314,21 @@ overrides:
 
 `defaults` next to `overrides` adds `labels` to all tools of a source, or sets their `effect`. Neither can make a tool look safer than its source says it is. To remove a label that wyco guessed, such as `external` for a server that stays on this computer, set `labels` for that tool in `overrides`.
 
-An agent with shell access running as your OS user may still be able to read wyco's files and credentials.
+An agent with shell access running as your OS user may still be able to read wyco's files and credentials. The next section avoids that.
+
+## Recommended Setup: Two Machines
+
+wyco controls what apps can do. It can't control an agent that runs as your user on the same machine: that agent can read wyco's keys, and the token that approves apps. So keep them apart:
+
+1. **Run wyco on a machine that the agent can't log in to.** Your keys, sources and approvals stay there. A virtual machine for the agent works too, if it shares no folders with the host. Don't put wyco in the virtual machine instead, because the host can read its disk.
+2. **Open the tunnel from the wyco machine,** for example with `ssh -R`, and forward only wyco's port. wyco itself stays on `127.0.0.1`. The tunnel has to end on `127.0.0.1` too, because wyco refuses other host names.
+3. **Give the agent's harness only the agent token.** wyco's MCP server runs on the agent's machine, with the content of `~/.wyco/agent-token` in `WYCO_AGENT_TOKEN`. Also set `WYCO_NO_AUTOSTART=1`, or it starts a second wyco there when the tunnel is down. If the tunnel ends on another port than 3000, set `WYCO_DAEMON_URL`. Never copy `~/.wyco/shell-token` or a pairing link to that machine.
+4. **Open the Trusted Shell on a machine that the agent can't log in to,** such as the wyco machine. Whoever can use the browser that you paired can approve apps.
+5. **Block the agent's machine from your private devices,** such as the NAS or the light. Otherwise the agent can go around wyco.
+
+The tunnel is then the agent's only way in to your private data. It is not the only way out, because the agent still has the internet. So what you release to an agent can go anywhere.
+
+On one machine, wyco still sandboxes the apps. Only the agent isn't sandboxed.
 
 ## Milestone Status
 
