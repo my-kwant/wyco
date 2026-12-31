@@ -29,6 +29,11 @@ function wording(req: ApprovalRequest, unitName: string | undefined) {
             no: "Don't allow",
         };
     }
+    if (req.kind === "switch") {
+        const { on } = req.input as { on: boolean };
+        const verb = on ? "start" : "stop";
+        return { title: `Let the agent ${verb} ${unitName ?? req.target}?`, yes: on ? "Start" : "Stop", no: "Don't allow" };
+    }
     return req.kind === "unit_call"
         ? { title: `${unitName ?? req.actor_id} wants to do this`, yes: "Allow once", no: "Don't allow" }
         : { title: "Let the agent do this?", yes: "Allow once", no: "Don't allow" };
@@ -58,7 +63,8 @@ export function RequestCard({
 
     const release = req.status === "awaiting_release";
     const needsTyped = !release && req.required === "typed_confirm";
-    const cap = req.kind === "input" ? undefined : caps.get(req.target);
+    const isAboutUnit = req.kind === "input" || req.kind === "switch";
+    const cap = isAboutUnit ? undefined : caps.get(req.target);
     const text = wording(req, unitName);
     // Exactly what leaves the daemon or takes effect if the user agrees
     const shown = release ? (req.payload as { value?: unknown } | undefined)?.value : req.input;
@@ -84,20 +90,20 @@ export function RequestCard({
 
     return (
         <Ask title={text.title}>
-            {req.kind !== "input" && (
+            {!isAboutUnit && (
                 <p>
                     {cap?.description ?? "wyco has no description for this."} <code>{req.target}</code>
                 </p>
             )}
             {usedBy && <p>It runs for {usedBy}, and may have this from there.</p>}
-            {!empty && <Value value={shown} />}
+            {!empty && req.kind !== "switch" && <Value value={shown} />}
             {release && cap && req.disclosure_tier_id && req.disclosure_tier_id !== "full" && (
                 <details>
                     <summary>What was held back</summary>
                     <Fields cap={cap} tier={req.disclosure_tier_id} />
                 </details>
             )}
-            {req.kind === "agent_call" && (
+            {(req.kind === "agent_call" || req.kind === "switch") && (
                 <p className="quote">
                     {req.purpose ? <>The agent says: “{reveal(req.purpose)}”</> : "The agent gave no reason."}
                 </p>

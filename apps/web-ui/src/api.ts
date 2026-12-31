@@ -54,11 +54,18 @@ export async function pairShell(code: string): Promise<boolean> {
     return res.ok;
 }
 
+/** For how long agents may start and stop approved apps without asking. Null for until wyco stops. */
+export interface FreeSwitching {
+    until: number | null;
+}
+
 export interface PendingRequests {
     requests: ApprovalRequest[];
     /** Without an `unit_id` for calls by agents. */
     errors: Array<{ unit_id?: string; capability_id: string; message: string; at: number }>;
     agent_access: Record<string, "deny" | { allow_tiers: string[] }>;
+    /** Null while wyco asks each time. */
+    free_switching: FreeSwitching | null;
 }
 
 export const fetchRequests = () => getJson<PendingRequests>("/requests");
@@ -313,6 +320,8 @@ export interface DeviceStatus {
     refused: string[];
     /** Set while no app may change it: until when, or until the user unlocks it. */
     locked: { until: number | null } | null;
+    /** Why it doesn't respond. Apps have to wait then, or their changes fail. */
+    problem: string | null;
     priorities: DevicePriority[];
 }
 
@@ -341,13 +350,23 @@ export type Handover = "no" | "until_done" | "one_hour" | "always";
 
 export const fetchDevices = async () => (await getJson<{ devices: DeviceStatus[] }>("/devices")).devices;
 
-async function changeDevice(source: string, action: string, body: object): Promise<void> {
-    const res = await postJson(`/devices/${encodeURIComponent(source)}/${action}`, body);
+async function mustWork(sent: Promise<Response>): Promise<void> {
+    const res = await sent;
     if (!res.ok) {
         const answer = (await res.json().catch(() => ({}))) as { error?: string };
         throw new Error(answer.error ?? `That didn't work: ${res.status}`);
     }
 }
+
+/** Without `minutes`, until wyco stops. */
+export const startFreeSwitching = (minutes: number | null) =>
+    mustWork(postJson("/agents/free-switching", { minutes }));
+
+export const endFreeSwitching = () =>
+    mustWork(fetch(`${DAEMON_URL}/agents/free-switching`, { method: "DELETE" }));
+
+const changeDevice = (source: string, action: string, body: object) =>
+    mustWork(postJson(`/devices/${encodeURIComponent(source)}/${action}`, body));
 
 /** Without `minutes`, until the user unlocks it. */
 export const lockDevice = (source: string, minutes: number | null) => changeDevice(source, "lock", { minutes });

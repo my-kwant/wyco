@@ -41,10 +41,30 @@ export const USUAL_TILE_WIDTHS = {
 /** A phone, or a tile the user made small. The shell allows less, but no view has to fit that. */
 export const NARROWEST_TILE_WIDTH = 280;
 
+/** Words that aren't written in small letters. */
+const SPELLINGS = new Map(
+    [
+        ...["AI", "API", "CPU", "DNS", "GPU", "HDD", "ID", "IP", "LED", "NAS", "OS", "PC", "RAM", "SSD", "TV", "UPS", "URL", "USB", "VM"],
+        ...["KB", "MB", "GB", "TB", "KiB", "MiB", "GiB", "TiB", "Mbps", "Gbps", "MHz", "GHz", "kWh", "EUR", "USD"],
+    ].map((word) => [word.toLowerCase(), word]),
+);
+
+/** Splits a name from code into words, and spells them as people do: "usedGiB" is "used GiB". Drops nothing but the separators. */
+export function readableName(name: string): string {
+    return name
+        .replace(/([a-z\d])([A-Z])/g, "$1 $2")
+        .replace(/[-_\s]+/g, " ")
+        .trim()
+        // Units with a capital letter inside
+        .replace(/\b([KMGT]i|k) (B|Wh)\b/g, "$1$2")
+        .split(" ")
+        .map((word) => SPELLINGS.get(word.toLowerCase()) ?? word.toLowerCase())
+        .join(" ");
+}
+
 /** What people read instead of the ID: "hot-shares" is "Hot shares". */
 export function unitTitle(id: string): string {
-    const words = id.replace(/([a-z0-9])([A-Z])/g, "$1 $2").split(/[-_\s]+/).filter(Boolean);
-    const text = words.join(" ");
+    const text = readableName(id);
     return text.charAt(0).toUpperCase() + text.slice(1);
 }
 

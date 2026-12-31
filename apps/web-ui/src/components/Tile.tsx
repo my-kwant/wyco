@@ -152,7 +152,7 @@ function TileFrame({
                 }}
                 onDragEnd={frame.onDragEnd}
             >
-                <h2>{title}</h2>
+                <h2 title={title}>{title}</h2>
                 {aside}
                 <div className="tile-tools">
                     <button type="button" className="icon-button only-focus" aria-label="Move earlier" onClick={() => frame.onMove(-1)}>

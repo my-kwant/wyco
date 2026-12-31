@@ -1,11 +1,11 @@
-import type { DaemonFrame } from "@wyco/core";
+import type { ApprovalKind, DaemonFrame } from "@wyco/core";
 import type { Browser, WycoGate } from "@wyco/daemon";
 import { catchError, concat, from, map, of, switchMap, type Observable } from "rxjs";
 import { readView } from "./screen.js";
 
 export interface Question {
     /** "units" is one decision, about all that belong together. */
-    kind: "units" | "agent_call" | "release" | "unit_call" | "input";
+    kind: "units" | "release" | ApprovalKind;
     /** The units or the capability that it is about. */
     about: string;
     answer: "yes" | "no";

@@ -42,9 +42,9 @@ function setup(units: Units = APPS, over: LightOptions = {}) {
     install(gate, units);
 
     /** Starts an app: opens the view, or runs the program. */
-    const start = (unitId: string, caller?: string) => {
+    const start = (unitId: string, caller?: string, agentStart?: "allowed" | "unasked") => {
         const running = caller === undefined ? undefined : gate.calls.callerOf(caller)!;
-        const { id: sessionId } = gate.calls.openSession(unitId, undefined, running);
+        const { id: sessionId } = gate.calls.openSession(unitId, undefined, running, agentStart);
         const follow = (capabilityId: string, press?: ReportedPress, heard: unknown[] = []) => {
             const res = gate.calls.callAsUnit({ sessionId, capabilityId, input: {}, press });
             assert.ok(res.status === "ok", JSON.stringify(res));
@@ -454,6 +454,81 @@ it("A run that an agent starts has nothing to do with a view that uses the same 
     const flash = start("flash");
     t.mock.timers.tick(6000);
     assert.equal(await flash.set("red"), REFUSED);
+});
+
+describe("A light that doesn't respond", () => {
+    it("is why an app waits, and the user hears that", async (t) => {
+        t.mock.timers.enable({ apis: ["setTimeout"] });
+        const settledNow = () => new Promise((resolve) => setImmediate(resolve));
+        let answer = (_: unknown) => {};
+        const save = () => new Promise((resolve) => (answer = resolve));
+        const { start, control } = setup(APPS, { device: { save } });
+        const problem = () => control.status().problem;
+        let changes = 0;
+        control.changes$.subscribe(() => changes++);
+
+        const board = start("modes");
+        board.listen();
+        await settledNow();
+        t.mock.timers.tick(1999);
+        assert.equal(problem(), null, "a moment is nothing to worry about");
+        const before = changes;
+        t.mock.timers.tick(1);
+        assert.deepEqual([problem(), changes], ["wyco is still waiting for an answer", before + 1]);
+        assert.deepEqual(board.heard, [false]);
+
+        answer("white");
+        await settledNow();
+        assert.deepEqual([problem(), board.heard], [null, [false, true]]);
+
+        // One that answers in time is no problem later either
+        control.clear();
+        start("cpu").listen();
+        await settledNow();
+        answer("white");
+        await settledNow();
+        t.mock.timers.tick(5000);
+        assert.equal(problem(), null);
+    });
+
+    it("says what is wrong until a change goes through", async (t) => {
+        t.mock.method(console, "error", () => {});
+        let works = false;
+        const save = async () => {
+            if (!works) {
+                throw new Error("No relay");
+            }
+            return "white";
+        };
+        const { start, control } = setup(APPS, { device: { save } });
+        const problem = () => control.status().problem;
+        const [cpu, modes] = [start("cpu"), start("modes")];
+        cpu.listen();
+        await settled();
+        assert.equal(problem(), "No relay");
+        cpu.stop();
+        await settled();
+        assert.equal(problem(), "No relay", "with nothing to put back, wyco didn't try again");
+        assert.equal(await modes.set("blue"), "ok");
+        assert.equal(problem(), null);
+
+        modes.stop();
+        works = true;
+        start("cpu").listen();
+        await settled();
+        assert.equal(problem(), null);
+    });
+
+    it("says so as well if it can't be set back", async (t) => {
+        t.mock.method(console, "error", () => {});
+        const restore = () => Promise.reject(new Error("No relay"));
+        const { start, control } = setup(APPS, { device: { restore } });
+        const cpu = start("cpu");
+        await cpu.set("blue");
+        cpu.stop();
+        await settled();
+        assert.equal(control.status().problem, "No relay");
+    });
 });
 
 describe("control() in the code of an app", () => {
@@ -1358,13 +1433,170 @@ describe("Agents and the light", () => {
         cpu.stop();
         await settled();
         assert.deepEqual([stack(), color()], [[], "green"]);
+        const before = log.length;
         await allow();
-        assert.deepEqual(stack(), [], "nobody waits, so nothing has to be kept from them");
+        assert.deepEqual([stack(), log.length], [[], before], "nobody waits, so nothing has to be kept from them");
         await start("modes").set("warm", 1);
         const saved = log.length;
         await allow();
         await allow();
         assert.equal(log.length, saved + 1, "one place is enough for all that agents change");
+    });
+
+    it("set it with a unit that ends at once, and that stays on top as well", async () => {
+        const units = { ...APPS, mode: program(LIGHT, RUN), other: program(LIGHT, RUN) };
+        const { gate, start, log, stack, color, goBackTo } = setup(units);
+        const cpu = start("cpu");
+        await cpu.set("blue");
+        /** An agent calls a unit that sets the light and answers. */
+        const set = async (unitId: string, to: string) => {
+            const run = start(unitId);
+            assert.equal(await run.set(to), "ok");
+            run.stop();
+            await settled();
+        };
+        await set("mode", "green");
+        assert.deepEqual([stack(), color()], [["mode", "cpu"], "green"]);
+        assert.equal(await cpu.set("red"), REFUSED);
+
+        // Whatever agents change after that takes its place
+        const saved = log.length;
+        await set("mode", "pink");
+        assert.deepEqual([stack(), color()], [["mode", "cpu"], "pink"]);
+        await set("other", "grey");
+        assert.deepEqual([stack(), color()], [["other", "cpu"], "grey"]);
+        const { request_id } = await call(gate, "lighting.color");
+        await gate.decideRequest(request_id!, "confirmation", "approve");
+        assert.deepEqual([stack(), color()], [["an agent", "cpu"], "green"]);
+        await set("mode", "pink");
+        assert.deepEqual([stack(), log.length], [["mode", "cpu"], saved]);
+
+        goBackTo("cpu");
+        await settled();
+        assert.deepEqual([stack(), color()], [["cpu"], "blue"]);
+        await set("mode", "green");
+        cpu.stop();
+        await settled();
+        assert.deepEqual([stack(), color()], [[], "green"]);
+    });
+
+    it("keep one place below a view that the user pressed something in", async () => {
+        const { start, stack, color } = setup({ ...APPS, mode: program(LIGHT, RUN) });
+        const [cpu, modes] = [start("cpu"), start("modes")];
+        await cpu.set("blue");
+        const set = async (to: string) => {
+            const run = start("mode");
+            await run.set(to);
+            run.stop();
+            await settled();
+        };
+        await set("green");
+        await modes.set("party", 1);
+        assert.deepEqual(stack(), ["modes", "mode", "cpu"]);
+        // A run that nobody allowed doesn't get the place that an agent's call has left
+        assert.equal(await start("clock").set("tick"), REFUSED);
+        await set("pink");
+        assert.deepEqual([stack(), color()], [["mode", "modes", "cpu"], "pink"]);
+        modes.stop();
+        await settled();
+        assert.deepEqual([stack(), color()], [["mode", "cpu"], "pink"]);
+    });
+
+    it("leave nothing to the same unit when a view uses it", async () => {
+        const units = { ...APPS, mode: program(LIGHT, RUN), board: view({ ...LIGHT, mode: {} }) };
+        const { gate, start, stack, color, asked } = setup(units);
+        const answersAgent = ({ sessionId }: { sessionId: string }) => gate.calls.callerOf(sessionId)!.answersAgent;
+        const cpu = start("cpu");
+        await cpu.set("blue");
+        const run = start("mode");
+        assert.deepEqual([answersAgent(run), answersAgent(cpu)], [true, false]);
+        await run.set("green");
+        run.stop();
+        await settled();
+
+        const board = start("board");
+        board.use("mode");
+        const used = start("mode", board.sessionId);
+        assert.equal(answersAgent(used), false);
+        assert.equal(await used.set("pink"), REFUSED);
+        assert.deepEqual([stack(), color(), asked()], [["mode", "cpu"], "green", ["board"]]);
+    });
+
+    it("start a program that goes on top at once, whether the user was asked or not", async () => {
+        for (const agentStart of ["allowed", "unasked"] as const) {
+            const { start, stack, asked, color } = setup();
+            const cpu = start("cpu");
+            await cpu.set("blue");
+            const build = start("build", undefined, agentStart);
+            assert.equal(await build.set("yellow"), "ok");
+            assert.deepEqual([stack(), asked()], [["build", "cpu"], []]);
+            assert.equal(await cpu.set("red"), REFUSED);
+            build.stop();
+            await settled();
+            assert.deepEqual([stack(), color()], [["cpu"], "blue"], "unlike a single call, it was running");
+
+            // Also if no app is left
+            cpu.stop();
+            await settled();
+            const last = start("build", undefined, agentStart);
+            await last.set("yellow");
+            last.stop();
+            await settled();
+            assert.deepEqual([stack(), color()], [[], "white"]);
+        }
+    });
+
+    it("start one that follows control(), which hears that it is its turn", async () => {
+        const { start, stack } = setup();
+        await start("cpu").set("blue");
+        const build = start("build", undefined, "unasked");
+        build.listen();
+        await settled();
+        assert.deepEqual([stack(), build.heard], [["build", "cpu"], [false, true]]);
+    });
+
+    it("get past a lock only if the user has just allowed the start", async () => {
+        const { start, stack, color, control } = setup();
+        await start("cpu").set("blue");
+        control.lock(null);
+        const unasked = start("build", undefined, "unasked");
+        assert.equal(await unasked.set("yellow"), REFUSED);
+        assert.deepEqual([color(), control.status().refused], ["blue", ["cpu", "build"]]);
+        assert.equal(await start("clock", undefined, "allowed").set("tick"), "ok");
+        assert.equal(color(), "tick");
+
+        // The user has allowed each call that changes something
+        const calls = setup({ ...APPS, mode: program(LIGHT, RUN) });
+        calls.control.lock(null);
+        assert.equal(await calls.start("mode").set("green"), "ok");
+
+        const later = setup();
+        later.control.lock(null);
+        const build = later.start("build", undefined, "unasked");
+        await build.set("yellow");
+        later.control.unlock();
+        assert.equal(await build.set("yellow"), "ok");
+        assert.deepEqual([later.stack(), stack()], [["build"], []]);
+    });
+
+    it("can tell which units wait for the light", async () => {
+        const { start, control, answer } = setup();
+        const waiting = () => Object.keys(APPS).filter((unitId) => control.isWaitedForBy(unitId));
+        const cpu = start("cpu");
+        await cpu.set("blue");
+        assert.deepEqual(waiting(), []);
+        const build = start("build");
+        await build.set("yellow");
+        assert.deepEqual(waiting(), ["build"], "the user is asked about it");
+        answer("build", "until_done");
+        assert.deepEqual(waiting(), ["cpu"]);
+        control.clear();
+        assert.deepEqual(waiting(), ["cpu", "build"], "the user dropped both");
+        const again = start("cpu");
+        await again.set("blue");
+        assert.deepEqual(waiting(), ["build"], "an earlier run of the one in control doesn't count");
+        control.lock(null);
+        assert.deepEqual(waiting(), ["cpu", "build"]);
     });
 
     it("count more than what the user pressed before that", async () => {
@@ -1444,7 +1676,7 @@ describe("The shell", () => {
         await cpu.set("blue");
         const [{ stack: places, ...light }] = await devices();
         assert.deepEqual(places.map(({ id: _, ...place }: { id: string }) => place), [{ unit_id: "cpu", until: null }]);
-        const rest = { source: "lighting", name: "the light", asking: [], refused: [], locked: null, priorities: [] };
+        const rest = { source: "lighting", name: "the light", asking: [], refused: [], locked: null, problem: null, priorities: [] };
         assert.deepEqual(light, rest);
         await start("build").set("yellow");
         const [{ asking: [question] }] = await devices();

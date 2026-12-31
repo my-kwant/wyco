@@ -2,11 +2,19 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { control, createServer, fire, request, stream } from "@wyco/sdk";
 import { z } from "zod";
 
+const ip = () => {
+    if (process.env.LIGHTING_PROXY_IP) {
+        return process.env.LIGHTING_PROXY_IP
+    }
+
+    throw new Error(`[LIGHTING_PROXY_IP] not provided`);
+}
+
 /**
  * A Govee H618A light strip. It is not on the network: a relay on the host talks to it over
  * Bluetooth, and this source talks to the relay (relay/govee_relay.py).
  */
-const HOST = (process.env.LIGHTING_PROXY_IP || "192.168.122.1").replace(/^https?:\/\//, "");
+const HOST = (ip()).replace(/^https?:\/\//, "");
 const RELAY = `http://${HOST}:${process.env.LIGHTING_PROXY_PORT || "8181"}`;
 
 /** The relay gives up on Bluetooth after 30 seconds. Giving up before it would hide what became of the call. */

@@ -1,6 +1,6 @@
 # Remodel: units, environments and runs
 
-> **Status:** proposal from discussions on 2026-12-28 to 31. Steps 1 and 2 are built and measured: the [one rule](#labels-and-questions) for when a call asks, [the switch](#the-switch-built) from apps to units, [inputs](#inputs-built) for background units, and [messages and calls by agents](#messages-and-calls-by-agents-built). So are a choice for each unit of [what wyco asks about](#what-wyco-asks-about-built), [edits and trying a view](#edits-and-trying-a-view-built) for agents, and [control of a device](#control-of-a-device-built). Where this document says "today", it means wyco before that, and line numbers are from commit `e8d7569`. [design.md](design.md) describes units in sections 1 to 6, and still plans M8 to M10 with apps.
+> **Status:** proposal from discussions on 2026-12-28 to 31. Steps 1 and 2 are built and measured: the [one rule](#labels-and-questions) for when a call asks, [the switch](#the-switch-built) from apps to units, [inputs](#inputs-built) for background units, and [messages and calls by agents](#messages-and-calls-by-agents-built). So are a choice for each unit of [what wyco asks about](#what-wyco-asks-about-built), [edits and trying a view](#edits-and-trying-a-view-built) for agents, [control of a device](#control-of-a-device-built), and [agents that switch programs](#agents-that-switch-programs-built). Where this document says "today", it means wyco before that, and line numbers are from commit `e8d7569`. [design.md](design.md) describes units in sections 1 to 6, and still plans M8 to M10 with apps.
 
 wyco ties programs to apps. A background program can't exist, be approved or be used without one, and a view and a program describe themselves in different ways. This document describes a smaller model that replaces both, and says what it would change.
 
@@ -32,6 +32,7 @@ wyco ties programs to apps. A background program can't exist, be approved or be 
 * [Splitting the gate](#splitting-the-gate)
 * [Messages and calls by agents, built](#messages-and-calls-by-agents-built)
 * [Control of a device, built](#control-of-a-device-built)
+* [Agents that switch programs, built](#agents-that-switch-programs-built)
 * [After the switch: `asks_when` replaces `effect`](#after-the-switch-asks_when-replaces-effect)
 * [Where the ideas come from](#where-the-ideas-come-from)
 
@@ -360,6 +361,8 @@ Claude asks for "Hot share count"
 
 ## Administrative mode
 
+**The first part is [built](#agents-that-switch-programs-built):** agents can start and stop approved programs, and a plain switch saves the question. The character, schedules and the rest of the table come later.
+
 An agent may start and schedule runs by itself while the user allows it. The user turns this on in the shell, for a time they choose. A small pixel character sits in a corner of the shell, and wears a hat for as long as it lasts. It is wyco's own character and not the mascot of an agent, since several agents can use wyco.
 
 ```
@@ -500,6 +503,17 @@ The aim in one sentence: **asked for a second thing, an agent reuses the first.*
 
 ## When to stop and talk
 
+**The remodel ends after step 3** (decided 2026-12-31). Its purpose was a simpler model, and what is left after that adds abilities instead. So something new belongs here only if it removes a concept or a special case. Permits are the one exception so far: a new concept, but without it two apps fought over the light.
+
+| Moved out | Where it goes now |
+| --- | --- |
+| Files (step 4), and [allowing a path](#allowing-a-path) | [M8: Private State](design.md#what-comes-next-m7m10) |
+| Views that show other views | M8.5: Combined Applications |
+| `for_agent` | M10: Send to Agent |
+| Schedules, waiting questions and the hat (step 5) | M11: Background Work, after M8 |
+
+The sections about these stay here as notes for those milestones.
+
 Build in steps that can each be judged alone. After each one, go on unless the answer is no.
 
 | Step | Go on if |
@@ -507,9 +521,9 @@ Build in steps that can each be judged alone. After each one, go on unless the a
 | 1. Measure the new manifest with agents, before the daemon changes (`eval:manifests`). **[Passed](#step-1-measured) on 2026-12-29, at the third attempt.** | They write it at least as well as today's |
 | Before 2. Bring over the [privacy tasks](#where-the-ideas-come-from) of `agent-capacitor` (`eval:privacy`). **[Done](#before-step-2-measured) on 2026-12-29.** | They run against today's wyco and give a number to compare with |
 | 2. One kind of unit, with an input and an output, that others can use. One rule for every caller, with labels that name their source. [Planned](#step-2-planned), and all three parts are built: [the switch](#the-switch-built), [inputs](#inputs-built), and [messages and calls by agents](#messages-and-calls-by-agents-built). The privacy tasks [passed again](#the-privacy-tasks-after-step-2). | The simplest app got simpler to write, and the old kinds and the second set of rules are deleted |
-| 3. The tree of access, views that show other views, approval by lines, allowing a path, and `for_agent`. Measure the manifest again with its two additions. | The user understands the approval of a real app without help |
-| 4. Files | An app like a market desk works without a question for every quote, and nothing private leaves unasked |
-| 5. Background runs, waiting questions, schedules and the hat | A warning reaches the user's phone while they are away, and they would leave the hat on for an hour |
+| 3, the last one. The tree of access, approval by lines, and [`asks_when` instead of `effect`](#after-the-switch-asks_when-replaces-effect). Measure the manifest again if it changes. | The user understands the approval of a real app without help |
+| ~~4. Files~~ Moved to M8 | An app like a market desk works without a question for every quote, and nothing private leaves unasked |
+| ~~5.~~ Moved to M11. Background runs ([started and stopped by agents](#agents-that-switch-programs-built) already), waiting questions, schedules and the hat | A warning reaches the user's phone while they are away, and they would leave the hat on for an hour |
 
 **Stop at any time if**
 
@@ -912,11 +926,12 @@ A permit never lets an app do more than its approval says. So the manifest and t
 
 * **An app that waits for its turn keeps its place,** also if it is updated or starts again meanwhile. Only after "Not now" does wyco ask about the new run.
 * **An hour means an hour.** When it is over, the app is dropped, although nobody else may want the light.
-* **What an agent changed has a place too,** but only while apps wait below it. Otherwise the next change by an app would overwrite what the user has just allowed.
+* **What an agent changed has a place too,** but only while apps wait below it. Otherwise the next change by an app would overwrite what the user has just allowed. Since the [next part](#agents-that-switch-programs-built), this also holds for what an agent changed by calling a unit.
 * **A program that worked for an app asks nothing.** It usually ends a few seconds after the app stops using it. If the user has switched it on as well, it gets the light once nobody else has it.
 * **A closed view has to let go.** Its session used to stay behind, which did no harm while the newest app won. At first the page said goodbye for each view. But a browser allows six connections to wyco at a time, and every stream of a view held one. With six in use, that goodbye never got through. So a closed app kept the light, and the same app, opened again, had to ask for it, as if it were open in another window. Now a page has one connection for everything that wyco sends it, and its views end with that, also if the browser crashes.
 * **A press doesn't outlast an answer.** wyco let the rest of what a press had set off through, whoever had the light by then. So a moving mode went on for up to 5 seconds after the user had handed the light to another app, and both of them changed it.
 * **When wyco stops, the light goes back** to how it was before the apps.
+* **A light that doesn't respond looked like a permit that nobody gave back.** wyco saves how the light is before it tells an app that it has it. With the wrong address, that took 10 seconds, and then every change failed. The app said that it waits for another one, and the user cleared a list that wasn't the problem. Now the status of a device says why it doesn't respond, after 2 seconds, until a change goes through.
 * **A page that was open during an update has to be loaded again.** The first time this went live, the open page was from before. It didn't report presses, so every change of the light was refused, and it looked as if some app held on to the light. Whenever the page reaches wyco again, it now checks whether wyco has a newer one, and offers to reload.
 
 | [Measure](#how-to-tell-that-it-worked) | Result |
@@ -932,6 +947,41 @@ A permit never lets an app do more than its approval says. So the manifest and t
 * **Several devices in one source.** Two lights would need a permit each.
 * **Sources that others made can't take part yet.** They have no `save` and `restore`. `wyco.yaml` could name the device, but then nobody would set it back.
 * **Being refused is a sign.** An app hears when another one has the light, so two apps could tell each other something that way. It is the same question as for [the color of the light](#still-open) itself.
+
+## Agents that switch programs, built
+
+Built on 2026-12-31, as the first part of [administrative mode](#administrative-mode). The user wants to say "go into game mode" or "I need to focus". They asked for the function first, and for the character and its hat later.
+
+**What was missing.** An agent could call a unit, but only for one value. A program that goes on ended about 5 seconds after such a call, and the light went back.
+
+**Switching**
+
+* **`wyco.switch_unit` switches a program on or off,** as the user can in the list. The unit has to be approved, and wyco asks: "Let the agent start Game mode?" A unit that runs once for each call has no switch, and the agent hears what to do instead.
+* **The user can let agents do it without asking,** for 15 minutes, 1 hour, or until wyco stops. It is kept in memory only, so it never outlasts wyco. Up to 20 switches a minute go without a question.
+* **It saves a question and adds no access.** What a program may do is up to its approval. It counts for every connected agent, because they share one token.
+* **What an agent started goes on when the time is over.** It is in the list, with its switch on.
+* **The agent hears "ok", and nothing about how it went.** A program that reads private data could tell it something by ending, or by taking longer to stop.
+
+**The light**
+
+* **A start by an agent counts as a press,** so the program goes on top of the stack without a second question. The user has said what they want, even if to the agent.
+* **A lock is stronger, unless the user has just allowed that start.** Without a question, an agent can't change a light that the user has locked.
+* **A program that is on already, but waits for the light, starts over.** Otherwise "game mode", "focus" and "game mode" again would end with the light for focus: a program that sets the light once has nothing left to do. One that has the light, or doesn't use it, goes on as it is.
+* **A mode lasts as long as its program runs.** The next one in the stack goes on after that. So agents are told to write one background unit for each mode, which sets the light and then keeps running.
+* **What an agent changed with a single call stays,** also if a unit did it and has ended. Before, a program below it changed the light again at once, although the agent had heard that all went well. All that agents change this way shares one place in the stack.
+
+**What a rehearsal showed** (2026-12-31, a Claude agent with nothing but wyco's tools, and the sentences of the first video)
+
+* **The agent built all of it without a refusal:** a live graph, a game mode and a focus mode, each in about a minute, and then switched between them.
+* **Allowing two modes started both,** and the second asked for the light at once. A program that changes a device now stays off until somebody starts it. The user can still choose otherwise in the review.
+* **The question "Let the agent start Game mode?" only showed as a number** on the inbox button. It pops up now, like those about the light. A pop-up ignores clicks for half a second, because it can appear where the user is just clicking.
+* **The agent had to guess** whether to switch the other mode off first, and what `released` means. The tool says so now.
+
+**What the user may trip over:** if they switch a program on in the list themselves, wyco still asks before it takes the light from another app. An agent's start takes it at once.
+
+**Tried** with a made-up light: game mode, focus, game mode, focus, and then both switched off again. The light followed each time, and was as before at the end. Each of 36 rules was taken out on purpose. At first no test failed for seven of them. Two were not needed and are gone, and the others have a test now.
+
+**Left for later:** the character and its hat, a list at the end of what an agent started, schedules, and a switch for each agent.
 
 ## After the switch: `asks_when` replaces `effect`
 
@@ -986,6 +1036,8 @@ action("keypress", { input: Key, asksWhen: "never", handler });
 4. Does `agent_access` still need to skip the question before a call? It would then only be about releasing private results.
 
 ## Where the ideas come from
+
+See [concepts.md](concepts.md) for a side-by-side mapping of wyco's ontology onto established security and systems primitives (DIFC, ocaps, microkernels, and trusted path).
 
 | From | What fits | What differs |
 | --- | --- | --- |

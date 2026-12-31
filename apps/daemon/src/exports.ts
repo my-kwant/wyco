@@ -31,6 +31,7 @@ export { SchemaValidator } from "./gate/validator.js";
 export { createDaemonApp } from "./http/app.js";
 export { DaemonAuth } from "./http/auth.js";
 export { Browser, findBrowser } from "./preview/browser.js";
+export { shellCommands, shellFlags } from "./shell-window.js";
 export { applyEdits } from "./units/edits.js";
 export { RenderChecker, type RenderReport, type TrialReport } from "./preview/render-check.js";
 export { sampleFor } from "./preview/sample.js";

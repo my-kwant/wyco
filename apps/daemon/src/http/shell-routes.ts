@@ -10,12 +10,9 @@ import type { InputAppliedEvent } from "../gate/gate.js";
 import { SHELL_COOKIE, SHELL_SESSION_TTL_MS } from "./auth.js";
 import { newRoutes, type DaemonRoutes, type OpenedUnit, type RouteContext } from "./context.js";
 
-const LockBodySchema = z
-    .object({
-        /** Null for until the user unlocks it. */
-        minutes: z.number().int().positive().max(24 * 60).nullable(),
-    })
-    .strict();
+/** For how long something is to last. Null for until the user ends it. */
+const DurationBodySchema = z.object({ minutes: z.number().int().positive().max(24 * 60).nullable() }).strict();
+const endOf = (minutes: number | null) => (minutes === null ? null : Date.now() + minutes * 60_000);
 
 const AnswerBodySchema = z.object({ id: z.string().min(1), handover: HandoverSchema }).strict();
 const ReturnBodySchema = z.object({ id: z.string().min(1) }).strict();
@@ -67,14 +64,13 @@ export function shellRoutes({ gate, auth, supervisor, opened$, pages, sources }:
 
     /** Keeps all apps from changing a device. */
     routes.post("/devices/:source/lock", async (c) => {
-        const parsed = LockBodySchema.safeParse(await c.req.json());
+        const parsed = DurationBodySchema.safeParse(await c.req.json());
         if (!parsed.success) {
             return c.json({ error: parsed.error.message }, 400);
         }
         const source = c.req.param("source");
-        const { minutes } = parsed.data;
         record("lock_device", source);
-        deviceOf(source)!.lock(minutes === null ? null : Date.now() + minutes * 60_000);
+        deviceOf(source)!.lock(endOf(parsed.data.minutes));
         return c.json({ ok: true });
     });
 
@@ -143,6 +139,24 @@ export function shellRoutes({ gate, auth, supervisor, opened$, pages, sources }:
         const source = c.req.param("source");
         record("drop_device_priority", source, parsed.data);
         deviceOf(source)!.dropPriority(parsed.data);
+        return c.json({ ok: true });
+    });
+
+    /** Lets agents switch programs on and off without asking, for a while or until wyco stops. */
+    routes.post("/agents/free-switching", async (c) => {
+        const parsed = DurationBodySchema.safeParse(await c.req.json());
+        if (!parsed.success) {
+            return c.json({ error: parsed.error.message }, 400);
+        }
+        const { minutes } = parsed.data;
+        gate.audit.record({ ...USER, purpose: "", action: "allow_switching:agents", outcome: "granted", details: { minutes } });
+        gate.switching.allowFreely(endOf(minutes));
+        return c.json({ ok: true });
+    });
+
+    routes.delete("/agents/free-switching", (c) => {
+        gate.audit.record({ ...USER, purpose: "", action: "end_switching:agents", outcome: "granted" });
+        gate.switching.askAgain();
         return c.json({ ok: true });
     });
 

@@ -19,7 +19,7 @@ export function DeviceLabels({
                     type="button"
                     key={device.source}
                     className="device-label"
-                    title="Show in the inbox"
+                    title={`${label}. Show in the inbox`}
                     onClick={() => onShowDevice(device.source)}
                 >
                     {label}

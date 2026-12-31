@@ -26,7 +26,7 @@ import {
 } from "rxjs";
 import { UnitCallError } from "../gate/calls.js";
 import type { WycoGate } from "../gate/gate.js";
-import { originOf, type Caller, type Session } from "./caller.js";
+import { originOf, type AgentStart, type Caller, type Session } from "./caller.js";
 import type { SlotProvider } from "./slots.js";
 
 export interface GatedErrorEntry {
@@ -41,8 +41,16 @@ type WireStatus = Extract<DaemonFrame, { type: "status" }>["status"];
 /** Receives what a program sends. */
 type Output = Pick<Subscriber<unknown>, "next" | "error" | "complete">;
 
+/** What went wrong, and the key of the version that it went wrong in. */
+interface LoggedError {
+    version: string | null;
+    entry: GatedErrorEntry;
+}
+
 interface RunningWorker {
     unitId: string;
+    /** The key of the version that the code is from. */
+    version: string | null;
     /** For a run that belongs to one caller: the open view or program that it comes from in the end. */
     origin: Caller | null;
     /** What the program acts as. Ends when it is stopped or replaced. */
@@ -93,7 +101,7 @@ export class WorkerSupervisor {
     private readonly ownRuns = new Set<RunningWorker>();
     /** The output of the latest run of each unit. */
     private readonly outputs = new Map<string, BehaviorSubject<ReplaySubject<unknown> | null>>();
-    private readonly errorLogs = new Map<string, GatedErrorEntry[]>();
+    private readonly errorLogs = new Map<string, LoggedError[]>();
     private readonly programChanges = new Subject<string>();
 
     private readonly ended = new Subject<string>();
@@ -118,9 +126,16 @@ export class WorkerSupervisor {
         return this.isRunning(unitId) || [...this.ownRuns].some((worker) => worker.unitId === unitId);
     }
 
-    /** Trusted-Shell-only runtime error log (never auto-returned to LLM). */
+    /**
+     * What went wrong in the version in use. An update may have fixed what went wrong before it. For the
+     * Trusted Shell only, and never returned to an agent by itself.
+     */
     getGatedErrors(unitId: string): GatedErrorEntry[] {
-        return (this.errorLogs.get(unitId) ?? []).map((e) => structuredClone(e));
+        const current = this.gate.getUnit(unitId)?.slot.current;
+        return (this.errorLogs.get(unitId) ?? [])
+            // While a unit is paused, no version is in use
+            .filter(({ version }) => !current || version === current.key)
+            .map(({ entry }) => ({ ...entry }));
     }
 
     /**
@@ -141,8 +156,8 @@ export class WorkerSupervisor {
         this.errorLogs.delete(unitId);
     }
 
-    /** Starts the run that all share. */
-    start(unitId: string, bundledCode: string): void {
+    /** Starts the run that all share. `agentStart` is set if an agent switched it on. */
+    start(unitId: string, bundledCode: string, agentStart?: AgentStart): void {
         const unit = this.gate.getUnit(unitId);
         if (unit?.active?.manifest.runs !== "background") {
             throw new Error(`"${unitId}" has no approved version that runs in the background`);
@@ -152,7 +167,8 @@ export class WorkerSupervisor {
         }
 
         const output = new ReplaySubject<unknown>(KEPT_VALUES);
-        const worker = this.launch(unit.slot, bundledCode, this.gate.calls.openSession(unitId), output);
+        const session = this.gate.calls.openSession(unitId, undefined, undefined, agentStart);
+        const worker = this.launch(unit.slot, bundledCode, session, output);
         this.workers.set(unitId, worker);
         this.outputOf(unitId).next(output);
         unit.lifecycle = "running";
@@ -266,6 +282,7 @@ export class WorkerSupervisor {
 
         const worker: RunningWorker = {
             unitId,
+            version: slot.current?.key ?? null,
             origin,
             sessionId: session.id,
             slot,
@@ -291,13 +308,13 @@ export class WorkerSupervisor {
         proc.stderr.on("data", (chunk: Buffer) => {
             const msg = chunk.toString("utf8").trim();
             if (msg.length > 0) {
-                this.recordError(unitId, "stderr", msg);
+                this.recordError(worker, "stderr", msg);
             }
         });
 
         // A write to a program that just ended must not take the daemon down
         proc.stdin.on("error", () => {});
-        proc.on("error", (err) => this.recordError(unitId, "stderr", `Deno could not start: ${err.message}`));
+        proc.on("error", (err) => this.recordError(worker, "stderr", `Deno could not start: ${err.message}`));
 
         // Not "exit": the last lines it wrote may still be unread then
         proc.on("close", (code) => {
@@ -362,12 +379,12 @@ export class WorkerSupervisor {
     }
 
     private recordError(
-        unitId: string,
+        { unitId, version }: RunningWorker,
         source: GatedErrorEntry["source"],
         message: string,
     ): void {
         const list = this.errorLogs.get(unitId) ?? [];
-        list.push({ unit_id: unitId, source, message, at: Date.now() });
+        list.push({ version, entry: { unit_id: unitId, source, message, at: Date.now() } });
         if (list.length > 100) {
             list.shift();
         }
@@ -384,7 +401,7 @@ export class WorkerSupervisor {
             frame = decodeClientFrame(line);
         } catch (err) {
             this.recordError(
-                worker.unitId,
+                worker,
                 "protocol",
                 `Invalid message from the program: ${err instanceof Error ? err.message : String(err)}`,
             );
@@ -408,7 +425,7 @@ export class WorkerSupervisor {
                 if (ok) {
                     worker.output.next(frame.value);
                 } else {
-                    this.recordError(worker.unitId, "output_validation", errors.join("; "));
+                    this.recordError(worker, "output_validation", errors.join("; "));
                 }
                 return;
             }

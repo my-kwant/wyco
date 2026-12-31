@@ -42,6 +42,12 @@ export default () => runs().pipe(
     map((text) => ({ text })),
 );`;
 
+/** Sets the light once, and goes on until it is switched off. */
+const FOCUS = `
+import { NEVER, concat, defer, retry } from "rxjs";
+import { color } from "@wyco/lighting";
+export default () => concat(defer(() => color({ to: "focus" })).pipe(retry({ delay: 50 })), NEVER);`;
+
 /** wyco with both programs, and a view that uses them and sets the light when the user presses something. */
 async function setup(t: TestContext) {
     const gate = new WycoGate();
@@ -75,6 +81,7 @@ async function setup(t: TestContext) {
     const manifests: Record<string, UnitManifest> = {
         cpu: program({ ...LIGHT, "host.load": {} }),
         build: program({ ...LIGHT, "ci.runs": {} }),
+        focus: program(LIGHT, { output: undefined }),
     };
     const submit = async (sources: Record<string, string>) => {
         const units = Object.fromEntries(Object.keys(sources).map((id) => [id, manifests[id]!]));
@@ -117,7 +124,7 @@ async function setup(t: TestContext) {
         const question = light.control.status().asking.find((other) => other.unit_id === unitId)!;
         assert.ok(light.control.answer(question.id, handover));
     };
-    return { ...light, load, build, runner, submit, follow, press, shows, stack, asked, answer, newPress: () => ++presses };
+    return { ...light, gate, load, build, runner, submit, follow, press, shows, stack, asked, answer, newPress: () => ++presses };
 }
 
 describe("Programs that share a light", { concurrency: 3 }, () => {
@@ -184,6 +191,59 @@ describe("Programs that share a light", { concurrency: 3 }, () => {
         await shows("movie");
         await new Promise((resolve) => setTimeout(resolve, 200));
         assert.deepEqual(asked(), []);
+    });
+
+    it("changes with each mode that an agent switches on, in any order", { timeout: 60_000 }, async (t) => {
+        const { load, runner, submit, shows, stack, asked, control } = await setup(t);
+        await submit({ focus: FOCUS });
+        await runner.switchOn("cpu", "unasked");
+        await shows("cpu 10");
+        await runner.switchOn("focus", "unasked");
+        await shows("focus");
+        assert.deepEqual(stack(), ["focus", "cpu"]);
+
+        // Both are on already
+        await runner.switchOn("cpu", "unasked");
+        await shows("cpu 10");
+        await runner.switchOn("focus", "unasked");
+        await shows("focus");
+        assert.deepEqual([stack()[0], asked()], ["focus", []]);
+
+        // Also if the user has taken the light from all of them
+        control.clear();
+        await shows("white");
+        await runner.switchOn("focus", "unasked");
+        await shows("focus");
+        await runner.switchOff("focus");
+        await shows("white");
+
+        load.next(30);
+        await runner.switchOn("cpu", "unasked");
+        await shows("cpu 30");
+        await runner.switchOff("cpu");
+        await shows("white");
+        assert.deepEqual(stack(), []);
+    });
+
+    it("doesn't start a program over that has what it needs", { timeout: 60_000 }, async (t) => {
+        const { gate, runner, build, shows, asked } = await setup(t);
+        const starts = (unitId: string) =>
+            gate.audit.list().filter(({ action, actor_id: id }) => action === "start" && id === unitId).length;
+        await runner.switchOn("cpu", "unasked");
+        await shows("cpu 10");
+        await runner.switchOn("cpu", "unasked");
+        await runner.switchOn("build", "unasked");
+        await runner.switchOn("build", "unasked");
+        assert.deepEqual([starts("cpu"), starts("build")], [1, 1]);
+
+        // The user's own switch leaves it to the question
+        await runner.switchOff("build");
+        await runner.switchOn("build");
+        build.next("running");
+        await until(() => asked().includes("build"), "the question");
+        await runner.switchOn("build");
+        assert.equal(starts("build"), 2);
+        await shows("cpu 10");
     });
 
     it("stays as the user sets it during a build", { timeout: 60_000 }, async (t) => {

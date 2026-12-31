@@ -7,6 +7,7 @@ import type { UnitRecord } from "../gate/gate.js";
 import { strictestEffect } from "../sources/registry.js";
 import { codeInUse } from "../units/code.js";
 import type { RunnableRevision } from "../units/slots.js";
+import { callStatus } from "./answers.js";
 import { requesterOf } from "./auth.js";
 import { newRoutes, type DaemonRoutes, type RouteContext } from "./context.js";
 
@@ -46,6 +47,13 @@ const TrialSchema = z.object({
 });
 
 const OpenSchema = z.object({ input: InputSchema.optional(), session_id: z.unknown() });
+
+/** `session_id` is what the agent calls itself. */
+const SwitchSchema = z.object({
+    on: z.boolean(),
+    purpose: z.string().default(""),
+    session_id: z.string().min(1).default("agent"),
+});
 
 /** Tells the agent whose turn it is when a unit has never been approved. */
 function whyNotApproved(record: UnitRecord): { status: string; message: string } {
@@ -305,7 +313,7 @@ export function unitRoutes({
             return c.json({ ok: false, unit_id: unitId, lifecycle: record.lifecycle, ...reason }, 403);
         }
         if (record.active.manifest.runs !== "screen") {
-            const message = "It runs in the background. The user can switch it on in the list on the left of the shell";
+            const message = "It runs in the background and has no view. wyco.switch_unit switches it on";
             return c.json({ status: "error", code: "NO_VIEW", message }, 400);
         }
 
@@ -351,6 +359,17 @@ export function unitRoutes({
     routes.post("/units/:id/stop", async (c) => {
         await programs.switchOff(c.req.param("id"));
         return c.json({ ok: true });
+    });
+
+    /** For agents. The user has to allow it, unless they let agents do this without asking for now. */
+    routes.post("/units/:id/switch", async (c) => {
+        const parsed = SwitchSchema.safeParse(await c.req.json());
+        if (!parsed.success) {
+            return c.json({ error: parsed.error.message }, 400);
+        }
+        const { on, purpose, session_id: actorId } = parsed.data;
+        const result = gate.switching.request({ unitId: c.req.param("id"), on, purpose, actorId });
+        return c.json(result, callStatus(result.status, 202));
     });
 
     routes.get("/units/:id/status", (c) => {

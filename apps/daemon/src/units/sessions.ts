@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
-import type { ReportedPress } from "@wyco/core/shell";
+import { runsPerCall, type ReportedPress } from "@wyco/core/shell";
 import { filter, take, type Subscription } from "rxjs";
-import { nextMoment, pressNow, type Caller, type Press, type Session, type Use } from "./caller.js";
+import { nextMoment, pressNow, type AgentStart, type Caller, type Press, type Session, type Use } from "./caller.js";
 import type { SlotProvider } from "./slots.js";
 
 export class SessionError extends Error {
@@ -69,6 +69,7 @@ export class SessionRegistry {
             id,
             unitId: slot.unitId,
             runs: active.manifest.runs,
+            answersAgent: !caller && runsPerCall(active.manifest),
             ended: ending.signal,
             slot,
             callerId: caller?.id ?? null,
@@ -92,13 +93,13 @@ export class SessionRegistry {
             return null;
         }
 
-        const { unitId, runs, ended, callerId, press } = session;
+        const { unitId, runs, answersAgent, ended, callerId, press } = session;
         const caller = callerId === null ? null : this.find(callerId);
         if (callerId !== null && !caller) {
             return null;
         }
         const users = () => (runs === "background" && !caller ? this.usersOf(unitId) : []);
-        return { id, unitId, runs, ended, revisionId: current.revisionId, press, caller, users };
+        return { id, unitId, runs, answersAgent, ended, revisionId: current.revisionId, press, caller, users };
     }
 
     /** Notes that a run follows the program that all share. Call what this returns once it leaves. */
@@ -115,6 +116,11 @@ export class SessionRegistry {
         if (session && number > (session.press?.number ?? 0)) {
             session.press = { number, ...pressNow(msAgo) };
         }
+    }
+
+    /** Notes that an agent started this run. Nobody can press anything in it. */
+    noteAgentStart(id: string, agentStart: AgentStart): void {
+        this.sessions.get(id)!.press = { number: 1, ...pressNow(0, agentStart === "unasked") };
     }
 
     end(id: string): void {

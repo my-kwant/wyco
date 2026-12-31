@@ -23,6 +23,8 @@ export type Handover = z.infer<typeof HandoverSchema>;
 const ONE_HOUR_MS = 60 * 60_000;
 /** Not all at once, because timers stand still while the computer sleeps. */
 const LONGEST_WAIT_MS = 30_000;
+/** Apps wait while the device is saved or restored, so the user should soon hear why. */
+const SLOW_MS = 2000;
 
 /** What the shell shows of a device. */
 export interface DeviceStatus {
@@ -30,7 +32,7 @@ export interface DeviceStatus {
     name: string;
     /**
      * The apps that use it, without those that have ended. The first one is in control, and the others go on in
-     * this order. `unit_id` is null for what an agent changed. Empty while the device is locked.
+     * this order. `unit_id` is null for what an agent changed without a unit. Empty while the device is locked.
      */
     stack: Array<{ id: string; unit_id: string | null; until: number | null }>;
     /** The runs that the user still has to answer about. */
@@ -42,6 +44,8 @@ export interface DeviceStatus {
     refused: string[];
     /** Set while the user has locked it. */
     locked: Lock | null;
+    /** Why it doesn't respond, as far as wyco knows. Null once it did again. */
+    problem: string | null;
     priorities: readonly Priority[];
 }
 
@@ -54,9 +58,11 @@ interface Question {
 /** One place in the stack of those that use the device. */
 interface Place {
     readonly id: string;
-    /** Null for what an agent changed: there is no run that could end. */
+    /** Null for what an agent changed without a unit. */
     readonly unitId: string | null;
-    /** An open view, or a program that all share. Null once it ended. The next run of the unit gets the place. */
+    /** An agent made this change with a single call. So it stays, although nothing runs for it any more. */
+    readonly isByAgent: boolean;
+    /** An open view or a program. Null once it ended. The next run of the unit gets the place. */
     run: Caller | null;
     /** Set if the user pressed something in `run` to use this program. The place ends with that use. */
     readonly program: Caller | null;
@@ -105,13 +111,14 @@ interface Listener {
 /**
  * Lets one run at a time change a device. Those that use it are a stack, and the last one is in control:
  * - The first run that makes a change has it. Everything that it uses meanwhile may change the device as well.
- * - A view in which the user presses something goes on top at once.
+ * - A view in which the user presses something goes on top at once. So does a program that an agent starts.
+ * - What an agent changes with a single call stays on top, although nothing runs for it any more.
  * - Any other run is refused, and wyco asks the user. It goes on top if they agree, until it is done. Otherwise
  *   it goes to the bottom, waits until all others are done, and isn't asked about again.
  * - Once a run ends, or says that it is done, the next one goes on, with the device as that one had left it.
  * - The user can drop the runs above another one, or all of them. Those stay out until the user presses
  *   something there, or they start again.
- * - Nobody has it for as long as the user has locked it. Only what they press counts then.
+ * - Nobody has it for as long as the user has locked it. Only what they press or allow counts then.
  *
  * This is about whose turn it is. What a unit may do at all is up to its approval, and nothing here adds to
  * that.
@@ -143,6 +150,8 @@ export class DeviceControl {
     private timer?: NodeJS.Timeout;
     /** Saving and restoring, one after the other. */
     private work: Promise<unknown> = Promise.resolve();
+    /** Why the device didn't respond the last time. */
+    private problem: string | null = null;
 
     constructor(
         readonly source: string,
@@ -173,6 +182,7 @@ export class DeviceControl {
             asking: [...this.questions.values()].map(({ id, unit_id, since }) => ({ id, unit_id, since })),
             refused: this.refusedUnits(),
             locked,
+            problem: this.problem,
             priorities: this.choices.of(source).priorities,
         };
     }
@@ -185,7 +195,7 @@ export class DeviceControl {
         if (!run) {
             return this.admitAgent(press);
         }
-        if (press && press.moment > this.lastDecision) {
+        if (press && this.counts(press)) {
             this.take(run, press);
             return true;
         }
@@ -203,7 +213,7 @@ export class DeviceControl {
             const listener: Listener = { run, subscriber, isInControl: false };
             this.listeners.push(listener);
             subscriber.next(false);
-            if (press && press.moment > this.lastDecision) {
+            if (press && this.counts(press)) {
                 this.take(run, press);
             } else {
                 this.settle();
@@ -219,7 +229,7 @@ export class DeviceControl {
 
     /** The user pressed something in a view. If that waits for the device, it gets it now. */
     press(run: Caller, press: Press): void {
-        if (this.isFollowedBy(run) && !this.isInControl(run) && press.moment > this.lastDecision) {
+        if (this.isFollowedBy(run) && !this.isInControl(run) && this.counts(press)) {
             this.take(run, press);
         }
     }
@@ -229,9 +239,22 @@ export class DeviceControl {
         this.settle();
     }
 
+    /** Whether a unit uses the device or wants to, and another one has it. Also while the user has locked it. */
+    isWaitedForBy(unitId: string): boolean {
+        const { stack, asking, refused } = this.status();
+        const [first, ...others] = stack;
+        const waiting = [...others, ...asking].map(({ unit_id }) => unit_id);
+        return first?.unit_id !== unitId && [...waiting, ...refused].includes(unitId);
+    }
+
     /** Resolves once a change can't be undone any more by what is still being saved or restored. */
     async ready(): Promise<void> {
         await this.work;
+    }
+
+    /** A change went through, so the device responds. */
+    responded(): void {
+        this.report(null);
     }
 
     /** What the user says to a run that wants the device. False if it doesn't any more. */
@@ -319,7 +342,12 @@ export class DeviceControl {
     }
 
     private isOver(place: Place): boolean {
-        return this.isDone(place) || (place.unitId !== null && !place.run);
+        return this.isDone(place) || (!place.run && !place.isByAgent);
+    }
+
+    /** Whether nothing came after this press that decides who has the device. */
+    private counts({ moment, isUnasked }: Press): boolean {
+        return moment > this.lastDecision && !(isUnasked && this.locked);
     }
 
     /** Whether a run has this place, or works for the one that has it. */
@@ -340,14 +368,14 @@ export class DeviceControl {
         return [...new Set(refused.map(({ unitId }) => unitId))];
     }
 
-    /** An agent has no run. While apps wait for their turn, what it changed gets a place, so that it stays. */
+    /** The call has no run. While apps wait for their turn, what it changed gets a place, so that it stays. */
     private admitAgent(press: Press | null): boolean {
         if (!press) {
             return !(this.locked || this.top);
         }
         this.lastDecision = press.moment;
-        if (this.top?.run) {
-            this.places.push(this.newPlace(null, { stays: true, before: this.found() }));
+        if (this.top) {
+            this.putOnTop(null, { press });
         }
         this.settle();
         return true;
@@ -396,7 +424,7 @@ export class DeviceControl {
 
     /** By whom a run is used because the user pressed something, if nothing else came after that. */
     private pressedUse(run: Caller): Use | undefined {
-        return usesOf(run).find(({ press }) => press !== null && press.moment > this.lastDecision);
+        return usesOf(run).find(({ press }) => press !== null && this.counts(press));
     }
 
     /**
@@ -433,9 +461,16 @@ export class DeviceControl {
         this.settle();
     }
 
-    /** An app has only one place, and another one above that for a program that it uses. */
-    private putOnTop(run: Caller, { press = null, program = null, until = null }: Reason = {}): void {
-        const isOwn = (place: Place) => !program && place.run?.id === run.id;
+    /**
+     * An app has only one place, and another one above that for a program that it uses. Agents have one for all
+     * that they changed with single calls.
+     */
+    private putOnTop(run: Caller | null, { press = null, program = null, until = null }: Reason = {}): void {
+        const isByAgent = !run || run.answersAgent;
+        // A program that was switched on sets the device only for as long as it runs
+        const isLasting = !run || ((run.runs === "screen" || isByAgent) && !this.isFollowedBy(run));
+        const isOwn = ({ run: holder, isByAgent: isAgents }: Place) =>
+            !program && (holder ? holder.id === run?.id : isByAgent && isAgents);
         const own = this.places.splice(this.places.findLastIndex((place) => !isOwn(place)) + 1);
         for (const place of this.places.filter(isOwn)) {
             place.isDone = true;
@@ -443,16 +478,19 @@ export class DeviceControl {
 
         const place = this.newPlace(run, {
             program,
+            isByAgent,
             since: press?.moment ?? nextMoment(),
             isPressed: press !== null,
-            stays: press !== null && !program && !this.isFollowedBy(run),
+            stays: press !== null && !program && isLasting,
             before: own.length > 0 ? own[0]!.before : this.found(),
             until,
         });
         takeOver(place, own);
         this.places.push(place);
-        this.stopAsking(run);
-        this.watch(run);
+        if (run) {
+            this.stopAsking(run);
+            this.watch(run);
+        }
     }
 
     private putAtBottom(run: Caller): void {
@@ -463,6 +501,7 @@ export class DeviceControl {
         return {
             id: crypto.randomUUID(),
             unitId: run?.unitId ?? null,
+            isByAgent: false,
             run,
             program: null,
             since: nextMoment(),
@@ -547,29 +586,48 @@ export class DeviceControl {
     }
 
     private save(): Promise<unknown> {
-        return this.inOrder("save", () => this.device.save());
+        return this.inOrder(() => this.reach("save", () => this.device.save()));
     }
 
     private restore(before: Promise<unknown> | null): void {
         if (!before) {
             return;
         }
-        void this.inOrder("restore", async () => {
+        void this.inOrder(async () => {
             const saved = await before;
             if (saved !== undefined) {
-                await this.device.restore(saved);
+                await this.reach("restore", () => this.device.restore(saved));
             }
         });
     }
 
+    private inOrder(task: () => Promise<unknown>): Promise<unknown> {
+        this.work = this.work.then(task);
+        return this.work;
+    }
+
     /** One that fails must not keep a run waiting for good, and only costs the user the old state. */
-    private inOrder(what: string, task: () => Promise<unknown>): Promise<unknown> {
-        const done = this.work.then(task).catch((err: unknown) => {
+    private async reach(what: string, task: () => Promise<unknown>): Promise<unknown> {
+        const slow = setTimeout(() => this.report("wyco is still waiting for an answer"), SLOW_MS);
+        try {
+            const result = await task();
+            this.report(null);
+            return result;
+        } catch (err) {
             const reason = err instanceof Error ? err.message : String(err);
             console.error(`wyco: could not ${what} the state of "${this.source}": ${reason}`);
-        });
-        this.work = done;
-        return done;
+            this.report(reason);
+            return undefined;
+        } finally {
+            clearTimeout(slow);
+        }
+    }
+
+    private report(problem: string | null): void {
+        if (this.problem !== problem) {
+            this.problem = problem;
+            this.changed.next();
+        }
     }
 
     /** Those that had the device go on, and what the user locked is what they go back to. */
@@ -589,7 +647,7 @@ export class DeviceControl {
     private tidy(): void {
         const isRunning = (place: Place) => !this.isOver(place);
         // What an agent changed needs no place once no app is left that could change it
-        const goesOn = this.places.some((place) => place.unitId !== null && isRunning(place));
+        const goesOn = this.places.some((place) => place.run !== null && isRunning(place));
         const end = goesOn ? this.places.findLastIndex(isRunning) + 1 : 0;
         if (end < this.places.length) {
             this.cut(end);

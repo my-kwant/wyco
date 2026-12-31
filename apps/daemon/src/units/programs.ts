@@ -14,8 +14,9 @@ import {
     type Observable,
 } from "rxjs";
 import { UnitCallError } from "../gate/calls.js";
+import type { ProgramSwitch } from "../gate/agent-switching.js";
 import type { WycoGate } from "../gate/gate.js";
-import type { Caller } from "./caller.js";
+import type { AgentStart, Caller } from "./caller.js";
 import { codeInUse } from "./code.js";
 import type { SlotProvider } from "./slots.js";
 import type { WorkerSupervisor } from "./supervisor.js";
@@ -29,12 +30,13 @@ function isPerCall({ active }: SlotProvider): boolean {
 }
 
 /**
- * Runs the units in the background: those that the user switched on, and those that somebody uses. Most
- * have one run for all, and those that take an input or give one answer have one for each call. Keeps each on the version in use, by following its slot. An update never switches one on. One that
- * was switched on and stops because it is paused starts again only if it goes on as it was.
+ * Runs the units in the background: those that the user or an agent switched on, and those that somebody
+ * uses. Most have one run for all, and those that take an input or give one answer have one for each call.
+ * Keeps each on the version in use, by following its slot. An update never switches one on. One that was
+ * switched on and stops because it is paused starts again only if it goes on as it was.
  */
-export class ProgramRunner {
-    /** The version of each unit that the user switched on. */
+export class ProgramRunner implements ProgramSwitch {
+    /** The version of each unit that is switched on. */
     private readonly switchedOn = new Map<string, string>();
 
     /** How many calls follow each unit. */
@@ -57,6 +59,7 @@ export class ProgramRunner {
                 return isPerCall(slot) ? this.runFor(slot, input, caller) : this.follow(unitId);
             }),
         );
+        gate.switching.switchWith(this);
         gate.slots$.subscribe((slot) => {
             const { unitId } = slot;
             slot.current$.subscribe((current) => {
@@ -77,14 +80,20 @@ export class ProgramRunner {
         return this.switchedOn.has(unitId) && this.supervisor.isRunning(unitId);
     }
 
-    /** Runs a unit until the user switches it off. */
-    switchOn(unitId: string): Promise<void> {
+    /**
+     * Runs a unit until it is switched off. If an agent does this for one that runs already, but waits for
+     * something like the light, it starts over: it may have made its only change long ago.
+     */
+    switchOn(unitId: string, agentStart?: AgentStart): Promise<void> {
         return this.turns.run(unitId, async () => {
             const slot = this.slotOf(unitId);
             if (isPerCall(slot)) {
                 throw new Error(`"${unitId}" only runs when something uses it`);
             }
-            this.start(slot);
+            if (agentStart && this.waitsForDevice(unitId)) {
+                await this.stop(unitId);
+            }
+            this.start(slot, agentStart);
             this.switchedOn.set(unitId, this.started.get(unitId)!);
         });
     }
@@ -149,6 +158,10 @@ export class ProgramRunner {
         }
     }
 
+    private waitsForDevice(unitId: string): boolean {
+        return this.gate.registry.devices().some((device) => device.isWaitedForBy(unitId));
+    }
+
     private slotOf(unitId: string): SlotProvider {
         const slot = this.gate.getUnit(unitId)?.slot;
         if (!slot) {
@@ -158,7 +171,7 @@ export class ProgramRunner {
     }
 
     /** Leaves one that already runs as it is. */
-    private start(slot: SlotProvider): void {
+    private start(slot: SlotProvider, agentStart?: AgentStart): void {
         const { unitId } = slot;
         if (this.supervisor.isRunning(unitId)) {
             return;
@@ -167,7 +180,7 @@ export class ProgramRunner {
         if (!code) {
             throw new Error(`"${unitId}" has no approved version to run`);
         }
-        this.supervisor.start(unitId, code.bundle);
+        this.supervisor.start(unitId, code.bundle, agentStart);
         this.started.set(unitId, code.key);
     }
 
@@ -206,7 +219,7 @@ export class ProgramRunner {
         }
     }
 
-    /** On the new version if that runs now, and otherwise off: the user has not switched that one on. */
+    /** On the new version if that runs now, and otherwise off: nobody has switched that one on. */
     private keepSwitchedOn(unitId: string, key: string): void {
         if (this.supervisor.isRunning(unitId)) {
             this.switchedOn.set(unitId, key);

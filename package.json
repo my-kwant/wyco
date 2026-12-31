@@ -11,6 +11,7 @@
         "eval": "pnpm --filter @wyco/evals eval",
         "demo": "pnpm build && WYCO_CONFIG=examples/servers/wyco.yaml pnpm --filter @wyco/daemon start",
         "secret": "node apps/daemon/dist/secret.js",
+        "shell:open": "node apps/daemon/dist/open.js",
         "shell:pair": "pnpm --filter @wyco/daemon pair",
         "demo:qwen": "pnpm --filter @wyco/evals demo:qwen",
         "dev": "pnpm -r --parallel --if-present dev",

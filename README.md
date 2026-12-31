@@ -2,7 +2,7 @@
 
 > _"with your consent, obviously"_ — a local-first consent boundary and persistent software layer for AI agents.
 
-See [docs/design.md](docs/design.md) for the locked v1 architecture specification: the consent boundary, disclosure tiers, input constraints, two-layer `Signal<T>` / vanilla RxJS+React runtime, agent release policy, information-flow rules, and NAS Demo roadmap. [docs/remodel.md](docs/remodel.md) says where it is going: apps made of units that can use each other.
+See [docs/concepts.md](docs/concepts.md) for a quick conceptual guide mapping wyco's terms onto established security and systems models (DIFC, ocaps, microkernels, trusted path), [docs/design.md](docs/design.md) for the locked v1 architecture specification, and [docs/remodel.md](docs/remodel.md) for where it is going: apps made of units that can use each other.
 
 ## Workspace Layout
 
@@ -12,6 +12,7 @@ wyco/
 ├── pnpm-workspace.yaml   # Workspace globs: apps/*, packages/*
 ├── tsconfig.base.json    # Shared strict ESM TypeScript config
 ├── docs/
+│   ├── concepts.md       # How wyco's ontology maps to DIFC, ocaps, microkernels and trusted path
 │   ├── current-state.md  # What the code does today, and where it pulls against itself
 │   ├── design.md         # Locked v1 architecture specification
 │   └── remodel.md        # Units, environments and runs: what is being built now, with measurements
@@ -133,6 +134,40 @@ pnpm shell:pair
 
 Then try the **Desk** example (live weather and this computer's load) or the **Home NAS** example (a mock NAS with a background program).
 
+## Opening the Shell in Its Own Window
+
+For private data, open the shell with this instead of the link:
+
+```sh
+pnpm shell:open
+```
+
+It opens a window of Chrome or Chromium that reaches wyco and nothing else, and signs it in. In an ordinary browser window, the code of a view can send data to the internet without asking you. The page can't prevent that, because its rules don't cover WebRTC (made for calls) or connections that a browser opens in advance. Only the browser itself can.
+
+If you look at wyco from another computer, `pnpm shell:open --print` shows the command to run there, for Linux, macOS and Windows. It expects a tunnel to wyco.
+
+- The window has a browser profile of its own, in `~/.wyco/shell-window`, or `.wyco-shell-window` in your home folder on another computer. So your other Chrome windows stay as they are.
+- Links to other sites don't open in it.
+- An ordinary window still works, without this protection. wyco can't tell you which one you are in.
+
+## Connecting an Agent
+
+Any agent that can use MCP servers can build apps, with wyco's own MCP server, `apps/mcp-server/dist/index.js`. For Claude Code, after `pnpm build` in this folder:
+
+```sh
+claude mcp add --scope user wyco -- node "$PWD/apps/mcp-server/dist/index.js"
+```
+
+Other harnesses take the same as a configuration, with the full path:
+
+```json
+{ "mcpServers": { "wyco": { "command": "node", "args": ["/path/to/wyco/apps/mcp-server/dist/index.js"] } } }
+```
+
+Start a new session after that, and ask for something, such as "Build me an app that shows the load of this computer". wyco asks you in the shell before the app runs. If no daemon is running, the MCP server starts one in the background, and `pnpm shell:pair` prints a link to its shell.
+
+The agent runs as you here, so it could read wyco's keys. See [Two Machines](#recommended-setup-two-machines) for a setup where it can't.
+
 ## Adding a Source
 
 Every source is an MCP server listed in `wyco.yaml`. `@wyco/sdk` adds labels, effects and disclosure tiers:
@@ -242,6 +277,7 @@ An app is made of **units**. Each is one piece of code with a manifest that list
 - **Messages to your inbox** need `core.notify` in a unit's list, like any other access.
 - **One app at a time changes the light,** or anything else whose source says so. If another one wants to, wyco asks you, and you can lend it the light until it's done, for an hour, or always. What you press in a view goes first. The inbox lists the apps that use the light in their order, and lets you drop some or all of them. With the lock next to it, no app changes the light for 1 hour, 3 hours, or until you unlock it.
 - **An agent can call a unit too,** if it gives an answer. If the unit can read private data, you see the answer first, and the agent doesn't even hear whether the call worked.
+- **An agent can switch a background unit on and off,** with `wyco.switch_unit`. So you can ask for a mode, such as one that shows the load of your computer on the light while you play. wyco asks you each time, unless you choose "Let agents start apps" at the bottom left of the shell: for 15 minutes, 1 hour, or until wyco stops. That saves only this question, and all else still asks.
 - Units that need each other are approved with one click. If something a unit uses changes or is removed, the unit pauses.
 
 Agents are told what a unit can be, and where it appears, when they connect. Once a plan is accepted, `wyco.plan_units` answers with a `guide` for each unit, and `wyco.get_unit` does the same for an existing one. The rules for views are in [`packages/core/src/view.ts`](packages/core/src/view.ts), and everything else is in [`apps/mcp-server/src/guidance.ts`](apps/mcp-server/src/guidance.ts).
@@ -323,7 +359,7 @@ wyco controls what apps can do. It can't control an agent that runs as your user
 1. **Run wyco on a machine that the agent can't log in to.** Your keys, sources and approvals stay there. A virtual machine for the agent works too, if it shares no folders with the host. Don't put wyco in the virtual machine instead, because the host can read its disk.
 2. **Open the tunnel from the wyco machine,** for example with `ssh -R`, and forward only wyco's port. wyco itself stays on `127.0.0.1`. The tunnel has to end on `127.0.0.1` too, because wyco refuses other host names.
 3. **Give the agent's harness only the agent token.** wyco's MCP server runs on the agent's machine, with the content of `~/.wyco/agent-token` in `WYCO_AGENT_TOKEN`. Also set `WYCO_NO_AUTOSTART=1`, or it starts a second wyco there when the tunnel is down. If the tunnel ends on another port than 3000, set `WYCO_DAEMON_URL`. Never copy `~/.wyco/shell-token` or a pairing link to that machine.
-4. **Open the Trusted Shell on a machine that the agent can't log in to,** such as the wyco machine. Whoever can use the browser that you paired can approve apps.
+4. **Open the Trusted Shell on a machine that the agent can't log in to,** such as the wyco machine, and [in its own window](#opening-the-shell-in-its-own-window). Whoever can use the browser that you paired can approve apps.
 5. **Block the agent's machine from your private devices,** such as the NAS or the light. Otherwise the agent can go around wyco.
 
 The tunnel is then the agent's only way in to your private data. It is not the only way out, because the agent still has the internet. So what you release to an agent can go anywhere.

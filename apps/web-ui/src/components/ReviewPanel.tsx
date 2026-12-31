@@ -1,7 +1,14 @@
 import type { AskReason, CapabilityDescriptor } from "@wyco/core";
 import { runsPerCall, unitTitle } from "@wyco/core/shell";
 import { useEffect, useState } from "react";
-import { approveUnits, declineUpdates, fetchWaitingCode, startUnit, type UnitSummary } from "../api.js";
+import {
+    approveUnits,
+    declineUpdates,
+    fetchWaitingCode,
+    startUnit,
+    type DeviceStatus,
+    type UnitSummary,
+} from "../api.js";
 import {
     asksOnlyAboutCode,
     isNewCode,
@@ -11,6 +18,7 @@ import {
     quoted,
     reveal,
     sinceRead,
+    startsOnceAllowed,
     withUnasked,
 } from "../describe.js";
 import { AskTable } from "./AskTable.js";
@@ -150,6 +158,7 @@ export function ReviewPanel({
     opened,
     latest,
     catalogue,
+    devices,
     onDone,
     onClose,
 }: {
@@ -158,6 +167,7 @@ export function ReviewPanel({
     /** The units as they are now, or undefined if nothing about them waits any more. */
     latest: UnitSummary[] | undefined;
     catalogue: ReadonlyMap<string, CapabilityDescriptor>;
+    devices: DeviceStatus[];
     /** Called after the daemon accepted the decision, with the view to open, if there is one. */
     onDone: (view: UnitSummary | null) => Promise<void>;
     onClose: () => void;
@@ -166,7 +176,7 @@ export function ReviewPanel({
     const [read, setRead] = useState(opened);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
-    /** What the user said about each program. Nothing runs one that no other unit uses, so it starts on. */
+    /** Which programs the user wants to keep running, where they said so. */
     const [keep, setKeep] = useState<Record<string, boolean>>({});
     /** What they don't want to be asked about, where that isn't what they chose before. */
     const [chosen, setChosen] = useState<Record<string, AskReason[]>>({});
@@ -174,8 +184,7 @@ export function ReviewPanel({
     const since = sinceRead(read, latest);
     const review = since === "same" && latest ? latest : read;
     const main = mainOf(review);
-    const keepsRunning = ({ id }: UnitSummary) =>
-        keep[id] ?? !review.some(({ manifest }) => id in manifest.uses);
+    const keepsRunning = (unit: UnitSummary) => keep[unit.id] ?? startsOnceAllowed(unit, review, devices);
     const unaskedIn = ({ id, unasked }: UnitSummary) => chosen[id] ?? unasked;
     const view = main.manifest.runs === "screen" ? main : null;
 

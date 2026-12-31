@@ -14,7 +14,7 @@ import {
     lineReader,
     parseMessage,
 } from "../dist/index.js";
-import { unitTitle } from "../dist/shell.js";
+import { readableName, unitTitle } from "../dist/shell.js";
 
 describe("CapabilityDescriptorSchema & capabilityExportName", () => {
     it("accepts a valid NAS shares.list capability with ordered tiers", () => {
@@ -119,8 +119,31 @@ describe("UnitManifestSchema", () => {
 
     it("makes a title from the ID", () => {
         assert.equal(unitTitle("hot-shares"), "Hot shares");
-        assert.equal(unitTitle("nas_control_panel"), "Nas control panel");
-        assert.equal(unitTitle("hotShares2"), "Hot Shares2");
+        assert.equal(unitTitle("nas_control_panel"), "NAS control panel");
+        assert.equal(unitTitle("home-nas"), "Home NAS");
+        assert.equal(unitTitle("hotShares2"), "Hot shares2");
+        assert.equal(unitTitle("tvRemote"), "TV remote");
+    });
+
+    it("spells the words of a name as people do", () => {
+        const names = {
+            usedGiB: "used GiB",
+            total_gib: "total GiB",
+            clockGHz: "clock GHz",
+            usedKWh: "used kWh",
+            energy_kWh: "energy kWh",
+            cpuTemp: "CPU temp",
+            externalIP: "external IP",
+            // Neither of these is about a TV or an ID
+            tvoc: "tvoc",
+            idle: "idle",
+            // Nothing gets lost, because this also names what a unit gets to see
+            größe: "größe",
+            "a$b c": "a$b c",
+        };
+        for (const [name, readable] of Object.entries(names)) {
+            assert.equal(readableName(name), readable);
+        }
     });
 });
 

@@ -105,6 +105,7 @@ ul,ol{padding-inline-start:20px;margin:0 0 12px}
  * - sandbox="allow-scripts" (opaque null origin; NO allow-same-origin/allow-popups/allow-top-navigation)
  * - The shell page's own `frame-src 'none'` stops the view navigating its frame to a URL.
  * - CSP default-src 'none' blocks fetch, WebSocket, <img>, <link>, CSS url(), and <form> egress.
+ * - No policy stops WebRTC, `preconnect` or DNS lookups. Only the browser can: `noNetwork` in the daemon.
  * - Dedicated MessageChannel port transferred from Trusted Shell tells for certain which view a call comes from.
  */
 export const VIEW_SRCDOC = `<!doctype html>

@@ -21,7 +21,13 @@ export const AskReasonSchema = z.enum([
 export type AskReason = z.infer<typeof AskReasonSchema>;
 
 /** What a caller is asking the user to decide. */
-export const ApprovalKindSchema = z.enum(["agent_call", "unit_call", "input"]);
+export const ApprovalKindSchema = z.enum([
+    "agent_call",
+    "unit_call",
+    "input",
+    /** An agent wants to switch a program on or off. */
+    "switch",
+]);
 export type ApprovalKind = z.infer<typeof ApprovalKindSchema>;
 
 /**
@@ -58,7 +64,7 @@ export const ApprovalRequestSchema = z
         kind: ApprovalKindSchema,
         status: ApprovalStatusSchema,
         required: z.enum(["none", "per_invocation", "typed_confirm"]),
-        /** Capability ID, or the ID of the unit that gets a new input. Typed confirmation must match it. */
+        /** Capability ID, or the ID of the unit that gets a new input or is switched. Typed confirmation must match it. */
         target: z.string().min(1),
         disclosure_tier_id: z.string().min(1).optional(),
         channel: CallerChannelSchema.optional(),

@@ -178,7 +178,7 @@ export function Inbox({
                             key={`${r.id}:${r.status}`}
                             req={r}
                             caps={caps}
-                            unitName={r.kind === "input" ? unitTitle(r.target) : undefined}
+                            unitName={r.kind === "input" || r.kind === "switch" ? unitTitle(r.target) : undefined}
                             onDecided={onDecided}
                         />
                     ),

@@ -57,7 +57,7 @@ const SUBMISSION_PROPERTIES = {
     sample_data: {
         type: "object",
         description:
-            "Optional made-up values for the render check, by the ID of what the view uses: one result, or a list of values for a stream. Without it, values are made up from the schemas.",
+            "Optional made-up values for the render check, by the ID of what the view uses: one result, or a list of values for a stream. Those arrive within moments of each other, so a chart over time needs a time for each value that doesn't come from the clock. Without it, values are made up from the schemas.",
     },
 };
 
@@ -146,7 +146,7 @@ const CORE_MCP_TOOLS = [
     {
         name: "wyco.open_unit",
         description:
-            "Open and focus an already-approved view in the user's Trusted Shell, optionally with an updated input that matches its manifest.",
+            "Open and focus an already-approved view in the user's Trusted Shell, optionally with an updated input that matches its manifest. A new view opens by itself when the user approves it. If the shell isn't open anywhere, nothing appears, and the user has to open it first.",
         inputSchema: {
             type: "object",
             properties: {
@@ -154,6 +154,20 @@ const CORE_MCP_TOOLS = [
                 input: { type: "object", description: "Optional updated input for the view" },
             },
             required: ["unit_id"],
+        },
+    },
+    {
+        name: "wyco.switch_unit",
+        description:
+            "Switch an approved background unit on, so that it goes on without a view, or off. One that changes a device such as the light gets it at once, so don't switch off another one first. If one that is on waits for the device, switch it on again. The user decides about each switch: status 'awaiting_approval' comes with a request_id for wyco.collect, which answers 'released' once it is switched. They can let agents do this without asking for a while, with \"Let agents start apps\" at the bottom left of the shell. A unit that takes an input or gives a single answer has no switch: call it with wyco.invoke.",
+        inputSchema: {
+            type: "object",
+            properties: {
+                unit_id: { type: "string", description: "ID of an approved unit that runs in the background" },
+                on: { type: "boolean" },
+                purpose: { type: "string" },
+            },
+            required: ["unit_id", "on", "purpose"],
         },
     },
     {
@@ -220,6 +234,9 @@ function withGuide(body: Record<string, unknown>): Record<string, unknown> {
 
 type ByUnit = Record<string, Record<string, unknown>>;
 
+const ASK_THEN_COLLECT =
+    "Ask the user to decide in the Trusted Shell, then call wyco.collect with this request_id.";
+
 const KEPT =
     "wyco kept the refused code, so send only edits to it. If the code is right as it is, leave out source and edits, and send what was missing, such as sample_data or another unit.";
 
@@ -228,7 +245,7 @@ function nextStepFor(units: ByUnit, daemonUrl: string): string {
     const waiting = Object.keys(units).filter((id) => units[id].update !== "active");
     return waiting.length > 0
         ? `Ask the user to review and approve ${waiting.join(", ")} in the Trusted Shell at ${daemonUrl}/`
-        : "The units are updated and need no approval. Where the user has one open, it updates there too.";
+        : "The units are updated. The user has already allowed all that they use, so there is nothing to approve. Where the user has one open, it updates there too.";
 }
 
 /**
@@ -465,6 +482,8 @@ export class WycoMcpFrontend {
     private async dispatchTool(name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
         const shellUrl = { trusted_shell_url: `${this.daemonUrl}/` };
         const json = async (res: Response) => (await res.json()) as Record<string, unknown>;
+        const withNextStep = (body: Record<string, unknown>) =>
+            body.status === "awaiting_approval" ? { ...body, ...shellUrl, next_step: ASK_THEN_COLLECT } : body;
         const unitRoute = (suffix = "") =>
             `/units/${encodeURIComponent(String(args.unit_id ?? ""))}${suffix}`;
 
@@ -560,15 +579,13 @@ export class WycoMcpFrontend {
                         note: "Data streamed directly to the user's Trusted Shell (/view/json); 0 bytes returned to agent.",
                     };
                 }
-                if (body.status === "awaiting_approval") {
-                    return {
-                        ...body,
-                        ...shellUrl,
-                        next_step:
-                            "Ask the user to decide in the Trusted Shell, then call wyco.collect with this request_id.",
-                    };
-                }
-                return body;
+                return withNextStep(body);
+            }
+
+            case "wyco.switch_unit": {
+                const { on, purpose } = args;
+                const body = { session_id: this.sessionId, on, purpose };
+                return withNextStep(await json(await this.request(unitRoute("/switch"), body)));
             }
 
             case "wyco.collect": {

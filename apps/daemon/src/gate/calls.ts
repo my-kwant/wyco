@@ -32,7 +32,7 @@ import {
     timeout,
     type Observable,
 } from "rxjs";
-import { originOf, pressNow, type Caller, type Press, type Session } from "../units/caller.js";
+import { originOf, pressNow, type AgentStart, type Caller, type Press, type Session } from "../units/caller.js";
 import { SessionRegistry } from "../units/sessions.js";
 import type { RunnableRevision, SlotProvider } from "../units/slots.js";
 import {
@@ -218,7 +218,7 @@ function whyNotCallable(unitId: string, { active, slot }: CallingUnit): string {
     }
     return slot.pausedBy.length > 0
         ? `"${unitId}" is paused, because something it uses changed`
-        : `"${unitId}" has no output, so there is nothing to call it for`;
+        : `"${unitId}" has no output, so there is nothing to call it for. Switch it on with wyco.switch_unit instead`;
 }
 
 /** What a call changes, and not only reads from. */
@@ -272,15 +272,17 @@ export class CallGate {
 
     /**
      * Issues a session for the active revision. Pass the key of the version that will use it, to be
-     * refused if an update has replaced that one. A run for one call names its caller.
+     * refused if an update has replaced that one. A run for one call names its caller, and `agentStart`
+     * says that an agent switched the program on.
      */
-    openSession(unitId: string, key?: string, caller?: Caller): Session {
+    openSession(unitId: string, key?: string, caller?: Caller, agentStart?: AgentStart): Session {
         const { slot } = this.units.mustGetUnit(unitId);
         const session = this.sessions.open(slot, key, caller);
         const manifest = slot.active?.manifest;
-        if (!caller && manifest && runsPerCall(manifest)) {
-            // For an agent, which can only start one that changes something if the user has just allowed it
-            this.sessions.notePress(session.id, { number: 1, ms_ago: 0 });
+        // An agent's call can only change something if the user has just allowed it
+        const start = session.answersAgent ? "allowed" : agentStart;
+        if (start) {
+            this.sessions.noteAgentStart(session.id, start);
         }
         this.audit.record({
             actor: "unit",
@@ -778,7 +780,10 @@ export class CallGate {
         const sources = this.sourcesOf(use);
         const raw$ = defer(() => invoker(input, caller));
         const signal$ = (device ? defer(() => device.ready()).pipe(switchMap(() => raw$)) : raw$).pipe(
-            tap((raw) => checkAnswer?.(raw)),
+            tap((raw) => {
+                checkAnswer?.(raw);
+                device?.responded();
+            }),
             map((raw) => ({
                 value: use.shape === "fire" ? null : projectValue(raw, use.shows),
                 sources,

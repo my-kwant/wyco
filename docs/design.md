@@ -505,8 +505,17 @@ The original M7 grew to cover several projects. It is now split so that each mil
 | **M8.5: Combined Applications** | Larger apps made of smaller ones that share information | M8 |
 | **M9: Saved Copies** | One approved template used for many sets of data | M8 |
 | **M10: Send to Agent** | A way to hand an app's data back to an agent, on purpose | M8 |
+| **M11: Background Work** | Agents that schedule apps and report on their work, and questions that wait for the user | M8 |
 
-1.0 comes after M8, with the work listed under [What 1.0 Needs](#what-10-needs). M8.5 to M10 follow as 1.x. M8.5, M9 and M10 do not depend on each other. Parts that belong together are combined into one application (M8.5). Connecting separate applications stays an open question (M8).
+**From the remodel** (decided 2026-12-31): [remodel.md](remodel.md#when-to-stop-and-talk) ends after its step 3. M8 takes over its files and allowing a path, M8.5 its views inside views, and M10 its `for_agent`. The plans for these milestones are still from before the remodel, and have to be compared with its notes before each one starts.
+
+**M11 is only an outline.** It has the schedules, waiting questions and the hat from the remodel, and an inbox for agents:
+
+* **A task that an agent reports on** is one entry that it updates: working, needs you, done or failed, with progress and open issues kept apart. The agent sends facts, and the display chooses the look. So a light can show "finished, with issues open" as a bar that is 80% green, and no agent has to know that.
+* **The user can reply there,** and the agent collects the answer. A reply is never an approval, and an agent's words never look like a question from wyco.
+* **It comes after M8,** because an inbox has to remember. Before that, it would need storage of its own.
+
+1.0 comes after M8, with the work listed under [What 1.0 Needs](#what-10-needs). M8.5 to M11 follow as 1.x. M8.5, M9 and M10 do not depend on each other. Parts that belong together are combined into one application (M8.5). Connecting separate applications stays an open question (M8).
 
 Three decisions belong to an earlier milestone than the feature they serve, because changing them later would mean migrating stored records or private data:
 

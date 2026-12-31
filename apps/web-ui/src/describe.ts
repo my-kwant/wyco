@@ -8,12 +8,13 @@ import type {
     RevisionTrace,
     UnitManifest,
 } from "@wyco/core";
-import { confirmationMode, runsPerCall, unitTitle } from "@wyco/core/shell";
+import { confirmationMode, readableName, runsPerCall, unitTitle } from "@wyco/core/shell";
 import type {
     AccessOrigin,
     DevicePriority,
     DeviceRequest,
     DeviceStatus,
+    FreeSwitching,
     Handover,
     RevisionSummary,
     UnitAccess,
@@ -74,12 +75,19 @@ export function disclose(cap: CapabilityDescriptor | undefined, tierId = "full")
     };
 }
 
-/** "hours.windKmh" -> "hours › wind kmh" */
+/** Units that names in code can't contain, by what stands there instead. */
+const UNIT_SIGNS: readonly [RegExp, string][] = [
+    [/\b(temp|temperature) c$/, "$1 °C"],
+    [/\b(temp|temperature) f$/, "$1 °F"],
+    [/ pct$/, " %"],
+    [/ kmh$/, " km/h"],
+];
+
+/** "hours.windKmh" -> "hours › wind km/h" */
 export function humanField(path: string): string {
-    return path
-        .split(".")
-        .map((s) => s.replace(/([a-z\d])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ").toLowerCase())
-        .join(" › ");
+    const readable = (name: string) =>
+        UNIT_SIGNS.reduce((text, [end, sign]) => text.replace(end, sign), readableName(name));
+    return path.split(".").map(readable).join(" › ");
 }
 
 /**
@@ -409,13 +417,26 @@ export function whyClosed(unit: UnitSummary): string | null {
 
 /** The devices to show: those that an approved app can change, and those with something for the user to undo. */
 export function shownDevices(devices: readonly DeviceStatus[], units: Iterable<UnitSummary>): DeviceStatus[] {
-    const changed = [...units]
-        .flatMap((unit) => unit.approved_access ?? [])
-        .filter(({ effect }) => effect !== "none");
+    const access = [...units].flatMap((unit) => unit.approved_access ?? []);
     return devices.filter(
-        ({ source, locked, priorities }) =>
-            locked || priorities.length > 0 || changed.some(({ id }) => id.startsWith(`${source}.`)),
+        (device) => device.locked || device.priorities.length > 0 || canChange(access, device),
     );
+}
+
+const canChange = (access: readonly UnitAccess[], { source }: DeviceStatus) =>
+    access.some(({ id, effect }) => effect !== "none" && id.startsWith(`${source}.`));
+
+/**
+ * Whether a program that has no view starts as soon as the user allows it, unless they choose otherwise.
+ * If another unit in the review uses it, that one starts it. And a device such as the light only changes
+ * once somebody asks for it, or allowing two modes would start both.
+ */
+export function startsOnceAllowed(
+    { id, access }: UnitSummary,
+    review: readonly UnitSummary[],
+    devices: readonly DeviceStatus[],
+): boolean {
+    return !review.some(({ manifest }) => id in manifest.uses) && !devices.some((device) => canChange(access, device));
 }
 
 export interface DeviceQuestion extends DeviceRequest {
@@ -443,6 +464,11 @@ export function capitalized(text: string): string {
 const nameOfPlace = (unitId: string | null) => (unitId === null ? "An agent" : unitTitle(unitId));
 const timeLeft = (until: number | null, now: number) => (until === null ? "" : `, ${duration(until - now)} left`);
 
+/** How long agents may still start and stop apps without asking. */
+export function freeSwitchingLine({ until }: FreeSwitching, now = Date.now()): string {
+    return until === null ? "Until wyco stops" : `${duration(until - now)} left`;
+}
+
 /** Who may change a device now, and who goes on after that. */
 export function deviceLine({ name, stack, locked }: DeviceStatus, now = Date.now()): string {
     const device = capitalized(reveal(name));
@@ -457,8 +483,14 @@ export function deviceLine({ name, stack, locked }: DeviceStatus, now = Date.now
     return `${device}: ${top}${after.length > 0 ? `, ${after.join(" ")}` : ""}`;
 }
 
+/** Null while a device responds. */
+export function deviceProblem({ name, problem }: DeviceStatus): string | null {
+    return problem && `${capitalized(reveal(name))} isn't responding: ${reveal(problem)}`;
+}
+
 /** For the title of an app: whether it has a device, or why not. Null if it doesn't use it at the moment. */
-export function deviceLabel({ name, stack, asking, locked, refused }: DeviceStatus, unitId: string): string | null {
+export function deviceLabel(status: DeviceStatus, unitId: string): string | null {
+    const { name, stack, asking, locked, refused, problem } = status;
     const device = reveal(name);
     const isRefused = refused.includes(unitId);
     if (locked) {
@@ -468,6 +500,9 @@ export function deviceLabel({ name, stack, asking, locked, refused }: DeviceStat
         return `Asks for ${device}`;
     }
     const turn = stack.findIndex((place) => place.unit_id === unitId);
+    if (turn === 0 && problem) {
+        return `No answer from ${device}`;
+    }
     if (turn >= 0) {
         return `${turn === 0 ? "Has" : "Waiting for"} ${device}`;
     }

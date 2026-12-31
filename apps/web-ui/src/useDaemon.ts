@@ -19,7 +19,7 @@ import {
 } from "./api.js";
 import { pageConnection } from "./pageConnection.js";
 
-const NO_REQUESTS: PendingRequests = { requests: [], errors: [], agent_access: {} };
+const NO_REQUESTS: PendingRequests = { requests: [], errors: [], agent_access: {}, free_switching: null };
 
 export interface DaemonEvents {
     onOpenUnit: (unitId: string, input: Record<string, unknown>) => void;

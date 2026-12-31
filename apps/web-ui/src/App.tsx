@@ -17,9 +17,12 @@ import {
     type ViewBundle,
 } from "./api.js";
 import { DeviceQuestionCard } from "./components/DeviceRow.js";
+import { FreeSwitching } from "./components/FreeSwitching.js";
 import { Icon } from "./components/Icon.js";
 import { Inbox } from "./components/Inbox.js";
 import { HistoryPage, SourcesPage } from "./components/Pages.js";
+import { PopUp } from "./components/PopUp.js";
+import { RequestCard } from "./components/Questions.js";
 import { RemovePanel } from "./components/RemovePanel.js";
 import { ReviewPanel } from "./components/ReviewPanel.js";
 import {
@@ -427,9 +430,12 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
     };
 
     // Both appear only while the inbox is hidden; the inbox itself already shows everything
-    const question = inboxOpen ? undefined : questions[0];
+    // The user has usually just asked the agent for it, so it goes first
+    const switching = inboxOpen ? undefined : waiting.find(({ kind }) => kind === "switch");
+    const question = inboxOpen || switching ? undefined : questions[0];
     const toast =
         !inboxOpen &&
+        !switching &&
         !question &&
         unread.find(
             (n) => n.level !== "info" && n.at > startedAt.current && !dismissedToasts.includes(n.id),
@@ -586,6 +592,7 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
                         ))}
                     </ul>
                 )}
+                <FreeSwitching status={pending.free_switching} onChanged={() => void refresh()} />
                 <ul className="places">
                     {(["workspace", "sources", "history"] as const).map((p) => (
                         <li key={p}>
@@ -601,16 +608,20 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
             </nav>
 
             <main className="main">
-                {!inboxOpen && (
-                    <button type="button" className="inbox-button" data-waiting={questionCount > 0} onClick={() => setInboxOpen(true)}>
-                        <Icon name="inbox" />
-                        {questionCount > 0
-                            ? `${questionCount} waiting for you`
-                            : unread.length > 0
-                              ? `${unread.length} new`
-                              : "Inbox"}
-                    </button>
-                )}
+                <button
+                    type="button"
+                    className="inbox-button"
+                    data-waiting={questionCount > 0}
+                    data-open={inboxOpen}
+                    onClick={() => setInboxOpen(true)}
+                >
+                    <Icon name="inbox" />
+                    {questionCount > 0
+                        ? `${questionCount} waiting for you`
+                        : unread.length > 0
+                          ? `${unread.length} new`
+                          : "Inbox"}
+                </button>
                 {daemon.offline && (
                     <p className="banner" role="alert">
                         wyco isn't responding. What you see may be out of date. Trying again…
@@ -750,6 +761,7 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
                     opened={panel.review}
                     latest={reviewFor(panel.unitId)}
                     catalogue={catalogue}
+                    devices={daemon.devices}
                     onClose={() => closePanel(panel.unitId)}
                     onDone={async (view) => {
                         closePanel(panel.unitId);
@@ -778,10 +790,20 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
                 />
             )}
 
+            {switching && (
+                <PopUp key={switching.id}>
+                    <RequestCard
+                        req={switching}
+                        caps={catalogue}
+                        unitName={unitTitle(switching.target)}
+                        onDecided={() => void refresh()}
+                    />
+                </PopUp>
+            )}
             {question && (
-                <div className="pop-up" role="status">
-                    <DeviceQuestionCard key={question.id} question={question} onDecided={() => void refresh()} />
-                </div>
+                <PopUp key={question.id}>
+                    <DeviceQuestionCard question={question} onDecided={() => void refresh()} />
+                </PopUp>
             )}
             {toast && (
                 <div className="toast" data-level={toast.level} role="status">

@@ -13,7 +13,7 @@ import {
     typecheck,
     type CapabilityInvoker,
 } from "../../dist/exports.js";
-import { environmentOf, install, program } from "../helpers.ts";
+import { environmentOf, install, program, submit } from "../helpers.ts";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 
@@ -301,6 +301,30 @@ export default () => concat(of(1, 2, 3), ${end}).pipe(finalize(() => notify({ le
         assert.deepEqual(early, { values: [1, 2, 3], end: "" });
         assert.deepEqual(follow(supervisor, "ending").values, [3]);
         assert.deepEqual(supervisor.getGatedErrors("ending").map(({ source }) => source), ["output_validation"]);
+    });
+
+    it("has no more problems once an update is in use, whatever the old version still writes", async (t) => {
+        const gate = new WycoGate();
+        install(gate, { ending: program({}, streamOf({ type: "number" })) });
+        const supervisor = new WorkerSupervisor(gate, shell(t));
+        t.after(() => supervisor.shutdown());
+        const problems = () => supervisor.getGatedErrors("ending").map(({ message }) => message);
+
+        supervisor.start("ending", `trap 'echo "too late" >&2; exit' TERM; echo oops >&2; while :; do sleep 0.05; done`);
+        await waitFor(() => problems().length > 0);
+        assert.deepEqual(problems(), ["oops"]);
+
+        // It may use more, so it waits for the user
+        submit(gate, { ending }, "// fixed");
+        assert.deepEqual(problems(), ["oops"]);
+        gate.approveUnit("ending");
+        assert.deepEqual(problems(), []);
+        await supervisor.stop("ending");
+        assert.deepEqual(problems(), []);
+
+        supervisor.start("ending", "echo again >&2");
+        await waitFor(() => problems().length > 0);
+        assert.deepEqual(problems(), ["again"]);
     });
 
     it("is read to the end when it is gone before its last value was read", async (t) => {

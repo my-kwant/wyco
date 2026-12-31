@@ -142,6 +142,10 @@ Each value that a program sends is checked against its output schema, wrapped in
 
 `invokeAsAgent` ([calls.ts:404](../apps/daemon/src/gate/calls.ts#L404)) asks by the same rule as a unit's call ([difc.ts:30](../apps/daemon/src/gate/difc.ts#L30)), as if the agent could read everything. It may ask before running, hold the result until you release it, or both. The agent gets a request ID and collects the outcome later, once. It can call a unit in the same way. If that can read private data, the agent hears nothing of how the run went, unless you release it ([remodel.md](remodel.md#messages-and-calls-by-agents-built)).
 
+### An agent switches a program
+
+`request` of `AgentSwitching` (`gate/agent-switching.ts`) asks you, unless you let agents do this without a question for now. Then `ProgramRunner` starts or stops the program, as it does for you. The start counts as a press, so the program gets the light at once. If you weren't asked, it doesn't count while you have locked the light. The agent never hears whether the program was on already or how it went ([remodel.md](remodel.md#agents-that-switch-programs-built)).
+
 ### An agent gives a view another input
 
 `updateInput` ([gate.ts:998](../apps/daemon/src/gate/gate.ts#L998)) checks it against the schema in the manifest. If the unit, or one that it passes input to, can send or change something, you see the new values first. For a new unit that is a second question, besides its approval.
@@ -158,6 +162,7 @@ Each value that a program sends is checked against its output schema, wrapped in
 | Does this update need you? | ([escalation.ts:99](../apps/daemon/src/gate/escalation.ts#L99)) | Two manifests, and the saved environments of both |
 | Does this call need you? | ([difc.ts:30](../apps/daemon/src/gate/difc.ts#L30)) | Its labels and effect, `confirm`, and the labels of all that the caller can read. For a unit the approved ones ([access.ts:54](../apps/daemon/src/gate/access.ts#L54)), and for an agent all of them |
 | May an agent call this at all, and get the result? | ([difc.ts:64](../apps/daemon/src/gate/difc.ts#L64)) | Labels, effect, `agent_access` in `wyco.yaml` |
+| Does an agent's switch of a program need you? | `gate/agent-switching.ts` | Whether you let agents do it without asking, and until when |
 | Does a new input need you? | ([gate.ts:618](../apps/daemon/src/gate/gate.ts#L618)) | Whether the unit, or one that it passes input to, has anything external or with an effect |
 | How much of the output is passed on? | ([projector.ts:68](../apps/daemon/src/gate/projector.ts#L68)) | The tier, as it was approved |
 | Is the input allowed? | ([calls.ts:266](../apps/daemon/src/gate/calls.ts#L266)) | The approved schema, your limits, the unit's own limits, and the source's schema now |
@@ -184,6 +189,7 @@ Apps from before 2026-12-29 are still in `~/.wyco/apps`. Nothing reads them.
 | Sessions | 200 views |
 | Program output, notifications, results sent to the shell, calls that went wrong | 100, 200, 100 and 50 |
 | Rate limits | The last minute |
+| Whether agents may switch programs without asking | Until the time you chose, or until wyco stops |
 | Who has a device, who else wants it, and how it was before | One entry for each run. When wyco stops, the device is restored |
 
 After a restart, a program stays stopped until you switch it on or a view follows it, and views get new sessions.

@@ -76,12 +76,15 @@ summary { cursor: pointer; }
 .rail .units li:has(.switch) button:not(.needs-you, .remove) { padding-inline-end: 76px; }
 .units .switch { position: absolute; inset-block-start: 50%; inset-inline-end: 36px; translate: 0 -50%; }
 .units .remove { position: absolute; inset-block-start: 3px; inset-inline-end: 3px; }
-.places { margin-top: auto; }
+.free-switching { margin-top: auto; padding: 0 10px; font-size: 14px; display: grid; gap: 8px; justify-items: start; }
+.free-switching .device-head { width: 100%; }
 .places button { justify-content: space-between; }
 
 .main { overflow-y: auto; padding: 12px 12px 40px; position: relative; scroll-padding: 12px; }
 .banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; background: var(--panel); color: var(--bad); padding: 10px 14px; border-radius: 10px; margin-bottom: 12px; }
 .inbox-button { position: sticky; top: 0; z-index: 5; margin: 0 0 12px auto; display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 14px 0 10px; border-radius: 18px; background: var(--panel); box-shadow: 0 1px 4px rgb(0 0 0 / 0.14); }
+/* Keeps its place while the inbox is open, or everything below would move up */
+.inbox-button[data-open="true"] { visibility: hidden; }
 .inbox-button[data-waiting="true"] { background: var(--ask); color: var(--ask-ink); font-weight: 600; }
 .empty { max-width: 34rem; padding: 14vh 24px 0; display: grid; gap: 14px; }
 .empty p { font-size: 17px; color: var(--muted); text-wrap: pretty; }
@@ -150,20 +153,32 @@ summary { cursor: pointer; }
 /* Workspace */
 .canvas { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); column-gap: 12px; grid-auto-rows: 4px; align-items: start; }
 .canvas[data-max] { grid-auto-rows: auto; }
-.tile { background: var(--panel); border-radius: 12px; overflow: hidden; position: relative; scroll-margin: 12px; }
-.tile-bar { display: flex; align-items: center; gap: 12px; padding: 7px 8px 7px 14px; border-bottom: 1px solid var(--line); cursor: grab; flex-wrap: wrap; }
+.tile { container-type: inline-size; background: var(--panel); border-radius: 12px; overflow: hidden; position: relative; scroll-margin: 12px; }
+/* Always one line, or the view below would jump when the tile gets narrower or a label comes. The summary of
+   what the app may do gives way first, then the label, then the name */
+.tile-bar { display: flex; align-items: center; gap: 8px; padding: 7px 8px 7px 14px; border-bottom: 1px solid var(--line); cursor: grab; }
+.tile-bar > * { min-width: 0; }
 .tile-bar:active { cursor: grabbing; }
 .tile-bar h2 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tile-bar > .faint, .reach { font-size: 13px; }
 .reach { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tile-tools { margin-inline-start: auto; display: flex; align-items: center; gap: 2px; font-size: 13px; }
+.tile-bar > .reach { flex: 1 1 0; min-width: 40px; max-width: max-content; }
+.tile-tools { flex: none; margin-inline-start: auto; display: flex; align-items: center; gap: 2px; font-size: 13px; }
 .tile-tools .switch, .tile-tools .link { margin-inline-end: 8px; }
 .only-focus:not(:focus-visible) { position: absolute; opacity: 0; pointer-events: none; }
 .tile[data-paused] .tile-bar { background: var(--stopped); color: var(--stopped-ink); border-color: var(--stopped); }
 .tile[data-paused] .tile-bar :is(.link, .icon-button) { color: inherit; }
+.tile[data-paused] .tile-bar > .reach { flex: none; }
 .tile[data-paused] .tile-bar .icon-button:hover { background: rgb(255 255 255 / 0.2); }
 .tile[data-paused] .tile-bar :focus-visible { outline-color: currentColor; }
 .paused { justify-items: start; }
+@container (max-width: 380px) {
+    .tile-bar .wide-only { display: none; }
+}
+@container (max-width: 260px) {
+    /* The inbox says the same */
+    .tile-bar > .device-label { display: none; }
+}
 .tile > .ask { border-radius: 0; border-width: 0 0 2px; }
 .tile-panel { padding: 16px; border-bottom: 1px solid var(--line); max-height: 420px; overflow: auto; }
 .tile-body { overflow: auto; }
@@ -198,9 +213,7 @@ summary { cursor: pointer; }
 .device-stack + .device-head .link { font-size: 13px; }
 .device-actions p { flex-basis: 100%; }
 .device-label { padding: 1px 9px; border-radius: 11px; box-shadow: inset 0 0 0 1px var(--line); font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-/* A label comes and goes, and must not move the view. So the text before it only gets the space that is left */
-.tile-bar:has(.device-label) { column-gap: 8px; }
-.tile-bar:has(.device-label) .reach { flex: 1 1 0; max-width: max-content; }
+.tile-bar > .device-label { flex-shrink: 100; }
 .device-label:hover { background: var(--hover); color: var(--ink); }
 .icon-button[data-on] { color: var(--accent); }
 .device-actions { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 13px; }
@@ -270,6 +283,7 @@ summary { cursor: pointer; }
     .rail ul { display: flex; margin: 0; }
     .rail li button:not(.link, .needs-you, .remove) { width: auto; }
     .rail .examples { white-space: nowrap; padding: 0; }
+    .free-switching { margin: 0; max-width: 260px; }
     .main { flex: 1; padding: 8px 8px 32px; }
     .panel > h2, .panel-body, .panel-foot { padding-inline: 16px; }
     .tile[data-max] { height: calc(100dvh - 70px); }

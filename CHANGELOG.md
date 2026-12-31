@@ -15,12 +15,42 @@ Agents build small applications for the user, and the user decides what those ap
 | **M8.5: Combined Applications** | Larger apps made of smaller ones that share information | Planned |
 | **M9: Saved Copies** | One approved template used for many sets of data | Planned |
 | **M10: Send to Agent** | A way to hand an app's data back to an agent, on purpose | Planned |
+| **M11: Background Work** | Agents that schedule apps and report on their work, and questions that wait for you | Planned |
 
-Version 1.0 comes after M8, once people can build apps over the MCP servers they already use, and those apps remember what they are told. The checklist is in [docs/design.md](docs/design.md#what-10-needs). M8.5 to M10 follow as 1.x.
+Version 1.0 comes after M8, once people can build apps over the MCP servers they already use, and those apps remember what they are told. The checklist is in [docs/design.md](docs/design.md#what-10-needs). M8.5 to M11 follow as 1.x.
 
 M8 was added to 1.0 on 2026-12-27, after using the first apps that agents built over real sources. Most of them lost something when they closed or stopped, such as the tickers you had added.
 
 M7 comes first because the rest depend on it. An application can only be trusted with private data (M8) if an agent cannot quietly replace the code that reads it, and a template can only be reused (M9) if there is one known version to share.
+
+## A window of its own for the shell (2026-12-31)
+
+An app's view could send data to the internet without asking you. wyco blocks the usual ways, but a browser has others that a page can't close: WebRTC, which is made for calls, connections that it opens in advance, and looking up names of sites. `pnpm shell:open` closes them.
+
+- **It opens the shell in a window that reaches wyco and nothing else,** and signs it in. It needs Chrome or Chromium.
+- **For another computer,** `pnpm shell:open --print` shows the command to run there. The one for Linux is tested. Those for macOS and Windows are not yet.
+- **Fixed: the hidden browser that tries out new views** let WebRTC through too.
+
+**What you may notice:** nothing changes until you use it. An ordinary browser window still works, without this protection.
+
+## Remodel: agents can start and stop your apps (2026-12-31)
+
+You can now say "go into game mode" to an agent, and it switches on the app that does that. Until now only you could, in the list on the left.
+
+- **It works with the apps you have approved** that run in the background. wyco asks you each time: "Let the agent start Game mode?", with the reason that the agent gave. The question pops up at the bottom right, as those about the light do.
+- **You can let agents do it without asking,** for 15 minutes, for 1 hour, or until wyco stops. "Let agents start apps" is at the bottom left. It shows how much time is left, and "Ask me again" ends it. What an agent started goes on after that, and you see it by its switch in the list.
+- **It only saves that one question.** An agent still can't approve an app, and what asked before still asks: a new app, a risky action, private data.
+- **The light follows.** What an agent starts gets the light at once, as if you had pressed something. Say "focus" after "game mode", and the light is set for focus. Stop that, and game mode goes on. A light that you have locked stays locked, unless you allow the start yourself.
+- **wyco says when the light doesn't respond.** Apps have to wait then, and it looked as if another app had the light. Now the inbox says why, such as "The light relay can't be reached", and so does the title of the app.
+- **Names read better.** "Home nas" is now "Home NAS", and "used gi b" is "used GiB", also in what you approve.
+- **Fixed: an app was still marked with "Problem" after an update** that fixed it. Now only the version in use counts.
+- **Fixed: your apps jumped** when you opened the inbox. The title bar of an app always stays on one line now, and the space above the apps stays as it is.
+- **Fixed: a mode was undone at once** if an agent set it with an app that ends right away, while another app was changing the light. Now it stays, and the inbox lists it with the others.
+
+**What you may notice:**
+
+- Nothing in your apps has to change. An agent hears about the new tool, `wyco.switch_unit`, when it connects again.
+- A new app that changes the light doesn't start any more as soon as you allow it. Otherwise two modes would both start, and the second would ask for the light at once. Start it in the list, by asking the agent, or with the switch in the review.
 
 ## Remodel: one app at a time has the light (2026-12-31)
 

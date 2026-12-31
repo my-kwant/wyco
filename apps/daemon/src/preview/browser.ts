@@ -21,6 +21,20 @@ const BROWSER_PATHS = [
     "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
 ];
 
+/**
+ * Flags for a browser that can reach nothing but `except`, such as "127.0.0.1:3000". A page's own policy
+ * can't do that for the view in it: it doesn't cover WebRTC, nor hosts that a page connects to in advance.
+ */
+export function noNetwork(...except: string[]): string[] {
+    return [
+        // Every connection goes to a proxy that does not exist
+        "--proxy-server=http://127.0.0.1:9",
+        `--proxy-bypass-list=${["<-loopback>", ...except].join(";")}`,
+        // WebRTC would go around the proxy
+        "--webrtc-ip-handling-policy=disable_non_proxied_udp",
+    ];
+}
+
 const BROWSER_FLAGS = [
     "--headless=new",
     "--remote-debugging-pipe",
@@ -32,9 +46,7 @@ const BROWSER_FLAGS = [
     "--disable-component-update",
     "--disable-sync",
     "--mute-audio",
-    // Every connection goes to a proxy that does not exist, so nothing can leave
-    "--proxy-server=http://127.0.0.1:9",
-    "--proxy-bypass-list=<-loopback>",
+    ...noNetwork(),
 ];
 
 /** Finds an installed Chrome or Chromium. wyco never downloads one. */

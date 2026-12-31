@@ -54,6 +54,7 @@ import {
     type RecordedUnit,
     type UnitCall,
 } from "./access.js";
+import { AgentSwitching } from "./agent-switching.js";
 import { ApprovalBroker, ApprovalError } from "./approvals.js";
 import { AuditLog, POLICY, USER } from "./audit.js";
 import { CallGate } from "./calls.js";
@@ -240,6 +241,8 @@ export class WycoGate {
     readonly audit: AuditLog;
     /** What every call by a unit or an agent goes through. */
     readonly calls: CallGate;
+    /** Agents switching programs on and off. */
+    readonly switching: AgentSwitching;
     /** What units tell the user. */
     readonly inbox = new Inbox();
     readonly store?: DiskUnitStore;
@@ -305,6 +308,7 @@ export class WycoGate {
         this.revisions = opts.store && new RevisionStore(opts.store.rootDir);
         this.environments = opts.store && new EnvironmentStore(opts.store.rootDir);
         this.calls = new CallGate(this, this.registry, this.approvals, this.validator, this.audit);
+        this.switching = new AgentSwitching(this, this.approvals, this.audit);
         this.registry.connect(CORE, [this.inbox.offered]);
         this.registry.connect(UNITS, []);
         this.registry.changes$.subscribe((changed) => this.followSources(changed));
@@ -934,7 +938,7 @@ export class WycoGate {
             return { status: "released" };
         }
 
-        return this.calls.runAllowed(req);
+        return req.kind === "switch" ? this.switching.runAllowed(req) : this.calls.runAllowed(req);
     }
 
     /** Cuts off what goes by what a source said before, and lets every unit know. */
@@ -1328,11 +1332,11 @@ export class WycoGate {
 
     /**
      * The user is asked about an agent's input for the version of a unit that they know, and not for one
-     * that takes its place. A call of a unit can also reach any other unit.
+     * that takes its place. The same goes for switching it. A call of a unit can also reach any other unit.
      */
     private withdrawQuestionsOn(slot: UnitSlot): void {
         const isOver = ({ kind, status, target }: { kind: ApprovalKind; status: ApprovalStatus; target: string }) =>
-            kind === "input"
+            kind === "input" || kind === "switch"
                 ? target === slot.unitId
                 : kind === "agent_call" && status === "awaiting_confirmation" && this.units.has(target);
 

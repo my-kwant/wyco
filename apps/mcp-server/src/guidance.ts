@@ -20,12 +20,13 @@ const SUMMARY = `wyco lets you build small apps that run on the user's computer 
 
 const UNITS = `An app is made of units. A unit is one piece of code with a list of what it may use, and runs in one of two places:
 - \`screen\`: a React view that the user sees. It can use capabilities and background units, and show input that you give it. It runs only while it is open.
-- \`background\`: an RxJS program without a screen. It can send values to the units that use it, and messages to the user's inbox with \`core.notify\`. It runs while a view uses it, and the user can switch it on to go on without a view. If it takes an input or gives a single answer, it runs once for each call instead, like a function.
+- \`background\`: an RxJS program without a screen. It can send values to the units that use it, and messages to the user's inbox with \`core.notify\`. It runs while a view uses it. To go on without a view, it has to be switched on: by the user, or by you with wyco.switch_unit. If it takes an input or gives a single answer, it runs once for each call instead, like a function.
 
 Use no more than the job needs:
 - Data you already have, such as a comparison or a calculator: a view with an input, which uses nothing.
 - Live data or controls that matter while the user looks: a view that uses capabilities.
 - The same work for different things, or in several views: a background unit with an input.
+- Something to start by asking you, such as a mode for the light: a background unit for each mode, without an input.
 - Alerts, or history from before the view was opened: a background unit, and a view that uses it. Plan and submit them together, and the user approves both with one click.
 Units cannot save data yet: a view forgets everything when it closes, and a background unit when it stops. Say so if the user needs more.
 
@@ -103,8 +104,12 @@ const SHARED_GUIDE = [
     "Default-export a function without arguments that returns an RxJS Observable, such as `export default () => interval(1000)`. wyco calls it and subscribes.",
     ...BACKGROUND_GUIDE,
     "wyco keeps the last 100 values and repeats them to a unit that starts to follow, or connects again. So send the whole state each time, with any history inside it. Limit the length of that history.",
-    "It runs once, however many units follow it, and starts from nothing each time. If it has to go on without a view, tell the user to switch it on in the list on the left of the shell, also after wyco restarts.",
+    "It runs once, however many units follow it, and starts from nothing each time. If it has to go on without a view, switch it on with wyco.switch_unit once the user has approved it, also after wyco restarts. They can do the same in the list on the left of the shell.",
 ];
+
+/** For those that have one run, and change something that only one app at a time may change. */
+const MODE_GUIDE =
+    "Once the user has approved it, it stays off until you switch it on with wyco.switch_unit, or they do. It then gets the device at once, so don't switch off another one first. You start with what that one left, so set all that your mode needs, also the brightness. What you change goes back to how it was once your program ends. So one that sets the light for a while, such as a mode, goes on until it is switched off: `export default () => concat(defer(() => scene({ name: \"focus\" })).pipe(retry({ delay: 5000 })), NEVER)`. One that changes it again and again ends with the first change that is refused, unless you catch the error of each: `concatMap((to) => color(to).catch(() => undefined))`.";
 
 /** For those that run for each call. */
 function perCallGuide({ input, output }: UnitManifest): string[] {
@@ -145,6 +150,7 @@ export function guideFor(manifest: UnitManifest, declarations = ""): string[] {
         ...(manifest.runs === "screen" ? viewGuide() : background),
         ...(manifest.uses["core.notify"] ? [NOTIFY_GUIDE] : []),
         ...(changesDevice ? DEVICE_GUIDE : []),
+        ...(changesDevice && manifest.runs === "background" && !runsPerCall(manifest) ? [MODE_GUIDE] : []),
         ...(usesUnits ? USES_UNITS_GUIDE : []),
     ];
 }

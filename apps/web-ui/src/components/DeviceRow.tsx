@@ -13,6 +13,7 @@ import {
 import {
     capitalized,
     deviceLine,
+    deviceProblem,
     deviceQuestion,
     deviceStack,
     reveal,
@@ -20,30 +21,13 @@ import {
 } from "../describe.js";
 import { Icon } from "./Icon.js";
 import { Ask } from "./Questions.js";
+import { useDecision } from "./useDecision.js";
 
 const LOCK_FOR: ReadonlyArray<readonly [string, number | null]> = [
     ["1 hour", 60],
     ["3 hours", 180],
     ["Until I unlock it", null],
 ];
-
-/** Sends what the user decided, and says so if that didn't work. */
-function useDecision(onDecided: () => void) {
-    const [isBusy, setIsBusy] = useState(false);
-    const [error, setError] = useState<string | null>(null);
-    const decide = async (send: () => Promise<void>) => {
-        setIsBusy(true);
-        setError(null);
-        try {
-            await send();
-        } catch (err) {
-            setError(err instanceof Error ? err.message : String(err));
-        }
-        setIsBusy(false);
-        onDecided();
-    };
-    return { isBusy, error, decide };
-}
 
 /** Asks whether an app gets what another one is using. */
 export function DeviceQuestionCard({ question, onDecided }: { question: DeviceQuestion; onDecided: () => void }) {
@@ -144,6 +128,7 @@ export function DeviceRow({
     const { isBusy, error, decide } = useDecision(onChanged);
     const { source, stack, locked, priorities } = device;
     const name = reveal(device.name);
+    const problem = deviceProblem(device);
 
     const lock = (minutes: number | null) => {
         setIsChoosing(false);
@@ -191,6 +176,7 @@ export function DeviceRow({
                     </button>
                 )}
             </div>
+            {problem && <p className="bad">{problem}</p>}
             {isOpen && stack.length > 0 && <DeviceStack device={device} isBusy={isBusy} decide={decide} />}
             {isChoosing && !locked && (
                 <div className="device-actions" role="group" aria-label={`Lock ${name}`}>

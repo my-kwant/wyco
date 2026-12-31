@@ -112,6 +112,45 @@ describe("What agents are told", () => {
         assert.doesNotMatch(await guideWith(null), /NOT_IN_CONTROL/);
     });
 
+    it("says that a program sets the light only for as long as it runs", async () => {
+        const guideOf = async (manifest: object, declarations: string) => {
+            const unit = { manifest: { purpose: "p", uses: {}, ...manifest }, declarations };
+            const { units } = await call(frontendAnswering({ units: { mode: unit } }), "wyco.plan_units", {});
+            return units.mode.guide.join("\n") as string;
+        };
+        const light = "    export function control(): Observable<boolean>;";
+        const goesOn = /goes on until it is switched off/;
+        assert.match(await guideOf({ runs: "background" }, light), goesOn);
+        assert.doesNotMatch(await guideOf({ runs: "background" }, ""), goesOn);
+        assert.doesNotMatch(await guideOf({ runs: "background", input: {} }, light), goesOn);
+        assert.doesNotMatch(await guideOf({ runs: "screen" }, light), goesOn);
+    });
+
+    it("switches a program, and says whose turn it is if the user has to decide", async () => {
+        const sent: Array<[url: string, body: object]> = [];
+        const frontendWith = (answer: object, status: number) =>
+            new WycoMcpFrontend({
+                daemonUrl: "http://127.0.0.1:3000",
+                agentToken: "test-token",
+                sessionId: "claude",
+                fetchImpl: (async (url: string, init: RequestInit) => {
+                    sent.push([url, JSON.parse(String(init.body)) as object]);
+                    return new Response(JSON.stringify(answer), { status });
+                }) as typeof fetch,
+            });
+        const args = { unit_id: "game mode", on: true, purpose: "Go into game mode" };
+        const waiting = { status: "awaiting_approval", request_id: "r1" };
+        const asked = await call(frontendWith(waiting, 202), "wyco.switch_unit", args);
+        assert.equal(asked.request_id, "r1");
+        assert.match(asked.next_step, /wyco\.collect/);
+        const { unit_id: _, ...body } = args;
+        assert.deepEqual(sent, [["http://127.0.0.1:3000/units/game%20mode/switch", { ...body, session_id: "claude" }]]);
+
+        assert.deepEqual(await call(frontendWith({ status: "ok" }, 200), "wyco.switch_unit", args), { status: "ok" });
+        const refused = { status: "error", code: "NOT_SWITCHABLE", message: "It is a view" };
+        assert.deepEqual(await call(frontendWith(refused, 400), "wyco.switch_unit", args), refused);
+    });
+
     it("names the units that the user has to approve", async () => {
         const submit = (updates: Record<string, string>) => {
             const units = Object.entries(updates).map(([id, update]) => [id, { update }]);
@@ -121,7 +160,7 @@ describe("What agents are told", () => {
 
         const waiting = await submit({ panel: "active", "hot-shares": "awaiting_approval" });
         assert.match(waiting.next_step, /approve hot-shares in/);
-        assert.match((await submit({ panel: "active" })).next_step, /need no approval/);
+        assert.match((await submit({ panel: "active" })).next_step, /nothing to approve/);
     });
 
     it("submits one unit, and others that have to change with it", async () => {

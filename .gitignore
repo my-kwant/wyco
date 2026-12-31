@@ -1,6 +1,5 @@
 node_modules/
 dist/
-docs/
 .eval-tmp/
 .wyco-tmp/
 packages/evals/results/
