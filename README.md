@@ -29,7 +29,7 @@ wyco/
 └── packages/
     ├── core/             # @wyco/core — Canonical Zod contracts, Signal<T>, manifests, wire frames
     ├── evals/            # @wyco/evals — Local/remote LLM authoring benchmark suite
-    └── sdk/              # @wyco/sdk — Writing sources with request, stream and fire
+    └── sdk/              # @wyco/sdk — Writing sources with request, stream, fire and control
 ```
 
 All packages are ESM (`"type": "module"`), compiled with `tsc` to `dist/`, and currently `private: true`.
@@ -166,6 +166,21 @@ What a handler may return follows from the function you use:
 
 `arg` has the type of `input`, which you can leave out. Pass `ctx.signal` to anything slow, so that it stops when nobody waits for it any more. `fire` must state its `effect`; an action that returns something is a `request` with an `effect`.
 
+**For something that only one app should change at a time,** such as a light, also register `control`. It names the device, and says how to save and restore it:
+
+```ts
+light.register(
+  control({
+    device: 'the light',
+    state: z.object({ on: z.boolean(), color: z.string() }),
+    save: async () => readLight(),
+    restore: async (ctx, saved) => setLight(saved),
+  })
+)
+```
+
+The first app that changes the light then has it, wyco asks you before another one gets it, and the light goes back to how it was once an app is done. See [`lighting.ts`](examples/servers/src/lighting.ts) for one with scenes and fades. Sources that others made can't do this yet.
+
 Labels are yours to get right: `sensitive` for private output, `external` if the input leaves this computer, `untrusted` if others wrote the output, and `effect` for anything that changes something. An unlabelled capability is treated as harmless. For a narrower view that tiers can't express, register a second capability.
 
 Third-party MCP servers work too, and default to `sensitive`, `untrusted` and `external`. Say in `wyco.yaml` whether each one returns private data (see [Who Can Do What](#who-can-do-what)). See `examples/servers/` for weather, host and Brave Search. `examples/servers/offloadr/board` is a view for [offloadr](examples/servers/offloadr/design.md), a separate MCP server that hands coding tasks to a local model.
@@ -225,6 +240,7 @@ An app is made of **units**. Each is one piece of code with a manifest that list
 - **A background unit can take an input,** such as `quotes({ symbol })`. Then it runs once for each call, like a function, and stops when the caller has what it wanted. If wyco has to ask you about something it does, the question appears in the view that it runs for.
 - **A unit uses another one like any capability.** `nas-overview` calls `hotShares()` from `@wyco/units`, and a second view can use the same program without your approving that again.
 - **Messages to your inbox** need `core.notify` in a unit's list, like any other access.
+- **One app at a time changes the light,** or anything else whose source says so. If another one wants to, wyco asks you, and you can lend it the light until it's done, for an hour, or always. What you press in a view goes first. The inbox lists the apps that use the light in their order, and lets you drop some or all of them. With the lock next to it, no app changes the light for 1 hour, 3 hours, or until you unlock it.
 - **An agent can call a unit too,** if it gives an answer. If the unit can read private data, you see the answer first, and the agent doesn't even hear whether the call worked.
 - Units that need each other are approved with one click. If something a unit uses changes or is removed, the unit pauses.
 

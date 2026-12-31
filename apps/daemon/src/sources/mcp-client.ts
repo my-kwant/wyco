@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import crypto from "node:crypto";
 import readline from "node:readline";
+import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import {
     CapabilityDescriptorSchema,
@@ -13,7 +14,9 @@ import {
     type DisclosureTierSpec,
     type JsonSchema,
 } from "@wyco/core";
-import { defer, from, Observable, switchMap, type Subscriber } from "rxjs";
+import { defer, from, lastValueFrom, Observable, switchMap, timeout, type Subscriber } from "rxjs";
+import { DeviceControl, DeviceNameSchema } from "../gate/control.js";
+import { DeviceChoices } from "../gate/device-choices.js";
 import {
     CAUTIOUS_LABELS,
     type CapabilityRegistry,
@@ -47,6 +50,8 @@ interface McpToolEntry {
             tiers?: Record<string, DisclosureTierSpec>;
             tier_order?: string[];
             attested?: boolean;
+            /** One app at a time is in control of this. The tool saves and restores how it is set. */
+            device?: string;
         };
     };
 }
@@ -560,6 +565,11 @@ const RESTART_PAUSE_MS = 5_000;
  */
 const LAST_WORDS_MS = 500;
 
+/** A device can be slow, but one that never answers must not keep apps waiting for good. */
+const DEVICE_TIMEOUT_MS = 60_000;
+/** How long wyco waits at its end for the devices to be as they were. */
+const LAST_RESTORE_MS = 5_000;
+
 /** Whether a tool still is what the user and the agents were shown. Its wording may differ. */
 function isSameTool(before: McpToolEntry, now: McpToolEntry | undefined): boolean {
     return isDeepStrictEqual(
@@ -579,12 +589,15 @@ class McpSource {
     private starting?: Promise<StdioMcpConnection>;
     private restartAfter = 0;
     private isShutDown = false;
+    /** Who may change what it controls. Goes on when the source is started again. */
+    private control?: DeviceControl;
 
     constructor(
         private readonly id: string,
         private readonly config: ServerConfig,
         private readonly cwd: string | undefined,
         private readonly secrets: Record<string, string>,
+        private readonly deviceChoices: DeviceChoices,
         /** Hears what it offers each time it was started again, before any call goes to it. */
         private readonly onRestart: (source: McpSource, tools: McpToolEntry[]) => void,
     ) {}
@@ -597,20 +610,46 @@ class McpSource {
     /** What the registry needs of each tool. */
     offer(tools: readonly McpToolEntry[]): OfferedCapability[] {
         const { version } = this;
-        return tools.map((tool) => {
+        const controlTool = tools.find((tool) => tool._meta?.wyco?.device !== undefined);
+        // For wyco itself. No app calls it
+        const device = controlTool && this.controlWith(controlTool);
+        const others = tools.filter((tool) => tool !== controlTool);
+        return others.map((tool) => {
             const descriptor = mcpToolToDescriptor(this.id, tool);
             const { shape } = descriptor;
             return {
                 descriptor,
                 declared: declaredBy(tool),
                 invoker: (input) => this.call({ name: tool.name, shape, version }, input),
+                device,
             };
         });
     }
 
     async shutdown(): Promise<void> {
+        if (this.control) {
+            await Promise.race([this.control.close(), sleep(LAST_RESTORE_MS, undefined, { ref: false })]);
+        }
         this.isShutDown = true;
         await this.connection?.close();
+    }
+
+    /** The one there is, or a new one that saves and restores with this tool. */
+    private controlWith({ name: tool, _meta }: McpToolEntry): DeviceControl {
+        const ask = async (input: object) => {
+            const connection = await this.running();
+            return lastValueFrom(connection.callTool(tool, input).pipe(timeout(DEVICE_TIMEOUT_MS)));
+        };
+        this.control ??= new DeviceControl(
+            this.id,
+            {
+                name: DeviceNameSchema.parse(_meta!.wyco!.device),
+                save: () => ask({}),
+                restore: (saved) => ask({ restore: saved }),
+            },
+            this.deviceChoices,
+        );
+        return this.control;
     }
 
     /**
@@ -685,6 +724,7 @@ class McpSource {
             // A mistake in one of them would keep wyco from starting later, without saying whose it is
             for (const tool of tools) {
                 CapabilityDescriptorSchema.parse(mcpToolToDescriptor(this.id, tool));
+                DeviceNameSchema.optional().parse(tool._meta?.wyco?.device);
             }
             const isSame =
                 tools.length === this.tools.size &&
@@ -727,6 +767,8 @@ export class McpServerManager {
     private readonly privacyUnknown = new Set<string>();
     private configured: string[] = [];
 
+    constructor(private readonly deviceChoices = new DeviceChoices()) {}
+
     /** Every configured source, for the Trusted Shell, in the order of `wyco.yaml`. */
     sources(): SourceStatus[] {
         const sources: SourceStatus[] = [
@@ -758,7 +800,7 @@ export class McpServerManager {
         const found = await Promise.all(
             [...registry.getServerConfigs()].map(async ([serverId, config]) => {
                 const secrets = this.secretsFor(serverId, config, lookup);
-                const source = new McpSource(serverId, config, cwd, secrets, (restarted, tools) =>
+                const source = new McpSource(serverId, config, cwd, secrets, this.deviceChoices, (restarted, tools) =>
                     registry.replace(serverId, restarted.offer(tools)),
                 );
                 try {

@@ -13,6 +13,8 @@ export { compileProgram, compileView, typecheck } from "./build/compiler.js";
 export { accessInForce, approvedAccess } from "./gate/access.js";
 export { ApprovalBroker } from "./gate/approvals.js";
 export { AuditLog, POLICY, USER } from "./gate/audit.js";
+export { DeviceControl, type Device, type DeviceStatus, type Handover } from "./gate/control.js";
+export { DeviceChoices } from "./gate/device-choices.js";
 export {
     environmentId,
     environmentToSave,

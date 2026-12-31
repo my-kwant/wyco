@@ -16,6 +16,7 @@ import {
     type UnitSummary,
     type ViewBundle,
 } from "./api.js";
+import { DeviceQuestionCard } from "./components/DeviceRow.js";
 import { Icon } from "./components/Icon.js";
 import { Inbox } from "./components/Inbox.js";
 import { HistoryPage, SourcesPage } from "./components/Pages.js";
@@ -30,7 +31,7 @@ import {
 } from "./components/Tile.js";
 import { UnitPanel } from "./components/UnitPanel.js";
 import { DEMOS, mainUnitOf, type Demo } from "./demos.js";
-import { mainOf, reviewsOf, withUnits } from "./describe.js";
+import { deviceQuestions, mainOf, reviewsOf, shownDevices, withUnits } from "./describe.js";
 import { useDaemon } from "./useDaemon.js";
 import { usePersisted } from "./usePersisted.js";
 
@@ -127,6 +128,7 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
 
     // Inbox
     const [inboxOpen, setInboxOpen] = usePersisted("inbox", window.innerWidth > 1100);
+    const [openDevice, setOpenDevice] = useState<string | null>(null);
     // On narrow windows it covers the workspace, so it starts closed there.
     useEffect(() => {
         if (window.innerWidth <= 1100) {
@@ -359,7 +361,9 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
     const paused = useMemo(() => (units ?? []).filter((u) => u.paused_by.length > 0), [units]);
     const notifications = daemon.notifications.filter((n) => n.at > (clearedAt[n.unit_id] ?? 0));
     const unread = notifications.filter((n) => n.at > readAt && !muted.includes(n.unit_id));
-    const questionCount = waiting.length + reviews.length;
+    const devices = useMemo(() => shownDevices(daemon.devices, units ?? []), [daemon.devices, units]);
+    const questions = useMemo(() => deviceQuestions(devices), [devices]);
+    const questionCount = waiting.length + reviews.length + questions.length;
     const lastNoteAt = notifications[0]?.at ?? 0;
 
     // What is on screen in an open inbox counts as read after a moment
@@ -394,6 +398,7 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
                 .filter(({ id }) => !pausedAtStart.current?.includes(id))
                 .map(({ id, name }) => ({ id, at: Date.now(), text: `${name} is paused` })),
             ...waiting.map((r) => ({ id: `${r.id}:${r.status}`, at: r.created_at, text: "wyco is waiting for your answer" })),
+            ...questions.map(({ id, since }) => ({ id, at: since, text: "wyco is waiting for your answer" })),
             ...unread
                 .filter((n) => n.level !== "info")
                 .map((n) => ({ id: n.id, at: n.at, text: `New message from ${unitTitle(n.unit_id)}` })),
@@ -407,7 +412,7 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
         }
         const note = new Notification("wyco", { body: fresh[0]!.text, tag: "wyco" });
         note.onclick = () => window.focus();
-    }, [units, paused, waiting, unread, desktopAlerts]);
+    }, [units, paused, waiting, questions, unread, desktopAlerts]);
 
     const toggleDesktopAlerts = async () => {
         if (desktopAlerts) {
@@ -421,9 +426,11 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
         }
     };
 
-    // Toasts appear only while the inbox is hidden; the inbox itself already shows everything
+    // Both appear only while the inbox is hidden; the inbox itself already shows everything
+    const question = inboxOpen ? undefined : questions[0];
     const toast =
         !inboxOpen &&
+        !question &&
         unread.find(
             (n) => n.level !== "info" && n.at > startedAt.current && !dismissedToasts.includes(n.id),
         );
@@ -445,6 +452,12 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
         const review = reviewFor(unitId);
         setPanel(review ? { shows: "review", unitId: mainOf(review).id, review } : null);
     };
+    const showDevice = (source: string) => {
+        setInboxOpen(true);
+        setOpenDevice(source);
+        requestAnimationFrame(() => document.getElementById(`device-${source}`)?.scrollIntoView({ block: "nearest" }));
+    };
+
     const openUnit = (unit: UnitSummary) => {
         if (unit.approved_manifest?.runs === "screen") {
             // The tile of one that is paused says why, and leads to the review
@@ -603,6 +616,14 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
                         wyco isn't responding. What you see may be out of date. Trying again…
                     </p>
                 )}
+                {daemon.outdated && !daemon.offline && (
+                    <p className="banner" role="alert">
+                        wyco was updated. Until you reload this page, apps may not work properly.
+                        <button type="button" className="link" onClick={() => window.location.reload()}>
+                            Reload
+                        </button>
+                    </p>
+                )}
                 {error && (
                     <p className="banner" role="alert">
                         {error}
@@ -646,6 +667,7 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
                                     bundle={view.bundle}
                                     input={view.input}
                                     catalogue={catalogue}
+                                    devices={devices}
                                     frame={frameFor(id)}
                                     asks={waiting.filter((r) => r.kind === "unit_call" && r.view_id === id)}
                                     onDecided={(requestId, ok) => {
@@ -656,6 +678,7 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
                                     onReload={() => loadView(id)}
                                     onUnasked={(unasked) => changeQuestions(unit, unasked)}
                                     onReview={() => openReview(id)}
+                                    onShowDevice={showDevice}
                                 />
                             );
                         })}
@@ -665,6 +688,9 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
 
             {inboxOpen && (
                 <Inbox
+                    devices={devices}
+                    openDevice={openDevice}
+                    onToggleDevice={(source) => setOpenDevice(source === openDevice ? null : source)}
                     requests={waiting}
                     reviews={reviews}
                     errors={pending.errors}
@@ -740,13 +766,23 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
                     unit={unitMap.get(panel.unitId)!}
                     users={usersOf(panel.unitId)}
                     catalogue={catalogue}
+                    devices={devices}
                     onSwitch={() => void switchUnit(unitMap.get(panel.unitId)!)}
                     onUnasked={(unasked) => changeQuestions(unitMap.get(panel.unitId)!, unasked)}
                     onReview={() => openReview(panel.unitId)}
+                    onShowDevice={(source) => {
+                        closePanel(panel.unitId);
+                        showDevice(source);
+                    }}
                     onClose={() => closePanel(panel.unitId)}
                 />
             )}
 
+            {question && (
+                <div className="pop-up" role="status">
+                    <DeviceQuestionCard key={question.id} question={question} onDecided={() => void refresh()} />
+                </div>
+            )}
             {toast && (
                 <div className="toast" data-level={toast.level} role="status">
                     <button type="button" className="toast-text" onClick={() => setInboxOpen(true)}>

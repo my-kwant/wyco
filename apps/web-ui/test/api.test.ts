@@ -2,24 +2,10 @@ import assert from "node:assert/strict";
 import { afterEach, describe, it, mock } from "node:test";
 
 Object.assign(globalThis, { window: { location: { origin: "http://wyco" } } });
-const { invokeStream, openViewSession } = await import("../src/api.ts");
+const { isPageOutdated, openViewSession } = await import("../src/api.ts");
 
 const answer = (body: BodyInit | null, status = 200) =>
     mock.method(globalThis, "fetch", async () => new Response(body, { status }));
-
-/** A body that ends after `text`, or breaks off. */
-const bodyOf = (text: string, error?: Error) =>
-    new ReadableStream({
-        start(controller) {
-            controller.enqueue(new TextEncoder().encode(text));
-            if (!error) {
-                controller.close();
-            }
-        },
-        pull(controller) {
-            controller.error(error);
-        },
-    });
 
 describe("What the shell makes of the daemon's answers", { timeout: 10_000 }, () => {
     afterEach(() => mock.reset());
@@ -27,34 +13,34 @@ describe("What the shell makes of the daemon's answers", { timeout: 10_000 }, ()
     it("tells a view that was replaced from a daemon that can't be reached", async () => {
         for (const status of [403, 404, 409]) {
             answer(JSON.stringify({ error: "no" }), status);
-            assert.equal(await openViewSession("unit", "key"), null);
+            assert.equal(await openViewSession("unit", "key", "page"), null);
         }
         // From the proxy of the development server, whose daemon is gone
         answer("", 500);
-        await assert.rejects(openViewSession("unit", "key"));
+        await assert.rejects(openViewSession("unit", "key", "page"));
         mock.method(globalThis, "fetch", async () => {
             throw new TypeError("Failed to fetch");
         });
-        await assert.rejects(openViewSession("unit", "key"), /Failed to fetch/);
+        await assert.rejects(openViewSession("unit", "key", "page"), /Failed to fetch/);
     });
 
-    it("does not take a stream that was cut off for one that ended", async () => {
-        const read = () => {
-            const values: unknown[] = [];
-            const params = { session_id: "ses", capability_id: "watch", input: {} };
-            const result = invokeStream(params, ({ value }) => values.push(value), new AbortController().signal);
-            return { values, result };
-        };
-        const data = 'event: data\ndata: {"value":1}\n\n';
+    it("notices that wyco was updated while the page was open", async () => {
+        const pageWith = (script: string) => `<script type="module" crossorigin src="${script}"></script>`;
+        const open = (script: string | null) =>
+            Object.assign(globalThis, {
+                document: { querySelector: () => script && { getAttribute: () => script } },
+            });
 
-        answer(bodyOf(`${data}event: complete\ndata: {}\n\n`));
-        const whole = read();
-        assert.deepEqual(await whole.result, { status: "ok" });
-        assert.deepEqual(whole.values, [1]);
-
-        answer(bodyOf(data, new TypeError("network error")));
-        await assert.rejects(read().result, /network error/);
-        answer(bodyOf(data));
-        await assert.rejects(read().result, /cut off/);
+        open("/assets/index-old.js");
+        answer(pageWith("/assets/index-old.js"));
+        assert.equal(await isPageOutdated(), false);
+        answer(pageWith("/assets/index-new.js"));
+        assert.equal(await isPageOutdated(), true);
+        // What wyco says while it can't serve the page tells nothing about its version
+        answer("", 500);
+        assert.equal(await isPageOutdated(), false);
+        open(null);
+        answer(pageWith("/assets/index-new.js"));
+        assert.equal(await isPageOutdated(), false);
     });
 });

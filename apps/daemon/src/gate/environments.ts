@@ -8,12 +8,14 @@ import {
     JsonSchemaSchema,
     TaintLabelSchema,
     UnitOutputSchema,
+    isAction,
     type CapabilityDescriptor,
     type DisclosureTierSpec,
     type Grant,
     type JsonSchema,
     type UnitManifest,
 } from "@wyco/core";
+import { isControl } from "@wyco/core/shell";
 import { z } from "zod";
 import { UNITS, type FindCapability, type RegisteredCapability } from "../sources/registry.js";
 import { canonicalJson } from "../units/revisions.js";
@@ -83,6 +85,14 @@ export type Environment = z.infer<typeof EnvironmentSchema>;
 /** The same as agents read it: what the source and the author wrote about each part is still there. */
 export interface DescribedEnvironment extends Environment {
     capabilities: Array<CapabilityUse & { description?: string }>;
+    /** What this changes that only one app at a time may change. No part of the approval. */
+    devices: ChangedDevice[];
+}
+
+export interface ChangedDevice {
+    source: string;
+    /** Such as "the light". */
+    name: string;
 }
 
 const WORDING = new Set(["title", "description", "examples", "$comment"]);
@@ -204,6 +214,9 @@ function isUnit(id: string): boolean {
 }
 
 function notOffered(id: string): string {
+    if (isControl(id)) {
+        return `Leave "${id}" out of uses. Code that changes something of this source can import control() without that`;
+    }
     return !isUnit(id)
         ? `Capability "${id}" is not registered in the daemon`
         : `No unit "${id}" can be used. Plan it with an output, and submit its source before this unit or with it`;
@@ -263,6 +276,14 @@ export function refuseImpossibleLimits({ uses }: UnitManifest, find: FindCapabil
     }
 }
 
+/** What an agent reads about a capability in the declarations. The user only reads the description. */
+function describeUse({ descriptor, device }: RegisteredCapability): string {
+    const { description } = descriptor;
+    return device && isAction(descriptor)
+        ? `${description.replace(/\.?$/, ".")} Fails with NOT_IN_CONTROL while another app is using ${device.name}, or while the user has it locked.`
+        : description;
+}
+
 /**
  * Works out the Environment of a unit from what the sources and `wyco.yaml` say now. Throws if
  * anything it uses is not available: what a call asks depends on all of it.
@@ -276,8 +297,8 @@ export function resolveEnvironment(
         if (!registered) {
             throw new Error(notOffered(id));
         }
-        const { description } = registered.descriptor;
-        return { grant, terms: { ...termsOf(registered, grant), description } };
+        const terms = { ...termsOf(registered, grant), description: describeUse(registered) };
+        return { grant, terms, device: isAction(registered.descriptor) ? registered.device : undefined };
     });
     const readable = new Set(found.flatMap(({ terms }) => terms.labels));
 
@@ -287,6 +308,7 @@ export function resolveEnvironment(
         capabilities: found
             .map(({ grant, terms }) => ({ ...terms, asks: confirmationFor(terms, readable, grant.confirm) }))
             .sort((a, b) => (a.id < b.id ? -1 : 1)),
+        devices: [...new Set(found.flatMap(({ device }) => device ?? []))].map(({ source, name }) => ({ source, name })),
         ...(input ? { input } : {}),
         ...(output ? { output } : {}),
     };
@@ -345,7 +367,7 @@ function useToSave({ description: _, ...use }: DescribedEnvironment["capabilitie
 
 /** What is saved with an update, and what the user approves. */
 export function environmentToSave(environment: DescribedEnvironment): Environment {
-    const { capabilities, input, output, ...rest } = environment;
+    const { capabilities, devices: _, input, output, ...rest } = environment;
     return {
         ...rest,
         capabilities: capabilities.map(useToSave),

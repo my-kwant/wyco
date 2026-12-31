@@ -1,8 +1,9 @@
 import type { ApprovalRequest, CapabilityDescriptor } from "@wyco/core";
 import { unitTitle } from "@wyco/core/shell";
 import { useState } from "react";
-import type { PendingRequests, UnitNotification, UnitSummary } from "../api.js";
-import { mainOf, namesOf, reveal, reviewLine } from "../describe.js";
+import type { DeviceStatus, PendingRequests, UnitNotification, UnitSummary } from "../api.js";
+import { deviceQuestions, mainOf, namesOf, reveal, reviewLine } from "../describe.js";
+import { DeviceQuestionCard, DeviceRow } from "./DeviceRow.js";
 import { Icon, Time } from "./Icon.js";
 import { RequestCard } from "./Questions.js";
 
@@ -72,6 +73,9 @@ function NoteGroup({
 }
 
 export function Inbox({
+    devices,
+    openDevice,
+    onToggleDevice,
     requests,
     reviews,
     errors,
@@ -88,6 +92,10 @@ export function Inbox({
     onClose,
     desktopAlerts,
 }: {
+    devices: DeviceStatus[];
+    /** The source of the one whose list is open. */
+    openDevice: string | null;
+    onToggleDevice: (source: string) => void;
     requests: ApprovalRequest[];
     /** One entry for each decision, with the units that it covers. */
     reviews: UnitSummary[][];
@@ -114,7 +122,8 @@ export function Inbox({
             groups.set(n.unit_id, [n]);
         }
     }
-    const waiting = requests.length + reviews.length;
+    const questions = deviceQuestions(devices);
+    const waiting = requests.length + reviews.length + questions.length;
     // The others that are paused can be reviewed
     const stuck = [...units.values()].filter((u) => u.paused_by.length > 0 && u.decided_with.length === 0);
 
@@ -127,7 +136,20 @@ export function Inbox({
                 </button>
             </div>
 
+            {devices.map((device) => (
+                <DeviceRow
+                    key={device.source}
+                    device={device}
+                    isOpen={device.source === openDevice}
+                    onToggle={() => onToggleDevice(device.source)}
+                    onChanged={onDecided}
+                />
+            ))}
+
             <div aria-live="polite">
+                {questions.map((question) => (
+                    <DeviceQuestionCard key={question.id} question={question} onDecided={onDecided} />
+                ))}
                 {reviews.map((review) => (
                     <button
                         type="button"

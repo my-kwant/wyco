@@ -18,7 +18,7 @@ import {
     parseWycoYaml,
     type WorkerSupervisor,
 } from "../../dist/exports.js";
-import { environmentOf, program, view, type Units } from "../helpers.ts";
+import { environmentOf, openPage, program, view, type Units } from "../helpers.ts";
 
 type Changes = Record<string, Partial<CapabilityDescriptor> | null>;
 
@@ -588,12 +588,15 @@ describe("What the shell and agents are told about a paused unit (M7.5)", () => 
         const asAgent = (method: string, route: string, body?: object) => request(auth.agentToken, method, route, body);
         const summary = async () => (await asUser("GET", "/units")).body.units[0];
         const { view_key: viewKey } = await summary();
+        const page = await openPage((route) =>
+            app.request(route, { headers: { Authorization: `Bearer ${auth.shellToken}` } }),
+        );
 
         restart("nas", PRIVATE);
         const paused = await summary();
         assert.deepEqual([paused.paused_by, paused.view_key], [[NOW_PRIVATE], null]);
         assert.equal((await asUser("GET", "/units/board/view-bundle")).body.code, "PAUSED");
-        assert.equal((await asUser("POST", "/units/board/sessions", { view_key: viewKey })).body.code, "PAUSED");
+        assert.equal((await asUser("POST", "/units/board/sessions", { view_key: viewKey, page_id: page.id })).body.code, "PAUSED");
         assert.match((await asUser("POST", "/units/board/start")).body.error, /is paused/);
 
         const opened = await asAgent("POST", "/units/board/open", { input: { title: "New" } });

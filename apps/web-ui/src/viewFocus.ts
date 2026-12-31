@@ -64,8 +64,9 @@ const MOVES: Record<State, Record<Input, Move | "stay" | "giveBack">> = {
     },
 };
 
-interface ViewReport {
-    type: "pointerdown" | "pointerup" | "focus" | "blur";
+/** What the user did in a view, or what happened to its focus. */
+export interface ViewReport {
+    type: "pointerdown" | "pointerup" | "keydown" | "focus" | "blur";
     /** Milliseconds between the event and the report. A view that is busy handles a press late. */
     late: number;
 }

@@ -10,10 +10,11 @@ import {
     unitTitle,
 } from "@wyco/core/shell";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { UnitSummary, ViewBundle, ViewJsonEntry } from "../api.js";
+import type { DeviceStatus, UnitSummary, ViewBundle, ViewJsonEntry } from "../api.js";
 import { capabilitiesOf, reachSummary, reveal } from "../describe.js";
 import { useViewUpdates } from "../useViewUpdates.js";
 import { AskTable } from "./AskTable.js";
+import { DeviceLabels } from "./DeviceLabels.js";
 import { Access, useOrigins } from "./Disclosure.js";
 import { Icon, Time } from "./Icon.js";
 import { RequestCard } from "./Questions.js";
@@ -211,6 +212,7 @@ export function UnitTile({
     bundle,
     input,
     catalogue,
+    devices,
     frame,
     asks,
     onDecided,
@@ -218,11 +220,13 @@ export function UnitTile({
     onReload,
     onUnasked,
     onReview,
+    onShowDevice,
 }: {
     unit: UnitSummary;
     bundle: ViewBundle | null;
     input: Record<string, unknown>;
     catalogue: ReadonlyMap<string, CapabilityDescriptor>;
+    devices: DeviceStatus[];
     frame: TileFrameProps;
     asks: ApprovalRequest[];
     onDecided: (requestId: string, approved: boolean) => void;
@@ -237,6 +241,7 @@ export function UnitTile({
     onReload: () => Promise<void>;
     onUnasked: (unasked: AskReason[]) => Promise<void>;
     onReview: () => void;
+    onShowDevice: (source: string) => void;
 }) {
     const [showsAccess, setShowsAccess] = useState(false);
     const [contentHeight, setContentHeight] = useState<number>();
@@ -247,6 +252,7 @@ export function UnitTile({
     const access = unit.approved_access ?? unit.access;
     const caps = useMemo(() => capabilitiesOf(access, catalogue), [access, catalogue]);
     const isPaused = unit.paused_by.length > 0;
+    const reach = `${reachSummary(manifest, caps)}${unit.approved_unasked.length > 0 ? ", asks less" : ""}`;
 
     const updates = useViewUpdates({
         unitId: unit.id,
@@ -264,15 +270,18 @@ export function UnitTile({
             isPaused={isPaused}
             contentHeight={isPaused ? undefined : contentHeight}
             aside={
-                <button
-                    type="button"
-                    className="link reach"
-                    aria-expanded={showsAccess}
-                    onClick={() => setShowsAccess(!showsAccess)}
-                >
-                    {isPaused ? "Paused" : reachSummary(manifest, caps)}
-                    {!isPaused && unit.approved_unasked.length > 0 && ", asks less"}
-                </button>
+                <>
+                    <button
+                        type="button"
+                        className="link reach"
+                        title={isPaused ? undefined : reach}
+                        aria-expanded={showsAccess}
+                        onClick={() => setShowsAccess(!showsAccess)}
+                    >
+                        {isPaused ? "Paused" : reach}
+                    </button>
+                    <DeviceLabels devices={devices} unitId={unit.id} onShowDevice={onShowDevice} />
+                </>
             }
             above={
                 <>

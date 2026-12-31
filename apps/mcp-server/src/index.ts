@@ -214,8 +214,8 @@ function resolveLocalDaemonEntry(): string | null {
 
 /** Adds how to write a unit to an answer that has its manifest. Errors have none. */
 function withGuide(body: Record<string, unknown>): Record<string, unknown> {
-    const manifest = body.manifest as UnitManifest | undefined;
-    return manifest ? { ...body, guide: guideFor(manifest) } : body;
+    const { manifest, declarations } = body as { manifest?: UnitManifest; declarations?: string | null };
+    return manifest ? { ...body, guide: guideFor(manifest, declarations ?? undefined) } : body;
 }
 
 type ByUnit = Record<string, Record<string, unknown>>;

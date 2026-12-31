@@ -1,10 +1,8 @@
 import crypto from "node:crypto";
+import type { ReportedPress } from "@wyco/core/shell";
 import { filter, take, type Subscription } from "rxjs";
-import type { Caller, Session } from "./caller.js";
+import { nextMoment, pressNow, type Caller, type Press, type Session, type Use } from "./caller.js";
 import type { SlotProvider } from "./slots.js";
-
-/** Far more views than anyone has open. Tabs that close without saying so leave theirs behind. */
-const MAX_VIEW_SESSIONS = 200;
 
 export class SessionError extends Error {
     readonly code: "NOT_INSTALLED" | "OUTDATED" | "PAUSED";
@@ -29,7 +27,11 @@ interface StoredSession extends Session {
     key: string;
     ending: AbortController;
     following: Subscription;
+    press: (Press & { number: number }) | null;
 }
+
+/** That of a view, or of a program that all share, which follows another such program. */
+type StoredUse = Omit<Use, "by"> & { sessionId: string };
 
 /**
  * Issues sessions, and ends each one when its unit is paused or removed, or when an update changes its
@@ -38,6 +40,8 @@ interface StoredSession extends Session {
  */
 export class SessionRegistry {
     private readonly sessions = new Map<string, StoredSession>();
+    /** Who follows the programs that all share, by unit ID. */
+    private readonly uses = new Map<string, Set<StoredUse>>();
 
     constructor(private readonly onEnd: (session: Session) => void = () => {}) {}
 
@@ -71,9 +75,9 @@ export class SessionRegistry {
             key: current.key,
             ending,
             following,
+            press: null,
         };
         this.sessions.set(id, session);
-        this.dropOldestViews();
         return session;
     }
 
@@ -88,12 +92,29 @@ export class SessionRegistry {
             return null;
         }
 
-        const { unitId, runs, ended, callerId } = session;
+        const { unitId, runs, ended, callerId, press } = session;
         const caller = callerId === null ? null : this.find(callerId);
         if (callerId !== null && !caller) {
             return null;
         }
-        return { id, unitId, runs, ended, revisionId: current.revisionId, caller };
+        const users = () => (runs === "background" && !caller ? this.usersOf(unitId) : []);
+        return { id, unitId, runs, ended, revisionId: current.revisionId, press, caller, users };
+    }
+
+    /** Notes that a run follows the program that all share. Call what this returns once it leaves. */
+    follow(programId: string, { id: sessionId }: Session, press: Press | null): () => void {
+        const use: StoredUse = { sessionId, since: nextMoment(), press };
+        const uses = this.uses.get(programId) ?? new Set();
+        this.uses.set(programId, uses.add(use));
+        return () => void uses.delete(use);
+    }
+
+    /** Notes a press that a call follows. Only the first one that names it says when that was. */
+    notePress(id: string, { number, ms_ago: msAgo }: ReportedPress): void {
+        const session = this.sessions.get(id);
+        if (session && number > (session.press?.number ?? 0)) {
+            session.press = { number, ...pressNow(msAgo) };
+        }
     }
 
     end(id: string): void {
@@ -108,10 +129,10 @@ export class SessionRegistry {
         this.onEnd(session);
     }
 
-    private dropOldestViews(): void {
-        const views = [...this.sessions.values()].filter(({ runs }) => runs === "screen");
-        for (const { id } of views.slice(0, Math.max(0, views.length - MAX_VIEW_SESSIONS))) {
-            this.end(id);
-        }
+    private usersOf(programId: string): Use[] {
+        return [...(this.uses.get(programId) ?? [])].flatMap(({ sessionId, since, press }) => {
+            const by = this.find(sessionId);
+            return by ? [{ by, since, press }] : [];
+        });
     }
 }

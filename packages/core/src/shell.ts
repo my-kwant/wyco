@@ -1,5 +1,7 @@
+import type { CapabilityDescriptor } from "./capability.js";
 import type { AskReason } from "./consent.js";
 import type { ConfirmationMode, UnitManifest } from "./manifest.js";
+import type { Signal } from "./signal.js";
 
 /**
  * How the shell shows views. The shell lays out its tiles with these numbers, agents are told
@@ -54,6 +56,18 @@ export function runsPerCall({ runs, input, output }: UnitManifest): boolean {
     return runs === "background" && (input !== undefined || output?.shape === "request");
 }
 
+/**
+ * What code calls to follow whether it is in control of what a source changes. wyco answers that itself. It
+ * is no capability, so no unit lists it and nobody approves it.
+ */
+export function controlId(source: string): string {
+    return `${source}.control`;
+}
+
+export function isControl(id: string): boolean {
+    return id.endsWith(".control");
+}
+
 /** What the user has to do before a call that is asked about for these reasons. */
 export function confirmationMode(
     reasons: readonly AskReason[],
@@ -68,3 +82,20 @@ export function confirmationMode(
     }
     return reasons.length > 0 ? "per_invocation" : "none";
 }
+
+/** How long after the user pressed something in a view its calls count as what they asked for. */
+export const PRESS_COUNTS_MS = 5000;
+
+/** What the shell says about the press that a call follows. */
+export interface ReportedPress {
+    /** Counts up in each view, and so tells one press from the next. */
+    number: number;
+    ms_ago: number;
+}
+
+/** What wyco sends the shell about a stream that a view follows, all of them over one connection. */
+export type StreamEvent = { stream_id: string } & (
+    | { signal: Signal<unknown> }
+    /** The last one. */
+    | { end: { status: "ok" } | { status: "error"; code: string; message: string } }
+);

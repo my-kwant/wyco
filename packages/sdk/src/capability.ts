@@ -52,7 +52,18 @@ export interface FireConfig<I extends z.ZodTypeAny = NoInput> extends CommonConf
     handler: Handler<I, void | Promise<void>>;
 }
 
-/** What `request`, `stream` and `fire` make, ready to register with a server. */
+export interface ControlConfig<S extends z.ZodTypeAny> {
+    /** What the user calls what this server controls, such as "the light". */
+    device: string;
+    /** What `save` returns, with all that `restore` needs. */
+    state: S;
+    /** Called before an app gets it. */
+    save: (ctx: CapabilityContext) => Promise<z.infer<S>>;
+    /** Called once an app is done with it. */
+    restore: (ctx: CapabilityContext, state: z.infer<S>) => Promise<void>;
+}
+
+/** What `request`, `stream`, `fire` and `control` make, ready to register with a server. */
 export interface CapabilityDefinition {
     readonly name: string;
     readonly description: string;
@@ -63,6 +74,8 @@ export interface CapabilityDefinition {
     readonly output: z.ZodTypeAny;
     readonly tiers: Record<string, DisclosureTierSpec>;
     readonly tierOrder: readonly string[];
+    /** Only from `control`: what one app at a time is in control of. */
+    readonly device?: string;
     /** Runs the handler. Whatever its shape, the result is a sequence, and `fire` ends with one `null`. */
     readonly run: (ctx: CapabilityContext, arg: unknown) => AsyncIterable<unknown>;
 }
@@ -114,6 +127,31 @@ export function fire<I extends z.ZodTypeAny = NoInput>(
             await config.handler(ctx, arg);
             yield null;
         },
+    };
+}
+
+/**
+ * Lets only one app at a time change what a server controls, for servers where two apps would only overwrite
+ * each other. wyco decides which one that is, with the user, and refuses the calls with an effect of all
+ * others. Without this, all apps may make changes at the same time.
+ */
+export function control<S extends z.ZodTypeAny>(config: ControlConfig<S>): CapabilityDefinition {
+    const { device, state, save, restore } = config;
+    return {
+        ...request("control", {
+            description: `Says how ${device} is set. With \`restore\`, sets it like that again.`,
+            effect: "mutating",
+            input: z.object({ restore: state.optional() }),
+            output: state.nullable(),
+            handler: async (ctx, { restore: saved }) => {
+                if (saved === undefined) {
+                    return save(ctx);
+                }
+                await restore(ctx, saved);
+                return null;
+            },
+        }),
+        device,
     };
 }
 

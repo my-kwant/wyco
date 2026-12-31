@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import { createServer, fire, request, stream } from "@wyco/sdk";
+import { control, createServer, fire, request, stream } from "@wyco/sdk";
 import { z } from "zod";
 
 /**
@@ -55,6 +55,15 @@ const Light = z.object({
     kelvin: z.number().nullable(),
     segments: z.array(Color.nullable()).describe("The color of each part, from the start. Empty if not known"),
 });
+
+type Light = z.infer<typeof Light>;
+
+/** What goes on by itself after a command, with all that it takes to go on with it later. */
+const Effect = z.union([
+    z.object({ scene: Scene, brightness: Brightness.optional() }),
+    z.object({ fadeTo: Brightness, endsAt: z.number().describe("Unix time in milliseconds") }),
+]);
+type Effect = z.infer<typeof Effect>;
 
 const State = Light.extend({
     running: z.string().nullable().describe('A moving scene or a fade, such as "aurora" or "fade"'),
@@ -131,12 +140,16 @@ async function setSegments(groups: Group[]): Promise<void> {
     await write("/segments", { groups }, { segments, color: null, kelvin: null });
 }
 
-/** Colors for the whole strip, with equal neighbours sent as one. */
-function groupsOf(colors: Rgb[]): Group[] {
+/** Colors along the strip, with equal neighbours sent as one. A segment without one stays as it is. */
+function groupsOf(colors: Array<Rgb | null>): Group[] {
     const groups: Group[] = [];
-    for (const [i, [r, g, b]] of colors.entries()) {
+    for (const [i, color] of colors.entries()) {
+        if (!color) {
+            continue;
+        }
+        const [r, g, b] = color;
         const last = groups.at(-1);
-        if (last && last.r === r && last.g === g && last.b === b) {
+        if (last?.indices.at(-1) === i - 1 && last.r === r && last.g === g && last.b === b) {
             last.indices.push(i);
         } else {
             groups.push({ indices: [i], r, g, b });
@@ -156,14 +169,15 @@ async function read(signal?: AbortSignal): Promise<void> {
 
 let newest = new AbortController();
 let queue: Promise<unknown> = Promise.resolve();
-let effect: Promise<void> = Promise.resolve();
+let effect: { kind: Effect; done: Promise<void> } | null = null;
 
 /** Sends one command after the other. A new one ends a running effect, and keeps older ones from starting one. */
 function command(action: (signal: AbortSignal) => Promise<void>): Promise<void> {
     newest.abort();
     const { signal } = (newest = new AbortController());
     const done = queue.then(async () => {
-        await effect; // a step already on its way has to arrive first
+        await effect?.done; // a step already on its way has to arrive first
+        effect = null;
         update({ running: null, error: null });
         await action(signal);
     });
@@ -172,19 +186,25 @@ function command(action: (signal: AbortSignal) => Promise<void>): Promise<void> 
 }
 
 /** Goes on after the call that started it has returned, until the next command. */
-function start(name: string, signal: AbortSignal, run: () => Promise<void>): void {
+function start(kind: Effect, signal: AbortSignal, run: () => Promise<void>): void {
     if (signal.aborted) {
         return;
     }
-    update({ running: name });
-    effect = run().then(
-        () => update({ running: null }),
+    update({ running: "scene" in kind ? kind.scene : "fade" });
+    const done = run().then(
+        () => stop(null),
         (err: unknown) => {
             if (!signal.aborted) {
-                update({ running: null, error: err instanceof Error ? err.message : String(err) });
+                stop(err instanceof Error ? err.message : String(err));
             }
         },
     );
+    effect = { kind, done };
+}
+
+function stop(error: string | null): void {
+    effect = null;
+    update({ running: null, error });
 }
 
 const mix = (from: number, to: number, part: number) => Math.round(from + (to - from) * part);
@@ -193,6 +213,87 @@ const mixColors = (a: Rgb, b: Rgb, part: number): Rgb => [
     mix(a[1], b[1], part),
     mix(a[2], b[2], part),
 ];
+
+async function showScene(name: z.infer<typeof Scene>, brightness: number | undefined, signal: AbortSignal) {
+    if (name === "rainbow") {
+        const block = SEGMENTS / RAINBOW.length;
+        const show = (step: number) =>
+            setSegments(
+                groupsOf(
+                    Array.from({ length: SEGMENTS }, (_, i) => RAINBOW[Math.floor(((i + step) % SEGMENTS) / block)]!),
+                ),
+            );
+        await setPower(true);
+        await setBrightness(brightness ?? 60);
+        await show(0);
+        start({ scene: name, brightness }, signal, async () => {
+            for (let step = 1; ; step++) {
+                await sleep(STEP_MS, undefined, { signal });
+                await show(step);
+            }
+        });
+        return;
+    }
+
+    const moving = name in MOVING_SCENES;
+    const scene = { ...STILL_SCENES, ...MOVING_SCENES }[name];
+    const colors: Rgb[] = "colors" in scene ? (scene.colors as Rgb[]) : [scene.rgb as Rgb];
+    await setPower(true);
+    await setBrightness(brightness ?? scene.brightness);
+    await setColor(colors[0]!);
+    if (!moving) {
+        return;
+    }
+
+    start({ scene: name, brightness }, signal, async () => {
+        for (let step = 1; ; step++) {
+            await sleep(STEP_MS, undefined, { signal });
+            const at = Math.floor(step / STEPS_PER_COLOR);
+            const from = colors[at % colors.length]!;
+            const to = colors[(at + 1) % colors.length]!;
+            await setColor(mixColors(from, to, (step % STEPS_PER_COLOR) / STEPS_PER_COLOR));
+        }
+    });
+}
+
+/** From the brightness that it has now. */
+function fadeTo(to: number, endsAt: number, signal: AbortSignal): void {
+    const from = state.brightness ?? to;
+    start({ fadeTo: to, endsAt }, signal, async () => {
+        const total = Math.max(0, endsAt - Date.now());
+        const steps = Math.max(1, Math.min(Math.abs(to - from), Math.floor(total / STEP_MS)));
+        for (let step = 1; step <= steps; step++) {
+            await sleep(total / steps, undefined, { signal });
+            await setBrightness(mix(from, to, step / steps));
+        }
+        if (to === 0) {
+            await setPower(false);
+        }
+    });
+}
+
+/** Sets all that is known of it. */
+async function show({ on, brightness, color, kelvin, segments }: Light): Promise<void> {
+    if (on === false && state.on === false) {
+        return;
+    }
+    if (on) {
+        await setPower(true);
+    }
+    if (color) {
+        await setColor([color.r, color.g, color.b]);
+    } else if (kelvin !== null) {
+        await setWhite(kelvin);
+    } else if (segments.some((segment) => segment !== null)) {
+        await setSegments(groupsOf(segments.map((segment) => segment && [segment.r, segment.g, segment.b])));
+    }
+    if (brightness !== null) {
+        await setBrightness(brightness);
+    }
+    if (on === false) {
+        await setPower(false);
+    }
+}
 
 const lighting = createServer("lighting", { description: "The Govee light strip", version: "0.1.0" });
 
@@ -253,6 +354,41 @@ lighting.register(
                 signal.removeEventListener("abort", notify);
             }
         },
+    }),
+);
+
+lighting.register(
+    control({
+        device: "the light",
+        state: z.object({ light: Light, effect: Effect.nullable() }),
+        save: ({ signal }) => {
+            // After the commands before this one, and without ending an effect
+            const saved = queue.then(async () => {
+                if (!effect) {
+                    await read(signal).catch((err: unknown) => {
+                        // What was set last is close enough
+                        if (state.on === null) {
+                            throw err;
+                        }
+                    });
+                }
+                return { light: Light.parse(state), effect: effect?.kind ?? null };
+            });
+            queue = saved.catch(() => {});
+            return saved;
+        },
+        restore: (_, { light, effect: saved }) =>
+            command(async (signal) => {
+                if (saved && "scene" in saved) {
+                    await showScene(saved.scene, saved.brightness, signal);
+                    return;
+                }
+                await show(light);
+                if (saved) {
+                    // It goes on from where it was, and still ends in time
+                    fadeTo(saved.fadeTo, saved.endsAt, signal);
+                }
+            }),
     }),
 );
 
@@ -359,50 +495,7 @@ lighting.register(
             brightness: Brightness.optional().describe("Percent. Each scene has its own if left out"),
         }),
         handler: (_, { name, brightness }) =>
-            command(async (signal) => {
-                if (name === "rainbow") {
-                    const block = SEGMENTS / RAINBOW.length;
-                    const show = (step: number) =>
-                        setSegments(
-                            groupsOf(
-                                Array.from(
-                                    { length: SEGMENTS },
-                                    (_, i) => RAINBOW[Math.floor(((i + step) % SEGMENTS) / block)]!,
-                                ),
-                            ),
-                        );
-                    await setPower(true);
-                    await setBrightness(brightness ?? 60);
-                    await show(0);
-                    start(name, signal, async () => {
-                        for (let step = 1; ; step++) {
-                            await sleep(STEP_MS, undefined, { signal });
-                            await show(step);
-                        }
-                    });
-                    return;
-                }
-
-                const moving = name in MOVING_SCENES;
-                const scene = { ...STILL_SCENES, ...MOVING_SCENES }[name];
-                const colors: Rgb[] = "colors" in scene ? (scene.colors as Rgb[]) : [scene.rgb as Rgb];
-                await setPower(true);
-                await setBrightness(brightness ?? scene.brightness);
-                await setColor(colors[0]!);
-                if (!moving) {
-                    return;
-                }
-
-                start(name, signal, async () => {
-                    for (let step = 1; ; step++) {
-                        await sleep(STEP_MS, undefined, { signal });
-                        const at = Math.floor(step / STEPS_PER_COLOR);
-                        const from = colors[at % colors.length]!;
-                        const to = colors[(at + 1) % colors.length]!;
-                        await setColor(mixColors(from, to, (step % STEPS_PER_COLOR) / STEPS_PER_COLOR));
-                    }
-                });
-            }),
+            command((signal) => showScene(name, brightness, signal)),
     }),
 );
 
@@ -418,9 +511,12 @@ lighting.register(
         }),
         handler: (_, { from, to, minutes }) =>
             command(async (signal) => {
-                if (from === undefined) {
-                    await read();
-                }
+                // Also for its color, in case an app interrupts the fade and it has to go on
+                await read().catch((err: unknown) => {
+                    if (from === undefined) {
+                        throw err;
+                    }
+                });
                 const first = from ?? (state.on === false ? 0 : state.brightness);
                 if (first === null) {
                     throw new Error("The light did not say how bright it is. Say where to start with `from`.");
@@ -428,17 +524,7 @@ lighting.register(
                 await setBrightness(first);
                 await setPower(true);
 
-                start("fade", signal, async () => {
-                    const total = minutes * 60_000;
-                    const steps = Math.max(1, Math.min(Math.abs(to - first), Math.floor(total / STEP_MS)));
-                    for (let step = 1; step <= steps; step++) {
-                        await sleep(total / steps, undefined, { signal });
-                        await setBrightness(mix(first, to, step / steps));
-                    }
-                    if (to === 0) {
-                        await setPower(false);
-                    }
-                });
+                fadeTo(to, Date.now() + minutes * 60_000, signal);
             }),
     }),
 );

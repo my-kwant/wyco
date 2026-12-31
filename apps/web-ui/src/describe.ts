@@ -9,7 +9,16 @@ import type {
     UnitManifest,
 } from "@wyco/core";
 import { confirmationMode, runsPerCall, unitTitle } from "@wyco/core/shell";
-import type { AccessOrigin, UnitAccess, UnitSummary, RevisionSummary } from "./api.js";
+import type {
+    AccessOrigin,
+    DevicePriority,
+    DeviceRequest,
+    DeviceStatus,
+    Handover,
+    RevisionSummary,
+    UnitAccess,
+    UnitSummary,
+} from "./api.js";
 
 /** Plain-language and field-level descriptions of what a capability discloses. */
 
@@ -398,6 +407,97 @@ export function whyClosed(unit: UnitSummary): string | null {
     return `${name} isn't finished yet. Its agent still has to submit working code.`;
 }
 
+/** The devices to show: those that an approved app can change, and those with something for the user to undo. */
+export function shownDevices(devices: readonly DeviceStatus[], units: Iterable<UnitSummary>): DeviceStatus[] {
+    const changed = [...units]
+        .flatMap((unit) => unit.approved_access ?? [])
+        .filter(({ effect }) => effect !== "none");
+    return devices.filter(
+        ({ source, locked, priorities }) =>
+            locked || priorities.length > 0 || changed.some(({ id }) => id.startsWith(`${source}.`)),
+    );
+}
+
+export interface DeviceQuestion extends DeviceRequest {
+    device: DeviceStatus;
+}
+
+/** The apps that wait for the user to say whether they get a device, the first one first. */
+export function deviceQuestions(devices: readonly DeviceStatus[]): DeviceQuestion[] {
+    return devices
+        .flatMap((device) => device.asking.map((request) => ({ ...request, device })))
+        .sort((a, b) => a.since - b.since);
+}
+
+/** "42 minutes" or "2 hours 5 minutes", and never less than a minute. */
+function duration(ms: number): string {
+    const total = Math.max(1, Math.ceil(ms / 60_000));
+    const count = (n: number, unit: string) => (n > 0 ? [`${n} ${unit}${n === 1 ? "" : "s"}`] : []);
+    return [...count(Math.floor(total / 60), "hour"), ...count(total % 60, "minute")].join(" ");
+}
+
+export function capitalized(text: string): string {
+    return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+const nameOfPlace = (unitId: string | null) => (unitId === null ? "An agent" : unitTitle(unitId));
+const timeLeft = (until: number | null, now: number) => (until === null ? "" : `, ${duration(until - now)} left`);
+
+/** Who may change a device now, and who goes on after that. */
+export function deviceLine({ name, stack, locked }: DeviceStatus, now = Date.now()): string {
+    const device = capitalized(reveal(name));
+    if (locked) {
+        return `${device} is locked${timeLeft(locked.until, now)}`;
+    }
+    const [top, next, ...others] = stack.map((place) => nameOfPlace(place.unit_id));
+    if (top === undefined) {
+        return `No app is using ${reveal(name)}`;
+    }
+    const after = [...(next ? [`then ${next}`] : []), ...(others.length > 0 ? [`and ${others.length} more`] : [])];
+    return `${device}: ${top}${after.length > 0 ? `, ${after.join(" ")}` : ""}`;
+}
+
+/** For the title of an app: whether it has a device, or why not. Null if it doesn't use it at the moment. */
+export function deviceLabel({ name, stack, asking, locked, refused }: DeviceStatus, unitId: string): string | null {
+    const device = reveal(name);
+    const isRefused = refused.includes(unitId);
+    if (locked) {
+        return isRefused ? `${capitalized(device.replace(/^the /i, ""))} locked` : null;
+    }
+    if (asking.some((request) => request.unit_id === unitId)) {
+        return `Asks for ${device}`;
+    }
+    const turn = stack.findIndex((place) => place.unit_id === unitId);
+    if (turn >= 0) {
+        return `${turn === 0 ? "Has" : "Waiting for"} ${device}`;
+    }
+    return isRefused ? `Without ${device}` : null;
+}
+
+/** Each app that uses a device, and when it is its turn. */
+export function deviceStack({ stack }: DeviceStatus, now = Date.now()) {
+    const turn = (i: number) => ["Has it now", "Next"][i] ?? "After that";
+    return stack.map(({ id, unit_id: unitId, until }, i) => ({
+        id,
+        name: nameOfPlace(unitId),
+        turn: `${turn(i)}${timeLeft(until, now)}`,
+    }));
+}
+
+/** What the user is asked if an app wants a device that another one has. */
+export function deviceQuestion({ unit_id: unitId, device }: DeviceQuestion): { title: string; text: string } {
+    const name = reveal(device.name);
+    const app = unitTitle(unitId);
+    const title = `Let ${app} use ${name}?`;
+    const later = `If you say “Not now”, ${app} has its turn once nobody else needs ${name}.`;
+    const holder = device.stack[0]?.unit_id ?? null;
+    if (holder === null) {
+        return { title, text: `An agent changed ${name}, and it stays like that until you allow this. ${later}` };
+    }
+    const who = holder === unitId ? `${app}, open in another window,` : unitTitle(holder);
+    return { title, text: `${who} is using ${name} right now, and goes on afterwards. ${later}` };
+}
+
 const INVISIBLE =
     /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]|\udb40[\udc00-\udfff]/g;
 
@@ -484,6 +584,18 @@ function traceLine({ revision_id, revision_number, access_from: from }: Revision
     return `Update ${revision_number}, access from update ${from.revision_number}`;
 }
 
+/** What the user said when one unit wanted a device that another one had. */
+function handoverLine({ unit_id: unitId, over, handover }: DevicePriority & { handover: Handover }): string {
+    const name = unitTitle(unitId);
+    if (handover === "no") {
+        return `Not for ${name}`;
+    }
+    if (handover === "always" && over) {
+        return `${name} may always interrupt ${unitTitle(over)}`;
+    }
+    return `For ${name}, ${handover === "one_hour" ? "for 1 hour" : "until it's done"}`;
+}
+
 /** Who made a decision, and below it who had asked and which unit it is about. */
 export function whoDecided(
     record: DecisionRecord,
@@ -511,6 +623,13 @@ export function whoDecided(
         if (unasked.length === 0) {
             lines.push("Asks about everything again");
         }
+    }
+    if (details?.handover) {
+        lines.push(handoverLine(details as unknown as DevicePriority & { handover: Handover }));
+    }
+    if (Array.isArray(details?.dropped)) {
+        const dropped = (details.dropped as Array<string | null>).map(nameOfPlace).join(", ");
+        lines.push(details.unit_id ? `Back to ${unitTitle(String(details.unit_id))}, without ${dropped}` : `Without ${dropped}`);
     }
     if (trace) {
         const isNamed = actor === "unit" || requester?.actor === "unit";

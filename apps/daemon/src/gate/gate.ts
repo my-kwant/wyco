@@ -57,6 +57,7 @@ import {
 import { ApprovalBroker, ApprovalError } from "./approvals.js";
 import { AuditLog, POLICY, USER } from "./audit.js";
 import { CallGate } from "./calls.js";
+import { DeviceChoices } from "./device-choices.js";
 import {
     environmentId,
     environmentToSave,
@@ -189,6 +190,7 @@ export interface WycoGateOptions {
     validator?: SchemaValidator;
     audit?: AuditLog;
     store?: DiskUnitStore;
+    deviceChoices?: DeviceChoices;
 }
 
 /** Runs a unit in the background for a caller, for as long as that listens. */
@@ -241,6 +243,8 @@ export class WycoGate {
     /** What units tell the user. */
     readonly inbox = new Inbox();
     readonly store?: DiskUnitStore;
+    /** What the user decided about whose turn it is. */
+    readonly deviceChoices: DeviceChoices;
     private readonly revisions?: RevisionStore;
     private readonly environments?: EnvironmentStore;
     private readonly slots = new Map<string, UnitSlot>();
@@ -297,6 +301,7 @@ export class WycoGate {
         this.validator = opts.validator ?? new SchemaValidator();
         this.audit = opts.audit ?? new AuditLog();
         this.store = opts.store;
+        this.deviceChoices = opts.deviceChoices ?? new DeviceChoices();
         this.revisions = opts.store && new RevisionStore(opts.store.rootDir);
         this.environments = opts.store && new EnvironmentStore(opts.store.rootDir);
         this.calls = new CallGate(this, this.registry, this.approvals, this.validator, this.audit);
@@ -827,6 +832,7 @@ export class WycoGate {
         // Those of a unit that nothing runs of yet follow nothing
         this.approvals.withdraw(({ kind, target }) => kind === "input" && target === unitId);
         this.calls.forgetErrorsOf(unitId);
+        this.deviceChoices.forget(unitId);
         this.resolveDrafts();
         this.offerUnits();
 

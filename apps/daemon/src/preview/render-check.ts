@@ -1,8 +1,14 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import type { JsonSchema } from "@wyco/core";
-import { MAX_AUTO_TILE_HEIGHT, MIN_TILE_HEIGHT, NARROWEST_TILE_WIDTH, USUAL_TILE_WIDTHS } from "@wyco/core/shell";
+import {
+    MAX_AUTO_TILE_HEIGHT,
+    MIN_TILE_HEIGHT,
+    NARROWEST_TILE_WIDTH,
+    USUAL_TILE_WIDTHS,
+    controlId,
+} from "@wyco/core/shell";
 import { VIEW_SRCDOC } from "@wyco/core/view";
-import type { Environment } from "../gate/environments.js";
+import type { DescribedEnvironment } from "../gate/environments.js";
 import { SchemaValidator } from "../gate/validator.js";
 import { Browser, findBrowser, type Page } from "./browser.js";
 import { HOST, PROBE, type Clicked, type Measured } from "./render-scripts.js";
@@ -64,7 +70,7 @@ export interface TrialInput extends RenderInput {
 
 export interface RenderInput {
     /** What the view may use. */
-    environment: Environment;
+    environment: DescribedEnvironment;
     /** Compiled view, from `compileView`. */
     bundle: string;
     /** What the agent opens it with. Made up from the unit's own schema when missing. */
@@ -135,7 +141,6 @@ function valuesFor(source: Source, supplied: unknown): unknown[] {
     if (supplied !== undefined) {
         return source.stream ? (supplied as unknown[]) : [supplied];
     }
-
     const count = source.stream ? 4 : 1;
     return Array.from({ length: count }, (_, n) => sampleFor(source.schema, n));
 }
@@ -372,7 +377,7 @@ export class RenderChecker {
     constructor(private readonly findExecutable: () => string | null = findBrowser) {}
 
     /** Problems with agent-supplied sample data, so a mistake there is not blamed on the view. */
-    sampleProblems(environment: Environment, samples: unknown = {}): string[] {
+    sampleProblems(environment: DescribedEnvironment, samples: unknown = {}): string[] {
         if (typeof samples !== "object" || samples === null || Array.isArray(samples)) {
             return ["sample_data: must be an object keyed by the ID of what the view uses"];
         }
@@ -411,13 +416,14 @@ export class RenderChecker {
         await browser?.kill();
     }
 
-    private sourcesOf({ capabilities }: Environment): Map<string, Source> {
-        return new Map(
-            capabilities.map(({ id, shape, output_schema: schema }) => [
-                id,
-                { stream: shape === "stream", schema },
-            ]),
-        );
+    private sourcesOf({ capabilities, devices }: DescribedEnvironment): Map<string, Source> {
+        return new Map([
+            ...capabilities.map(
+                (use): [string, Source] => [use.id, { stream: use.shape === "stream", schema: use.output_schema }],
+            ),
+            // Nothing else is there, so the view is in control
+            ...devices.map(({ source }): [string, Source] => [controlId(source), { stream: true, schema: { const: true } }]),
+        ]);
     }
 
     /** One at a time, so a slow view cannot make another look slow. */

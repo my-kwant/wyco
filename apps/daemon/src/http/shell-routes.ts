@@ -1,12 +1,27 @@
+import crypto from "node:crypto";
 import { setCookie } from "hono/cookie";
 import { streamSSE } from "hono/streaming";
 import { auditTime, map, merge, mergeMap } from "rxjs";
+import { z } from "zod";
+import { USER } from "../gate/audit.js";
+import { HandoverSchema } from "../gate/control.js";
+import { PrioritySchema } from "../gate/device-choices.js";
 import type { InputAppliedEvent } from "../gate/gate.js";
 import { SHELL_COOKIE, SHELL_SESSION_TTL_MS } from "./auth.js";
 import { newRoutes, type DaemonRoutes, type OpenedUnit, type RouteContext } from "./context.js";
 
+const LockBodySchema = z
+    .object({
+        /** Null for until the user unlocks it. */
+        minutes: z.number().int().positive().max(24 * 60).nullable(),
+    })
+    .strict();
+
+const AnswerBodySchema = z.object({ id: z.string().min(1), handover: HandoverSchema }).strict();
+const ReturnBodySchema = z.object({ id: z.string().min(1) }).strict();
+
 /** Signing the shell in, and what it shows beside the units. */
-export function shellRoutes({ gate, auth, supervisor, opened$, sources }: RouteContext): DaemonRoutes {
+export function shellRoutes({ gate, auth, supervisor, opened$, pages, sources }: RouteContext): DaemonRoutes {
     const routes = newRoutes();
 
     /** Something about the units changed. Close changes are joined: the shell reloads its list. */
@@ -39,45 +54,134 @@ export function shellRoutes({ gate, auth, supervisor, opened$, sources }: RouteC
     /** What units told the user since the daemon started, oldest first. */
     routes.get("/notifications", (c) => c.json({ notifications: gate.inbox.list() }));
 
+    /** What only one app at a time may change, which apps use it, and which ones the user is asked about. */
+    routes.get("/devices", (c) => c.json({ devices: gate.registry.devices().map((device) => device.status()) }));
+
+    routes.use("/devices/:source/*", async (c, next) => {
+        const source = c.req.param("source");
+        return deviceOf(source) ? next() : c.json({ error: `There is no device of "${source}"` }, 404);
+    });
+    const deviceOf = (source: string) => gate.registry.devices().find((device) => device.source === source);
+    const record = (action: string, source: string, details?: Record<string, unknown>) =>
+        gate.audit.record({ ...USER, purpose: "", action: `${action}:${source}`, outcome: "granted", details });
+
+    /** Keeps all apps from changing a device. */
+    routes.post("/devices/:source/lock", async (c) => {
+        const parsed = LockBodySchema.safeParse(await c.req.json());
+        if (!parsed.success) {
+            return c.json({ error: parsed.error.message }, 400);
+        }
+        const source = c.req.param("source");
+        const { minutes } = parsed.data;
+        record("lock_device", source);
+        deviceOf(source)!.lock(minutes === null ? null : Date.now() + minutes * 60_000);
+        return c.json({ ok: true });
+    });
+
+    /** Lets the app have it that wants it. */
+    routes.post("/devices/:source/unlock", (c) => {
+        const source = c.req.param("source");
+        record("unlock_device", source);
+        deviceOf(source)!.unlock();
+        return c.json({ ok: true });
+    });
+
+    /** Whether an app gets a device that another one has. */
+    routes.post("/devices/:source/answer", async (c) => {
+        const parsed = AnswerBodySchema.safeParse(await c.req.json());
+        if (!parsed.success) {
+            return c.json({ error: parsed.error.message }, 400);
+        }
+        const source = c.req.param("source");
+        const { id, handover } = parsed.data;
+        const device = deviceOf(source)!;
+        const { stack, asking } = device.status();
+        const question = asking.find((other) => other.id === id);
+        if (!question || !device.answer(id, handover)) {
+            return c.json({ error: "It doesn't need an answer any more" }, 409);
+        }
+        record("hand_over_device", source, { unit_id: question.unit_id, over: stack[0]?.unit_id ?? null, handover });
+        return c.json({ ok: true });
+    });
+
+    /** Drops the apps above another one, which goes on. */
+    routes.post("/devices/:source/return", async (c) => {
+        const parsed = ReturnBodySchema.safeParse(await c.req.json());
+        if (!parsed.success) {
+            return c.json({ error: parsed.error.message }, 400);
+        }
+        const source = c.req.param("source");
+        const device = deviceOf(source)!;
+        const { stack } = device.status();
+        const place = stack.findIndex(({ id }) => id === parsed.data.id);
+        if (place < 0 || !device.returnTo(parsed.data.id)) {
+            return c.json({ error: "That app isn't waiting any more" }, 409);
+        }
+        const dropped = stack.slice(0, place).map((app) => app.unit_id);
+        record("return_device", source, { unit_id: stack[place]!.unit_id, dropped });
+        return c.json({ ok: true });
+    });
+
+    /** Drops all apps. */
+    routes.post("/devices/:source/clear", (c) => {
+        const source = c.req.param("source");
+        const device = deviceOf(source)!;
+        const dropped = device.status().stack.map((app) => app.unit_id);
+        if (!device.clear()) {
+            return c.json({ error: "No app is using it any more" }, 409);
+        }
+        record("clear_device", source, { dropped });
+        return c.json({ ok: true });
+    });
+
+    /** Takes back that one app may always interrupt another one. */
+    routes.post("/devices/:source/drop-priority", async (c) => {
+        const parsed = PrioritySchema.safeParse(await c.req.json());
+        if (!parsed.success) {
+            return c.json({ error: parsed.error.message }, 400);
+        }
+        const source = c.req.param("source");
+        record("drop_device_priority", source, parsed.data);
+        deviceOf(source)!.dropPriority(parsed.data);
+        return c.json({ ok: true });
+    });
+
     /** Configured sources, including those that failed to start and why. */
     routes.get("/sources", (c) => c.json({ sources: sources() }));
 
     /** Trusted-path `/view/json` inspector endpoint (populated by `channel: "view_only"` calls). */
     routes.get("/view/json", (c) => c.json({ entries: gate.calls.listViewJson() }));
 
-    /** Trusted Shell live event bus (notifications, /view/json updates, open_unit). */
+    /**
+     * What an open page of the shell hears without asking, including the streams that its views follow. It
+     * gives itself an ID, except for one from before an update, which only has to hear that it is outdated.
+     */
     routes.get("/events/sse", (c) =>
         streamSSE(c, async (sse) => {
-            const send = (event: string, data: object) => {
+            const { open, send } = pages.connect(c.req.query("page") ?? crypto.randomUUID(), (event, data) => {
                 void sse.writeSSE({ event, data: JSON.stringify(data) });
-            };
-            const sendInput = ({ unit_id, input, open }: InputAppliedEvent) => {
+            });
+            const sendInput = ({ unit_id, input, open: isOpened }: InputAppliedEvent) => {
                 send("unit_input", { unit_id, input });
-                if (open && gate.getUnit(unit_id)?.active) {
+                if (isOpened && gate.getUnit(unit_id)?.active) {
                     send("open_unit", { unit_id, input });
                 }
             };
 
-            const messages = gate.inbox.added$.subscribe((message) => send("notify", message));
-            const unsubViewJson = gate.calls.onViewJson((entry) => send("view_json", entry));
-            const unsubInput = gate.onInputApplied(sendInput);
-            const opened = opened$.subscribe((unit: OpenedUnit) => send("open_unit", unit));
+            open.add(gate.inbox.added$.subscribe((message) => send("notify", message)));
+            open.add(gate.calls.onViewJson((entry) => send("view_json", entry)));
+            open.add(gate.onInputApplied(sendInput));
+            open.add(opened$.subscribe((unit: OpenedUnit) => send("open_unit", unit)));
             // Only nudges: the shell fetches the details from /requests and /units
-            const unsubRequests = gate.approvals.onChange(() => send("requests", {}));
-            const changes = unitChanges$.subscribe(() => send("units", {}));
-            const sourceChanges = gate.registry.changes$.subscribe(() => send("catalogue", {}));
+            open.add(gate.approvals.onChange(() => send("requests", {})));
+            open.add(unitChanges$.subscribe(() => send("units", {})));
+            open.add(gate.registry.changes$.subscribe(() => send("catalogue", {})));
+            const deviceChanges$ = merge(...gate.registry.devices().map((device) => device.changes$));
+            open.add(deviceChanges$.pipe(auditTime(50)).subscribe(() => send("devices", {})));
 
             await new Promise<void>((resolve) => {
-                sse.onAbort(() => {
-                    messages.unsubscribe();
-                    unsubViewJson();
-                    unsubInput();
-                    opened.unsubscribe();
-                    unsubRequests();
-                    changes.unsubscribe();
-                    sourceChanges.unsubscribe();
-                    resolve();
-                });
+                open.add(resolve);
+                sse.onAbort(() => open.unsubscribe());
             });
         }),
     );

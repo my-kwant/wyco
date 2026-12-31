@@ -12,6 +12,7 @@ import type {
     UnitLifecycle,
     UnitManifest,
 } from "@wyco/core";
+import type { ReportedPress } from "@wyco/core/shell";
 import type { CallResult, SendCall, CapabilityCall } from "./viewCalls.js";
 
 /**
@@ -32,6 +33,16 @@ async function getJson<T>(route: string): Promise<T> {
         throw new Error(`GET ${route} failed: ${res.status}`);
     }
     return (await res.json()) as T;
+}
+
+/**
+ * True if wyco serves another version of the page by now than this one, because it was updated and started
+ * again while the page was open. The build names the page's script after its contents.
+ */
+export async function isPageOutdated(): Promise<boolean> {
+    const script = document.querySelector("script[type=module][src]")?.getAttribute("src");
+    const res = await fetch(`${DAEMON_URL}/`, { cache: "no-store" });
+    return Boolean(script) && res.ok && !(await res.text()).includes(`"${script}"`);
 }
 
 export async function pairShell(code: string): Promise<boolean> {
@@ -234,12 +245,15 @@ export async function fetchViewBundle(unitId: string): Promise<ViewBundle | null
     return { code: await res.text(), key };
 }
 
-/** Null if the view with this key is no longer the one in use, or the unit is paused. */
-export async function openViewSession(unitId: string, viewKey: string): Promise<string | null> {
+/**
+ * Null if the view with this key is no longer the one in use, or the unit is paused. The session ends with
+ * the connection of the page.
+ */
+export async function openViewSession(unitId: string, viewKey: string, pageId: string): Promise<string | null> {
     const res = await fetch(`${DAEMON_URL}/units/${encodeURIComponent(unitId)}/sessions`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ view_key: viewKey }),
+        body: JSON.stringify({ view_key: viewKey, page_id: pageId }),
     });
     if ([403, 404, 409].includes(res.status)) {
         return null;
@@ -251,18 +265,20 @@ export async function openViewSession(unitId: string, viewKey: string): Promise<
 }
 
 export async function closeViewSession(sessionId: string): Promise<void> {
-    await fetch(`${DAEMON_URL}/sessions/${encodeURIComponent(sessionId)}`, {
-        method: "DELETE",
-        keepalive: true,
-    });
+    await fetch(`${DAEMON_URL}/sessions/${encodeURIComponent(sessionId)}`, { method: "DELETE" });
 }
 
-const postJson = (route: string, body: object) =>
+const postJson = (route: string, body: object, signal?: AbortSignal) =>
     fetch(`${DAEMON_URL}${route}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
+        signal,
     });
+
+/** The user pressed something in a view that follows `control()`. */
+export const reportPress = (sessionId: string, press: ReportedPress) =>
+    postJson(`/sessions/${encodeURIComponent(sessionId)}/press`, press);
 
 export async function planUnits(units: Record<string, UnitManifest>): Promise<void> {
     const res = await postJson("/units/plan", { units });
@@ -277,6 +293,78 @@ export async function submitSources(units: Record<string, { source: string }>): 
         throw new Error(await res.text());
     }
 }
+
+/** What only one app at a time may change, such as a light. */
+export interface DeviceStatus {
+    source: string;
+    /** Such as "the light". */
+    name: string;
+    /**
+     * The apps that use it. The first one is in control, and the others go on in this order. `unit_id` is null for
+     * what an agent changed. Empty while the device is locked.
+     */
+    stack: DevicePlace[];
+    /** The runs that the user still has to answer about. */
+    asking: DeviceRequest[];
+    /**
+     * The units that are refused without a question, because the user dropped them. While the device is locked,
+     * all that use it or try to.
+     */
+    refused: string[];
+    /** Set while no app may change it: until when, or until the user unlocks it. */
+    locked: { until: number | null } | null;
+    priorities: DevicePriority[];
+}
+
+export interface DevicePlace {
+    id: string;
+    unit_id: string | null;
+    /** Until when, if the user lent it for a time. */
+    until: number | null;
+}
+
+/** An app wants what another one is using. */
+export interface DeviceRequest {
+    id: string;
+    unit_id: string;
+    since: number;
+}
+
+/** One unit may always interrupt another. */
+export interface DevicePriority {
+    unit_id: string;
+    over: string;
+}
+
+/** Whether, and for how long, a unit gets what another one has. */
+export type Handover = "no" | "until_done" | "one_hour" | "always";
+
+export const fetchDevices = async () => (await getJson<{ devices: DeviceStatus[] }>("/devices")).devices;
+
+async function changeDevice(source: string, action: string, body: object): Promise<void> {
+    const res = await postJson(`/devices/${encodeURIComponent(source)}/${action}`, body);
+    if (!res.ok) {
+        const answer = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(answer.error ?? `That didn't work: ${res.status}`);
+    }
+}
+
+/** Without `minutes`, until the user unlocks it. */
+export const lockDevice = (source: string, minutes: number | null) => changeDevice(source, "lock", { minutes });
+
+export const unlockDevice = (source: string) => changeDevice(source, "unlock", {});
+
+export const answerDevice = (source: string, id: string, handover: Handover) =>
+    changeDevice(source, "answer", { id, handover });
+
+/** Drops all apps above this place. */
+export const returnDevice = (source: string, id: string) => changeDevice(source, "return", { id });
+
+/** Drops all apps. */
+export const clearDevice = (source: string) => changeDevice(source, "clear", {});
+
+export const dropPriority = (source: string, priority: DevicePriority) =>
+    changeDevice(source, "drop-priority", priority);
 
 /**
  * Allows the waiting update of a unit, and those that belong to it. `unasked` is what the user doesn't
@@ -377,65 +465,11 @@ export async function fetchAudit(limit: number): Promise<DecisionRecord[]> {
     return data.records;
 }
 
-const postCall = (route: string, params: object, signal: AbortSignal) =>
-    fetch(`${DAEMON_URL}${route}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(params),
-        signal,
-    });
-
 export const invokeOnce: SendCall<CapabilityCall> = async (params, onData, abort) => {
-    const res = await postCall("/invoke/unit", params, abort);
+    const res = await postJson("/invoke/unit", params, abort);
     const result = (await res.json()) as CallResult & { signal?: Signal<unknown> };
     if (result.signal) {
         onData(result.signal);
     }
     return result;
-};
-
-/** Reads the SSE stream that `POST /invoke/unit/stream` answers with. */
-export const invokeStream: SendCall<CapabilityCall> = async (params, onData, abort) => {
-    const res = await postCall("/invoke/unit/stream", params, abort);
-    if (!res.ok || !res.body) {
-        return (await res.json()) as CallResult;
-    }
-
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-    let currentEvent = "message";
-
-    while (true) {
-        const { value, done } = await reader.read();
-        if (done) {
-            // The daemon always says how a stream ended
-            throw new Error("The stream was cut off");
-        }
-        buffer += decoder.decode(value, { stream: true });
-
-        let idx: number;
-        while ((idx = buffer.indexOf("\n")) !== -1) {
-            const line = buffer.slice(0, idx).replace(/\r$/, "");
-            buffer = buffer.slice(idx + 1);
-
-            if (line === "") {
-                currentEvent = "message";
-                continue;
-            }
-            if (line.startsWith("event:")) {
-                currentEvent = line.slice(6).trim();
-            } else if (line.startsWith("data:")) {
-                const raw = line.slice(5).trim();
-                if (currentEvent === "data") {
-                    onData(JSON.parse(raw) as Signal<unknown>);
-                } else if (currentEvent === "complete") {
-                    return { status: "ok" };
-                } else if (currentEvent === "error") {
-                    const { code, message } = JSON.parse(raw) as { code: string; message: string };
-                    return { status: "error", code, message, wasOpen: true };
-                }
-            }
-        }
-    }
 };

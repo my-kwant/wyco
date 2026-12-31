@@ -38,6 +38,7 @@ export class ViewSession {
         }
     }
 
+    /** If the whole page goes away, wyco ends the session by itself. */
     close(): void {
         this.closed = true;
         this.opening

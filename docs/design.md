@@ -136,6 +136,8 @@ nas.register(
 await nas.serve(); // stdio MCP + wyco metadata in v1
 ```
 
+A source for something that two apps would only overwrite for each other, such as a light, also registers `control({ device, state, save, restore })`. Then one app at a time may change it, and wyco keeps track of which one. See [Control of a device](#control-of-a-device).
+
 ### Brownfield Overlay (`wyco.yaml`) & Adoption Path
 
 wyco does **not** require a big-bang migration of existing MCP configs:
@@ -308,12 +310,26 @@ Release is final. Once an agent has a payload, wyco cannot recall it or govern w
   * **"Can read", not "has read".** wyco cannot follow a value inside a unit, so it goes by what the unit may read. The approval screen can then say in advance which calls will ask. A unit that may still hold such data after an update counts too: an open view and a program's output are dropped when an update changes what asks, and saved data keeps its labels (M8).
   * **Labels also go down, to a run with an input.** Its calls count what the unit can read and what every unit above it can read. The question appears in the open view that it runs for, and the user's choices for that view count.
   * **A background unit that runs for no view cannot ask.** Nobody is there to answer, so such a call fails and is recorded as denied, unless the user switched the question off. The approval screen says so beforehand, and so do the instructions for agents.
+* **One app at a time** changes a device. See [Control of a device](#control-of-a-device).
 * **No Declassification:** Users cannot clear a unit's `sensitive` or `untrusted` labels. From M8, a user decides whether what they enter themselves is private. That choice never clears a label inherited from a source.
 * **Inputs:** An agent may freely change the `input` of a view that can only read, private data included. If the view holds an `external`, `mutating` or `destructive` capability, or passes input to a unit that does, that always requires `per_invocation` approval showing the new values, so an injected agent cannot silently steer what is sent or changed.
 * **Purpose:** A human-readable reason shown at approval and recorded in the audit log. It is the agent's claim, not a security boundary.
 * **Iframe Isolation:** `sandbox="allow-scripts"` (no `allow-same-origin`, `allow-popups`, `allow-top-navigation`) + CSP `default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline'; img-src data: blob:; form-action 'none';` + dedicated `MessageChannel`.
 * **Keyboard:** Only a press or the Tab key moves the focus into a view. The sandbox does not ensure this, and neither does a modal dialog, so the shell does (F6 in [current-state.md](current-state.md)).
 * **Deno Containment:** `--deny-all` with `stdin`/`stdout` NDJSON IPC and locally pre-bundled `esbuild` output (zero filesystem, env, or network permissions).
+
+### Control of a device
+
+A source can say that only one app at a time may change what it controls. The permission to change it belongs to a unit and is part of its approval. The permit to do so now belongs to a run, and wyco hands it out while units run:
+
+* **The runs that use the device are a stack, and the one on top has the permit,** for itself and everything that it uses. The first run that makes a change starts it. Once a run ends, the next one goes on, and the source restores what it saved before.
+* **Another run is refused** with `NOT_IN_CONTROL`, and the user is asked whether it may go on top: until it is done, for 1 hour, or always from this unit to that one. If not, it goes to the bottom, and has its turn after all others.
+* **A press by the user in a view** puts it on top without a question. The shell reports presses, so the code of a view can't make one up. An approved call counts as a press. Whatever the user decides later, with another press, an answer or a lock, outranks it.
+* **The user can drop runs from the stack:** all above one of them, or every one. They stay out until the user presses something there, or they start again.
+* **The user can lock the device** for some time or until they unlock it. Then no app gets it, and neither does an agent's call that `agent_access` allows without a question.
+* **Code can follow `control()`** from `@wyco/<source>` to give the device back before its run ends. It is no capability, and so no part of an approval.
+
+This keeps apps out of each other's way. It is not a protection of private data: whether a call asks is decided as before. [remodel.md](remodel.md#control-of-a-device-built) has the details.
 
 ---
 
@@ -741,7 +757,7 @@ Keep the existing discover → plan → author → verify → approve workflow. 
 * **Bind callers at the daemon.** Build on the shell and agent roles from M6.5. Bind iframe and worker requests to host-issued installation, revision and component sessions. Caller-supplied IDs or confirmation flags alone carry no authority. Restrict browser origins and apply the same checks to subscriptions and capability calls.
 * **Sessions.** The daemon issues a session for each open view and each running program. A call names only its session, and the daemon looks up the application, component and revision.
     * The shell gets a session only for the exact view it loaded, and only while that is the one in use. A program gets its session when it starts. The view's own code never sees its session.
-    * A session ends when an update changes the component's code or access, or what the user is asked before its calls. It also ends when the view closes or the program stops. Any other update does not interrupt it: the session goes on in the new revision.
+    * A session ends when an update changes the component's code or access, or what the user is asked before its calls. It also ends when the view closes, when the connection of its page is gone, or when the program stops. Any other update does not interrupt it: the session goes on in the new revision.
     * Ending a session stops its streams, withdraws what it was asking the user, and cancels anything the user allowed that it had not done yet. A call that already started is not interrupted.
     * What the user confirms counts for the session that asked, not for other copies of the view.
     * Sessions are kept in memory. After a restart, a view that is still the one in use gets a new one.

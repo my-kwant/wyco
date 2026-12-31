@@ -46,6 +46,7 @@ export class Inbox {
             attested: true,
         },
         declared: { labels: [], effect: "none" },
+        onlyForUnits: true,
         invoker: async (input, caller) => {
             if (caller) {
                 this.add(caller.unitId, MessageSchema.parse(input));

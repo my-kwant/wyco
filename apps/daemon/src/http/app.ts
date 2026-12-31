@@ -12,6 +12,7 @@ import { unitRoutes } from "./unit-routes.js";
 import { DaemonAuth, SHELL_COOKIE, isAgentRoute, isPublicRoute, isTrustedOrigin } from "./auth.js";
 import { callRoutes } from "./call-routes.js";
 import { newRoutes, type DaemonRoutes, type OpenedUnit, type RouteContext } from "./context.js";
+import { OpenPages } from "./pages.js";
 import { shellPage } from "./shell-page.js";
 import { shellRoutes } from "./shell-routes.js";
 
@@ -39,6 +40,7 @@ export function createDaemonApp(
         supervisor,
         programs: new ProgramRunner(gate, supervisor),
         submissions: new SubmissionQueue(gate, opts.renderChecker),
+        pages: new OpenPages((sessionId) => gate.calls.endSession(sessionId)),
         opened$: new Subject<OpenedUnit>(),
         sources: opts.sources ?? (() => []),
     };

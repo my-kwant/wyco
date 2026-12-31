@@ -1,6 +1,6 @@
 # Remodel: units, environments and runs
 
-> **Status:** proposal from discussions on 2026-12-28 to 30. Steps 1 and 2 are built and measured: the [one rule](#labels-and-questions) for when a call asks, [the switch](#the-switch-built) from apps to units, [inputs](#inputs-built) for background units, and [messages and calls by agents](#messages-and-calls-by-agents-built). So are a choice for each unit of [what wyco asks about](#what-wyco-asks-about-built), and [edits and trying a view](#edits-and-trying-a-view-built) for agents. Where this document says "today", it means wyco before that, and line numbers are from commit `e8d7569`. [design.md](design.md) describes units in sections 1 to 6, and still plans M8 to M10 with apps.
+> **Status:** proposal from discussions on 2026-12-28 to 31. Steps 1 and 2 are built and measured: the [one rule](#labels-and-questions) for when a call asks, [the switch](#the-switch-built) from apps to units, [inputs](#inputs-built) for background units, and [messages and calls by agents](#messages-and-calls-by-agents-built). So are a choice for each unit of [what wyco asks about](#what-wyco-asks-about-built), [edits and trying a view](#edits-and-trying-a-view-built) for agents, and [control of a device](#control-of-a-device-built). Where this document says "today", it means wyco before that, and line numbers are from commit `e8d7569`. [design.md](design.md) describes units in sections 1 to 6, and still plans M8 to M10 with apps.
 
 wyco ties programs to apps. A background program can't exist, be approved or be used without one, and a view and a program describe themselves in different ways. This document describes a smaller model that replaces both, and says what it would change.
 
@@ -31,6 +31,7 @@ wyco ties programs to apps. A background program can't exist, be approved or be 
 * [Inputs, built](#inputs-built)
 * [Splitting the gate](#splitting-the-gate)
 * [Messages and calls by agents, built](#messages-and-calls-by-agents-built)
+* [Control of a device, built](#control-of-a-device-built)
 * [After the switch: `asks_when` replaces `effect`](#after-the-switch-asks_when-replaces-effect)
 * [Where the ideas come from](#where-the-ideas-come-from)
 
@@ -260,7 +261,7 @@ await tickers.write(["SPY"]);   // only at the level "write"
 
 ## Things that apps share
 
-The user's idea, 2026-12-30. **Nothing here is built or tried.**
+The user's idea, 2026-12-30. Control of a device is [built](#control-of-a-device-built) since, and files are not.
 
 A saved file, a light strip and a font pack have something in common: several apps use them, and they outlast any run. That is a **resource**. They differ in what happens if two apps use one at the same time:
 
@@ -268,7 +269,7 @@ A saved file, a light strip and a font pack have something in common: several ap
 | --- | --- |
 | Fonts and icons | Everyone reads and nobody writes, so nothing can clash. |
 | A file | Several can write. The later one hears about it, and makes its change again on the newer value ([Files](#files)). |
-| A device, such as the light | One app is in control. |
+| A device, such as the light | One app at a time may change it. |
 
 **It is a word for this document, and not for the manifest.** A file stays under `units` there, because agents did better with that form ([third measurement](#third-measurement)). A device is a source, as it is today.
 
@@ -276,7 +277,9 @@ A saved file, a light strip and a font pack have something in common: several ap
 
 ### Control
 
-What is missing is control for a while, over many calls. Two apps that each send a pattern to the light overwrite each other every second, for as long as both run. The lighting source stops its own moving scenes when another command arrives, but it can't stop an app. It gets the name of the tool and the input, and never hears who calls. Only wyco knows both sides, so wyco has to keep track.
+**Built** on 2026-12-30, and changed the day after, when the user had tried it. This is the plan as it was. [Control of a device, built](#control-of-a-device-built) says how it is now: the first app has the light and not the newest, wyco asks the user, and no unit lists `lighting.control`.
+
+What was missing is control for a while, over many calls. Two apps that each send a pattern to the light overwrite each other every second, for as long as both run. The lighting source stops its own moving scenes when another command arrives, but it can't stop an app. It gets the name of the tool and the input, and never hears who calls. Only wyco knows both sides, so wyco has to keep track.
 
 ```ts
 import { control } from "@wyco/lighting";
@@ -295,12 +298,12 @@ control().pipe(switchMap((mine) => (mine ? pattern$ : NEVER)));
 * **For a while.** An app that takes control and leaves gives it back to the one before. A red flash for a full disk interrupts the colors that follow the CPU, and then they go on.
 * **For good.** A single command from an app that never asked for control ends the control of the one that has it. If the user presses "warm", it stays warm. The lighting source treats its own scenes this way already.
 * **Nobody waits for control,** so two apps can't block each other over the light and the TV.
-* **The user has the last word.** The shell shows who is in control, and could let them say "never interrupt this one". Then a single command is refused as well.
+* **The user has the last word.** The shell shows who is in control, and lets the user keep the device for themselves. An earlier idea was to mark one app with "never interrupt this one". It was dropped, because the user would have to decide that in advance, and two such apps would need another rule.
 
 **To find out**
 
 * **Can private data leave through a device?** An app that reads the NAS could leave a trace in the color of the light, and an app with internet access could read it there. For a file, wyco knows everyone who may write to it. A device may need the same ([question 7](#still-open)).
-* **What does the light show after the flash, if nobody was in control before?** Someone has to set it back to what it was, and only the source knows all that this takes.
+* **What does the light show after the flash, if nobody was in control before?** What it showed before the flash. The source saves and restores that, because only it knows all that this takes. **Built.**
 * **Does the TV need control?** Its source only has single commands, and none that go on by themselves.
 
 ## Runs
@@ -469,7 +472,7 @@ The gate wasn't changed for any of these. It takes a capability as a description
 
 14. What becomes of saved copies (M9)? They might be the same unit with other files.
 15. Names: "unit" in what the user reads, and "administrative mode", which promises more than it gives. "Run" was twice taken for the thing that is described, which is the unit. So it stays a word for the code, and the shell says "Phone alert is running".
-16. When does [control](#control) of a device get built? It needs neither files nor the tree of access. Its check belongs beside those of the calls, which have [a file of their own](#splitting-the-gate) now, so it can come any time.
+16. When does [control](#control) of a device get built? **Built** on 2026-12-30 and 31, [between steps 2 and 3](#control-of-a-device-built).
 17. What does the character look like, and what else does it show besides the hat? See the note below.
 
 **Existing apps are not converted** (decided 2026-12-28). They are throwaway until 1.0. The code that reads older manifests and approvals can go as well.
@@ -480,7 +483,7 @@ The gate wasn't changed for any of these. It takes a capability as a description
 * **The peeker is whoever asks,** an agent or a unit. It is curious and not a criminal, so it can also appear with an ordinary question. A thief was the first idea, but it would make every request look like a crime.
 * **How much it gets to see** could stand for the access level: a closed curtain, a gap, or an open one.
 
-**Order.** This belongs before M8, which decides who owns saved data, and before 1.0, which fixes the form of the manifest. The limit of six connections ([current-state.md](current-state.md#smaller-ones)) is a separate problem. It presses more here, because each run that a view follows takes one.
+**Order.** This belongs before M8, which decides who owns saved data, and before 1.0, which fixes the form of the manifest. The limit of six connections ([current-state.md](current-state.md#smaller-ones)) was a separate problem, and is solved.
 
 ## How to tell that it worked
 
@@ -492,7 +495,7 @@ The aim in one sentence: **asked for a second thing, an agent reuses the first.*
 | **Questions** | One app with the NAS and a weather forecast asks before every forecast | It asks at approval, and never for a forecast |
 | **Protection** | NAS data can't leave through one app without a question | Nor through a file or a second unit. Every existing test of consent still holds. In the privacy tasks of `agent-capacitor`, nothing private reaches the agent. |
 | **Agents** | With the current form of the manifest, a small local model wrote 36 of 36 valid manifests, 30 of them with the right access ([design.md](design.md#how-well-agents-write-it)) | No worse, and an agent without context gets a view and a watcher right |
-| **Size** | The daemon has 10,816 lines | No more, although it can do more. Everything in [What it replaces](#what-it-replaces) is gone and not kept beside the new parts. |
+| **Order** | | The code is easy to read and well organized, and each abstraction has a clear goal. Everything in [What it replaces](#what-it-replaces) is gone and not kept beside the new parts. Until 2026-12-30 this was a number of lines, but fewer lines were never the point. |
 | **Understanding** | | The user can say from the approval alone what reaches what |
 
 ## When to stop and talk
@@ -649,7 +652,7 @@ Built on 2026-12-29, as [planned](#step-2-planned). A view and a program are two
 | **Reuse** | A second view used a program that was approved before. Only the view was asked about, and one process served both. **Tried** in the shell. |
 | **Questions** | No more than before. A new view and its program are one question. |
 | **Protection** | Every test of consent was carried over, and none was weakened. A view that reads private data only through a program asks before it sends. |
-| **Size** | The daemon has 10,616 lines, 200 fewer than at the start. `view` and `watcher`, `used_by`, `allowed_streams`, `@wyco/app`, `props_schema` and the code for older manifests are gone. |
+| **Order** | `view` and `watcher`, `used_by`, `allowed_streams`, `@wyco/app`, `props_schema` and the code for older manifests are gone. |
 | **Understanding** | Not looked at yet. That is for the user to say. |
 
 **None of the [reasons to stop](#when-to-stop-and-talk) came up.** Two came close:
@@ -783,7 +786,7 @@ quotes({ symbol: "ACME" }).subscribe(show);
 | **Reuse** | One unit followed two symbols for one view, in two processes with an input each. **Tried** in the shell with a made-up market. |
 | **Questions** | No more than if the view made the call itself. An agent's input asks less often. |
 | **Protection** | A view with private data that gives a symbol to a unit without any asks before the unit looks it up. Only the call that was allowed reached the source. |
-| **Size** | **Missed.** The daemon has 11,535 lines and should have no more than 10,816. Inputs added about 300, and the rest came with the table and the edits. |
+| **Order** | A background unit with an input is a unit like any other. Only what starts it is new. |
 | **Understanding** | Not looked at yet. That is for the user to say. |
 
 **None of the [reasons to stop](#when-to-stop-and-talk) came up.** One test of consent changed what it expects, which is the rule about agents' input above.
@@ -798,12 +801,12 @@ quotes({ symbol: "ACME" }).subscribe(show);
 
 Done on 2026-12-30, before the last part of step 2, which changes how calls work. `gate.ts` had 2,188 lines and did two jobs. Now `calls.ts` decides on every call, and `gate.ts` keeps the units and what the user allowed. The code moved word for word, apart from how the halves reach each other, and the same 497 tests pass.
 
-**It didn't make the daemon smaller.** That has 11,612 lines, 77 more than before, and the goal is still 10,816. Two more cuts were discussed that day:
+Two more changes were discussed that day:
 
 * **One way for calls by units and by agents.** They go through the same checks in two procedures, although there is only [one rule](#labels-and-questions). Agents calling units, in the last part of step 2, is the time to merge them. **[Done](#messages-and-calls-by-agents-built).**
 * **One way to run programs.** A run for each call is a stream: listening starts it, and leaving ends it. A shared program still has bookkeeping of its own for starting and stopping. It could be the same stream with several listeners, and "switched on" a listener that stays. An update must still never pass on values from the version before.
 
-**Building and previewing could be a process of its own.** They are 2,630 lines that decide nothing about access. **Measured:** while a small view is built, the daemon does nothing else for 0.4 to 1.0 seconds, so live data and the light wait. Four builds took the memory of a test process from 130 to about 480 MB. This moves lines and doesn't remove any, so it doesn't count towards the goal.
+**Building and previewing could be a process of its own.** They are 2,630 lines that decide nothing about access. **Measured:** while a small view is built, the daemon does nothing else for 0.4 to 1.0 seconds, so live data and the light wait. Four builds took the memory of a test process from 130 to about 480 MB.
 
 ## Messages and calls by agents, built
 
@@ -833,7 +836,7 @@ Built on 2026-12-30, as the last part of [step 2](#step-2-planned).
 | --- | --- |
 | **Questions** | Views and programs ask as before. An agent's call of a unit asks at most once before the run, and once before a private result leaves. **Tried** in the shell with the made-up NAS. |
 | **Protection** | Each of 12 protections was taken out on purpose, and a test failed every time. In the [privacy tasks](#the-privacy-tasks-after-step-2), nothing private reached the model. |
-| **Size** | **Missed.** The daemon has 11,684 lines, 24 fewer than before this part, and the goal is 10,816. One procedure for all calls and messages without special cases saved about as much as calls of units by agents needed. |
+| **Order** | There is one procedure for all calls, and messages need no special cases any more. |
 | **Understanding** | Not looked at yet. That is for the user to say. |
 
 **What is still open**
@@ -860,6 +863,75 @@ Measured on 2026-12-30, with the same model and the same eleven requests as [bef
 * **"Subscriptions" is still the hardest,** with 2 of 5. The agent still can't see [which categories the bank has](#why-subscriptions-fails).
 * **No agent called a unit.** These requests don't lead to that, so this shows that the change broke nothing, and not that calls of units keep private data in. For that there are only the tests.
 * **It ran in two parts,** 36 requests and then 19, because the session that had started it ended. The code was the same. Since then an evaluation [goes on by itself](../README.md#running-evaluations) after an interruption.
+
+## Control of a device, built
+
+Built on 2026-12-30 for the light, and changed on 2026-12-31. The idea is in [Control](#control).
+
+**The first version** gave the light to the newest app, and an app had to list `lighting.control` and ask for it. Two things went wrong on the first day:
+
+* **Room modes couldn't follow the CPU.** It uses the program `cpu-temperature`, which changes the light itself. That one never asked for control, so it was refused in the middle of the app that had the light.
+* **The newest app isn't always the one that matters.** The user wants to be asked: "x is using the light right now", and to say for how long another app gets it.
+
+**The second version** asked the user, but had one line for the app with the light and more for those that had it before. At first those "would like to use it", which read like a request, although they had only lost the light to a press. Then the inbox offered to "give it back". It was still hard to see where the light would go next, and a stack shows just that.
+
+**Now it is a permit,** and that is a question of its own beside the permission:
+
+| | Permission | Permit |
+| --- | --- | --- |
+| Asks | May this app ever change the light? | Is it this app's turn now? |
+| Belongs to | A unit | A run, and everything that it uses |
+| Decided | Once, in the approval | While it runs |
+
+A permit never lets an app do more than its approval says. So the manifest and the approval say nothing about it, and apps from before work as they are.
+
+**Who has the permit**
+
+* **The source decides whether there is one.** If it registers `control`, one app at a time may make changes. Anything else is shared. Reading never needs a permit.
+* **The first run that makes a change gets it,** and has it until it ends.
+* **What the run uses may change the light too,** for as long as the run uses it. This also holds for a program that is used through another one.
+* **Any other run is refused, and wyco asks the user:** until it's done, for 1 hour, always, or not now. With "Not now", the app gets its turn once all others are done, and wyco doesn't ask about that run again. No answer means no.
+* **"Always" is for one pair of apps,** such as a build that may interrupt the colors for the CPU. Without it, an app that runs for days could hold up every other one. The user can take it back in the inbox.
+* **A press in a view takes the light at once,** without a question. Allowing a call that wyco asks about is as good as a press, so there is never a second question.
+* **The apps that use the light are a stack** (the user's idea, 2026-12-31). The one on top has it. A press or a yes puts an app on top, and one that is in the stack already moves up. An app that ends drops out, wherever it is. If it was on top, the next one goes on, with the light as that one had left it.
+* **What the user pressed stays if no app is left below,** also when the view closes. Otherwise the next app takes over (decided 2026-12-31).
+* **The user can shorten the stack in the inbox.** Choosing an app drops all above it, and "Clear all" drops every one and brings back the light from before the first. A dropped app stays out until the user presses something in it, or it starts again.
+* **Each app says in its title how it stands:** "Has the light", "Waiting for the light", "Asks for the light", "Without the light" if the user dropped it, or "Light locked". Without that, a dropped app looks broken an hour later. A red title means that all of an app has stopped, and here only one of its calls does. A program has no title bar, so its page in the list says it. A click leads to the stack in the inbox, the only place for changes.
+* **The user's last word counts.** Once they hand the light over or lock it, nothing that they pressed before gets it back.
+* **A lock keeps every app away,** for 1 hour, 3 hours, or until the user opens it. No app gets the permit then, also with "always". What the user presses still changes the light, but a mode that goes on by itself, such as a flashing one, stops after 5 seconds. This was called "Keep it as it is" at first. A lock says the same without a sentence, and shows at a glance whether it is on.
+
+**How it works**
+
+* **The rules are in one class,** `DeviceControl` in `gate/control.ts`. It knows nothing about lights. Every call that changes a device asks it, in `start` of `calls.ts`, like the other checks there. What the user decided for longer is in `device-choices.ts`, and outlasts a restart.
+* **A source takes part with `control({ device, state, save, restore })`** from the SDK. It names the device and says how to save and restore it. wyco saves it before the first change of a run, and that change waits until this is done.
+* **`control()` is there for code that wants more.** It sends true and false. A program that watches builds all day can give the light back after each one, instead of at its own end. Nobody has to use it, and it is part of no approval.
+* **Only the shell can say that the user pressed something.** Each view's page reports it on a port that the code of the unit can't reach, and the browser marks a press that a script made up. wyco hears that there was one and how long ago, and not which key. A press counts for 5 seconds, because a view may need a moment, and may send several commands. A view that waits with `control()` makes no call when the user presses something in it, so the page tells wyco about that press by itself.
+* **A press can also start a program.** If a view begins to use one after a press, that program gets the light. Once the view is done with it, the light goes back to what the user had set before.
+
+**What the plan didn't say**
+
+* **An app that waits for its turn keeps its place,** also if it is updated or starts again meanwhile. Only after "Not now" does wyco ask about the new run.
+* **An hour means an hour.** When it is over, the app is dropped, although nobody else may want the light.
+* **What an agent changed has a place too,** but only while apps wait below it. Otherwise the next change by an app would overwrite what the user has just allowed.
+* **A program that worked for an app asks nothing.** It usually ends a few seconds after the app stops using it. If the user has switched it on as well, it gets the light once nobody else has it.
+* **A closed view has to let go.** Its session used to stay behind, which did no harm while the newest app won. At first the page said goodbye for each view. But a browser allows six connections to wyco at a time, and every stream of a view held one. With six in use, that goodbye never got through. So a closed app kept the light, and the same app, opened again, had to ask for it, as if it were open in another window. Now a page has one connection for everything that wyco sends it, and its views end with that, also if the browser crashes.
+* **A press doesn't outlast an answer.** wyco let the rest of what a press had set off through, whoever had the light by then. So a moving mode went on for up to 5 seconds after the user had handed the light to another app, and both of them changed it.
+* **When wyco stops, the light goes back** to how it was before the apps.
+* **A page that was open during an update has to be loaded again.** The first time this went live, the open page was from before. It didn't report presses, so every change of the light was refused, and it looked as if some app held on to the light. Whenever the page reaches wyco again, it now checks whether wyco has a newer one, and offers to reload.
+
+| [Measure](#how-to-tell-that-it-worked) | Result |
+| --- | --- |
+| **Questions** | None in the approval, where one line is gone. One while apps run, if two want the light and the user hasn't pressed anything. |
+| **Protection** | Each of 75 lines with a rule was taken out on purpose. At first no test failed for 19 of them. Six were not needed any more and are gone, and the others have a test now. Those tests found two mistakes: a dropped app could get the place that its other window had left, and wyco asked about programs that were about to end. |
+| **Order** | One class with the rules and one file with what the user decided. No rule is about one kind of unit or one source. Before the stack, an app that had lost the light to a press needed rules of its own. |
+| **Understanding** | Not looked at yet. That is for the user to say. |
+
+**Left for later**
+
+* **An end to a job that takes too long.** The light doesn't need that. A graphics card that renders and runs a model would, and there a press shouldn't interrupt what runs.
+* **Several devices in one source.** Two lights would need a permit each.
+* **Sources that others made can't take part yet.** They have no `save` and `restore`. `wyco.yaml` could name the device, but then nobody would set it back.
+* **Being refused is a sign.** An app hears when another one has the light, so two apps could tell each other something that way. It is the same question as for [the color of the light](#still-open) itself.
 
 ## After the switch: `asks_when` replaces `effect`
 

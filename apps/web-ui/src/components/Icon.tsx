@@ -6,7 +6,10 @@ const PATHS = {
     check: "M4 10.5l4 4 8-9",
     wide: "M3 5h14v10H3zM12 5v10",
     left: "M12 5l-5 5 5 5",
+    down: "M5 8l5 5 5-5",
     right: "M8 5l5 5-5 5",
+    locked: "M5 9h10v8H5zM7 9V6.5a3 3 0 0 1 6 0V9",
+    unlocked: "M5 9h10v8H5zM7 9V6a3 3 0 0 1 5.8-1.1",
     remove: "M4 6h12M8 6V4h4v2M6 6l.7 10h6.6L14 6M8.5 9v4M11.5 9v4",
 } as const;
 

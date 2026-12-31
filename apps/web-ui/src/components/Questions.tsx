@@ -9,7 +9,7 @@ type Caps = ReadonlyMap<string, CapabilityDescriptor>;
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 /** The look reserved for wyco itself. Nothing a unit or agent supplies is ever styled this way. */
-function Ask({ title, children }: { title: string; children: ReactNode }) {
+export function Ask({ title, children }: { title: string; children: ReactNode }) {
     return (
         <section className="ask" aria-label={title}>
             <h3>{title}</h3>

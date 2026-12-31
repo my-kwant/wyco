@@ -22,6 +22,23 @@ M8 was added to 1.0 on 2026-12-27, after using the first apps that agents built 
 
 M7 comes first because the rest depend on it. An application can only be trusted with private data (M8) if an agent cannot quietly replace the code that reads it, and a template can only be reused (M9) if there is one known version to share.
 
+## Remodel: one app at a time has the light (2026-12-31)
+
+Two apps that both changed the light overwrote each other, for as long as both ran. Now one of them has the light, and wyco keeps track.
+
+- **The first app has it, and wyco asks you before another one gets it.** "Room modes is using the light right now." You can lend the light until the other app is done, for an hour, or always between these two. Then the first one goes on, and the light is as that app had set it, also in the middle of a scene or a fade. If you say "Not now", the other app has its turn after that.
+- **Apps can work together.** What an app uses may change the light for it. So Room modes can show the temperature of your CPU, although another program does that.
+- **What you press goes first.** Choose a mode in an app, and the light stays like that, whatever else is running. Close the app, and the next one takes over. If there is none, your mode stays on.
+- **The inbox shows who is next.** "The light: Room modes, then Room status" opens into a list of all apps that use the light. Choose one to drop those above it, or clear the list to get back the light from before. An app that you dropped stays out until you press something in it or start it again.
+- **Each app says how it stands.** Its title has a small label, such as "Has the light", "Waiting for the light" or, if you dropped it, "Without the light". A click on it opens the list.
+- **A lock keeps all apps away.** It is next to that line. Close it for 1 hour, 3 hours, or until you unlock it.
+- **An agent can't get around that.** A command that you allow changes the light. One that `wyco.yaml` allows without a question doesn't while an app has the light or you have locked it.
+- **A closed app lets go at once,** also if its tab or the whole browser is gone. All that wyco sends to a page now goes over one connection. Before, every value that an app followed took one of the six that a browser allows, so with a few apps open, everything else began to wait.
+
+**What you may notice:** nothing in your apps has to change, and there is nothing new to approve. If a page was open during the update, reload it once. From now on, the page tells you when that is needed.
+
+If you write sources: `control` in `@wyco/sdk` does this for other devices. See [Adding a Source](README.md#adding-a-source).
+
 ## Remodel: agents can call units (2026-12-30)
 
 An agent could build a program for you, and then couldn't use it. Now it can call one that you allowed, like any tool.

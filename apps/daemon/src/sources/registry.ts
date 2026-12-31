@@ -14,6 +14,7 @@ import {
 import { Subject, type Observable } from "rxjs";
 import YAML from "yaml";
 import { z } from "zod";
+import type { DeviceControl } from "../gate/control.js";
 import { placeTiers } from "../gate/tiers.js";
 import type { Caller } from "../units/caller.js";
 import { SECRET_NAME } from "./secrets.js";
@@ -86,7 +87,15 @@ export type WycoYamlConfig = z.infer<typeof WycoYamlSchema>;
 /** Starts a call. Unsubscribing from an observable cancels it. Only units look at which unit calls. */
 export type CapabilityInvoker = (input: unknown, caller?: Caller) => Observable<unknown> | Promise<unknown>;
 
-export interface RegisteredCapability {
+/** What sets some capabilities apart from the others. */
+export interface CapabilityTraits {
+    /** What it belongs to, if only one app at a time may change that. */
+    device?: DeviceControl;
+    /** It means nothing to an agent, which is not there to be told or to listen. */
+    onlyForUnits?: boolean;
+}
+
+export interface RegisteredCapability extends CapabilityTraits {
     /** With the user's settings and wyco's guesses. */
     descriptor: CapabilityDescriptor;
     /** Without the settings. */
@@ -102,7 +111,7 @@ export interface RegisteredCapability {
 export type FindCapability = (id: string) => RegisteredCapability | undefined;
 
 /** A capability as its source describes it, and how to call it. */
-export interface OfferedCapability {
+export interface OfferedCapability extends CapabilityTraits {
     descriptor: CapabilityDescriptor;
     declared: Declared;
     invoker: CapabilityInvoker;
@@ -231,8 +240,9 @@ export class CapabilityRegistry {
         rawDescriptor: CapabilityDescriptor,
         invoker?: CapabilityInvoker,
         declared: Declared = rawDescriptor,
+        { device, onlyForUnits }: CapabilityTraits = {},
     ): CapabilityDescriptor {
-        const registered = this.describe(rawDescriptor, invoker, declared);
+        const registered = { ...this.describe(rawDescriptor, invoker, declared), device, onlyForUnits };
         this.connected.add(rawDescriptor.server_id);
         this.entries.set(rawDescriptor.id, registered);
         return registered.descriptor;
@@ -290,8 +300,8 @@ export class CapabilityRegistry {
     /** Registers what a source offers when wyco starts. Throws on a mistake in the user's settings. */
     connect(source: string, offered: readonly OfferedCapability[]): CapabilityDescriptor[] {
         this.connected.add(source);
-        return offered.map(({ descriptor, invoker, declared }) =>
-            this.register(descriptor, invoker, declared),
+        return offered.map(({ descriptor, invoker, declared, ...traits }) =>
+            this.register(descriptor, invoker, declared, traits),
         );
     }
 
@@ -308,14 +318,14 @@ export class CapabilityRegistry {
             this.entries.delete(id);
         }
 
-        for (const { descriptor, invoker, declared } of offered) {
+        for (const { descriptor, invoker, declared, ...traits } of offered) {
             const other = this.entries.get(descriptor.id)?.descriptor.server_id;
             if (other) {
                 console.error(`wyco: "${source}" now offers "${descriptor.id}" too, which stays with "${other}"`);
                 continue;
             }
             try {
-                this.register(descriptor, invoker, declared);
+                this.register(descriptor, invoker, declared, traits);
             } catch (err) {
                 const reason = err instanceof Error ? err.message : String(err);
                 console.error(`wyco: source "${source}" can't offer "${descriptor.id}" any more: ${reason}`);
@@ -335,6 +345,11 @@ export class CapabilityRegistry {
     /** Whether a source has said what it offers, so that what is missing is gone and not offline. */
     isConnected(source: string): boolean {
         return this.connected.has(source);
+    }
+
+    /** Everything that only one app at a time may change. */
+    devices(): DeviceControl[] {
+        return [...new Set([...this.entries.values()].flatMap(({ device }) => device ?? []))];
     }
 
     descriptorsMap(): Map<string, CapabilityDescriptor> {

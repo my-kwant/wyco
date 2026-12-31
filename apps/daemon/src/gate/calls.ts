@@ -13,16 +13,18 @@ import {
     type TaintLabel,
     type UnitManifest,
 } from "@wyco/core";
-import { confirmationMode, runsPerCall } from "@wyco/core/shell";
+import { PRESS_COUNTS_MS, confirmationMode, controlId, runsPerCall, type ReportedPress } from "@wyco/core/shell";
 import {
     auditTime,
     defer,
+    finalize,
     firstValueFrom,
     fromEvent,
     map,
     of,
     ReplaySubject,
     share,
+    switchMap,
     takeUntil,
     tap,
     throwError,
@@ -30,11 +32,10 @@ import {
     timeout,
     type Observable,
 } from "rxjs";
-import { originOf, type Caller, type Session } from "../units/caller.js";
+import { originOf, pressNow, type Caller, type Press, type Session } from "../units/caller.js";
 import { SessionRegistry } from "../units/sessions.js";
 import type { RunnableRevision, SlotProvider } from "../units/slots.js";
 import {
-    CORE,
     UNITS,
     strictestEffect,
     type CapabilityInvoker,
@@ -43,6 +44,7 @@ import {
 import { accessInForce, callsOf, readableBy } from "./access.js";
 import type { ApprovalBroker, DecidedRequest } from "./approvals.js";
 import type { AuditLog, RecordDecisionInput } from "./audit.js";
+import type { DeviceControl } from "./control.js";
 import { AGENT_HOLDS, reasonsToAsk, type Askable } from "./difc.js";
 import type { CapabilityUse } from "./environments.js";
 import { projectValue } from "./projector.js";
@@ -91,12 +93,14 @@ const GENERIC_CALL_FAILURE = {
     message: "The capability call failed. Details are available to the user in the Trusted Shell.",
 } as const;
 
-interface UnitCallParams {
+export interface UnitCallParams {
     sessionId: string;
     capabilityId: string;
     input: unknown;
     /** Id of a confirmation the user already approved for this exact call. */
     confirmationId?: string;
+    /** Which press of the user in the view this call follows, if any. Only the shell can say. */
+    press?: ReportedPress;
     nowMs?: number;
 }
 
@@ -146,6 +150,10 @@ interface Call {
     reach: Askable;
     /** The labels of everything that the caller can read. */
     holds: ReadonlySet<CapabilityLabel>;
+    /** What it changes, if only one app at a time may do that. */
+    device?: DeviceControl;
+    /** What the user pressed just before. */
+    press: Press | null;
     /** What the author of the unit wants to be asked. */
     wanted?: ConfirmationMode;
     /** What the user doesn't want to be asked about. */
@@ -183,11 +191,22 @@ export type UnitCallResult =
     | CallRefusal;
 
 /** The caller was replaced by an update, or closed. A view that is still current may ask again. */
-const SESSION_ENDED = {
+export const SESSION_ENDED = {
     status: "error",
     code: "SESSION_ENDED",
     message: "This version of the unit is no longer in use",
 } as const;
+
+const NOT_IN_CONTROL = "NOT_IN_CONTROL";
+
+function whyNotInControl({ use, caller }: Call, { name, locked }: DeviceControl): string {
+    if (locked) {
+        return `"${use.id}" was refused, because the user has locked ${name} for now`;
+    }
+    return caller
+        ? `"${use.id}" was refused, because it isn't your turn to use ${name}. The user decides about that, so try again later`
+        : `"${use.id}" was refused, because an app is using ${name}. Ask the user first`;
+}
 
 /** Why a unit isn't among those that can be called now, for an agent. */
 function whyNotCallable(unitId: string, { active, slot }: CallingUnit): string {
@@ -200,6 +219,14 @@ function whyNotCallable(unitId: string, { active, slot }: CallingUnit): string {
     return slot.pausedBy.length > 0
         ? `"${unitId}" is paused, because something it uses changed`
         : `"${unitId}" has no output, so there is nothing to call it for`;
+}
+
+/** What a call changes, and not only reads from. */
+function deviceChangedBy(
+    use: Pick<CapabilityUse, "shape" | "effect">,
+    device: DeviceControl | undefined,
+): DeviceControl | undefined {
+    return isAction(use) ? device : undefined;
 }
 
 function taintOf(labels: readonly CapabilityLabel[]): TaintLabel[] {
@@ -250,10 +277,15 @@ export class CallGate {
     openSession(unitId: string, key?: string, caller?: Caller): Session {
         const { slot } = this.units.mustGetUnit(unitId);
         const session = this.sessions.open(slot, key, caller);
+        const manifest = slot.active?.manifest;
+        if (!caller && manifest && runsPerCall(manifest)) {
+            // For an agent, which can only start one that changes something if the user has just allowed it
+            this.sessions.notePress(session.id, { number: 1, ms_ago: 0 });
+        }
         this.audit.record({
             actor: "unit",
             actor_id: unitId,
-            purpose: slot.active?.manifest.purpose ?? "",
+            purpose: manifest?.purpose ?? "",
             action: "start",
             outcome: "granted",
             trace: this.units.activeTrace(unitId),
@@ -271,12 +303,25 @@ export class CallGate {
         this.sessions.end(sessionId);
     }
 
+    /** The user pressed something in a view that follows `control()`. No other call may come from that. */
+    pressIn(sessionId: string, reported: ReportedPress): void {
+        this.sessions.notePress(sessionId, reported);
+        const caller = this.callerOf(sessionId);
+        const press = caller?.press;
+        if (caller && press) {
+            this.registry.devices().forEach((device) => device.press(caller, press));
+        }
+    }
+
     /**
      * Checks a unit's call, whatever its shape, and returns its values. A read starts when
      * subscribed to, and stops when the subscriber leaves or the caller's session ends.
      */
     callAsUnit(params: UnitCallParams): UnitCallResult {
         const { capabilityId, input, confirmationId, nowMs } = params;
+        if (params.press !== undefined) {
+            this.sessions.notePress(params.sessionId, params.press);
+        }
         const caller = this.callerOf(params.sessionId);
         const unit = caller && this.units.getUnit(caller.unitId);
         if (!caller || !unit?.active) {
@@ -289,6 +334,7 @@ export class CallGate {
         const reg = this.registry.get(capabilityId);
         const use = accessInForce(active, this.registry).get(capabilityId);
         const origin = originOf(caller);
+        const press = origin.press && Date.now() - origin.press.at < PRESS_COUNTS_MS ? origin.press : null;
         const verb = (use ?? reg?.descriptor)?.shape === "stream" ? "stream" : "invoke";
         const entry: CallEntry = {
             actor: "unit",
@@ -298,6 +344,10 @@ export class CallGate {
             trace: this.units.activeTrace(unitId, capabilityId),
             details: origin === caller ? {} : { caller: origin.unitId },
         };
+        const controlled = use ? undefined : this.controlledDevice(active, capabilityId);
+        if (controlled) {
+            return { status: "ok", signal$: this.followControl(controlled, caller, press) };
+        }
         if (!use) {
             const message = `"${unitId}" is not allowed to use "${capabilityId}"`;
             return this.refuse(entry, "not_granted", "FORBIDDEN_CAPABILITY", message);
@@ -326,6 +376,8 @@ export class CallGate {
             // What a unit does in a run for this one is asked about there, and nothing asks twice
             reach: use,
             holds: this.heldBy(caller),
+            device: deviceChangedBy(use, reg.device),
+            press,
             wanted: manifest.uses[capabilityId]?.confirm,
             // What a run does for a unit is listed with that one, and so the user decides about it there
             unasked: this.units.getUnit(origin.unitId)!.unasked,
@@ -334,7 +386,11 @@ export class CallGate {
         });
 
         if (started.status === "ok" && !isAction(use)) {
-            return { status: "ok", signal$: started.signal$.pipe(takeUntil(aborted(caller.ended))) };
+            const signal$ = started.signal$.pipe(takeUntil(aborted(caller.ended)));
+            const used = this.units.getUnit(capabilityId)?.active;
+            // One that runs only for this call is a part of the caller anyway
+            const isShared = use.source === UNITS && used && !runsPerCall(used.manifest);
+            return { status: "ok", signal$: isShared ? this.whileUsing(capabilityId, origin, press, signal$) : signal$ };
         }
         if (started.status !== "ask") {
             return started;
@@ -513,7 +569,7 @@ export class CallGate {
                 : error("CAPABILITY_NOT_FOUND", `Capability "${capabilityId}" is not registered`);
         }
 
-        const { descriptor, agentAccess, inputConstraints, invoker } = reg;
+        const { descriptor, agentAccess, inputConstraints, invoker, device, onlyForUnits } = reg;
         const tier = params.tier ?? onlyTier(descriptor);
         if (tier === undefined) {
             return error("INVALID_TIER", askForTier(descriptor));
@@ -532,7 +588,7 @@ export class CallGate {
             details: { tier, channel },
         };
         const refuse = (code: string, message: string) => this.refuse(entry, code, code, message);
-        if (descriptor.server_id === CORE) {
+        if (onlyForUnits) {
             return refuse("ONLY_FOR_UNITS", `Only a unit can use "${capabilityId}", from its code`);
         }
         if (agentAccess === "deny") {
@@ -560,6 +616,8 @@ export class CallGate {
             checkInput: () => this.validator.validateInput(descriptor.input_schema, input, inputConstraints),
             reach,
             holds: AGENT_HOLDS,
+            device: deviceChangedBy(descriptor, device),
+            press: null,
             unasked: isPreapproved ? ["sensitive", "untrusted"] : [],
             isAllowed,
             channel,
@@ -625,9 +683,46 @@ export class CallGate {
             }
         }
 
+        // Allowing a call is as good as pressing something. Last, because it can take the device from an app
+        const press = required === "none" ? call.press : pressNow();
+        if (call.device && !call.device.admit(call.caller && originOf(call.caller), press)) {
+            return this.refuse(entry, "not_in_control", NOT_IN_CONTROL, whyNotInControl(call, call.device));
+        }
+
         const skipped = reasons.filter((reason) => !asked.includes(reason));
         this.record(entry, "granted", { tier: use.tier, ...(skipped.length > 0 ? { unasked: skipped } : {}) });
         return { status: "ok", signal$: this.run(invoker, call) };
+    }
+
+    /** What this unit can change and follow control of, if `id` stands for that. */
+    private controlledDevice(unit: RunnableRevision, id: string): DeviceControl | undefined {
+        const device = this.registry.devices().find(({ source }) => controlId(source) === id);
+        const uses = [...accessInForce(unit, this.registry).values()];
+        return uses.some((use) => deviceChangedBy(use, this.registry.get(use.id)?.device) === device) ? device : undefined;
+    }
+
+    /** What `control()` sends in the code of a unit. */
+    private followControl(device: DeviceControl, caller: Caller, press: Press | null): Observable<Signal<unknown>> {
+        const sources = [{ capability_id: controlId(device.source), disclosure_tier_id: "full", labels: [] }];
+        return device.follow(originOf(caller), press).pipe(
+            map((value) => ({ value, sources, timestamp: Date.now() })),
+            takeUntil(aborted(caller.ended)),
+        );
+    }
+
+    /** Lets the program that all share change what its user is in control of, for as long as that one follows it. */
+    private whileUsing<T>(programId: string, by: Caller, press: Press | null, values$: Observable<T>): Observable<T> {
+        const review = () => this.registry.devices().forEach((device) => device.review());
+        return defer(() => {
+            const leave = this.sessions.follow(programId, by, press);
+            review();
+            return values$.pipe(
+                finalize(() => {
+                    leave();
+                    review();
+                }),
+            );
+        });
     }
 
     private record(entry: CallEntry, outcome: "granted" | "denied", details: Record<string, unknown>): void {
@@ -676,9 +771,13 @@ export class CallGate {
      * The only place that runs a capability. Reduces each value to what the tier may disclose, and
      * adds where it came from.
      */
-    private run(invoker: CapabilityInvoker, { use, input, caller, checkAnswer }: Call): Observable<Signal<unknown>> {
+    private run(
+        invoker: CapabilityInvoker,
+        { use, input, caller, device, checkAnswer }: Call,
+    ): Observable<Signal<unknown>> {
         const sources = this.sourcesOf(use);
-        const signal$ = defer(() => invoker(input, caller)).pipe(
+        const raw$ = defer(() => invoker(input, caller));
+        const signal$ = (device ? defer(() => device.ready()).pipe(switchMap(() => raw$)) : raw$).pipe(
             tap((raw) => checkAnswer?.(raw)),
             map((raw) => ({
                 value: use.shape === "fire" ? null : projectValue(raw, use.shows),

@@ -230,7 +230,7 @@ function isInputOptional({ type = "object", required }: JsonSchema): boolean {
  * Descriptions and the bounds of a schema become JSDoc. A saved environment has no descriptions, so
  * its declarations have the same types and bounds without them.
  */
-export function generateDeclarations({ runs, capabilities, input, output }: DescribedEnvironment): string {
+export function generateDeclarations({ runs, capabilities, devices, input, output }: DescribedEnvironment): string {
     const blocks: string[] = [];
 
     if (input) {
@@ -244,7 +244,8 @@ export function generateDeclarations({ runs, capabilities, input, output }: Desc
 
     for (const [source, uses] of usesBySource(capabilities)) {
         const decls: string[] = [];
-        if (uses.some((use) => !isAction(use))) {
+        const device = devices.find((other) => other.source === source);
+        if (device || uses.some((use) => !isAction(use))) {
             decls.push(`    import type { Observable } from "rxjs";`);
         }
 
@@ -276,6 +277,14 @@ export function generateDeclarations({ runs, capabilities, input, output }: Desc
             }
 
             decls.push(`${fnDoc}    export function ${fnName}(input${opt}: ${inputTs}): ${retTs};`);
+        }
+
+        if (device) {
+            const description =
+                `Whether you are in control of ${device.name}. Your first change asks for that by itself, so you ` +
+                "only need this to give it back before you end, or to hear when it is your turn.";
+            const doc = renderJsDoc(buildJsDocLines({ description }), "    ");
+            decls.push(`${doc}    export function control(): Observable<boolean>;`);
         }
 
         blocks.push(`declare module "@wyco/${source}" {\n${decls.join("\n\n")}\n}`);

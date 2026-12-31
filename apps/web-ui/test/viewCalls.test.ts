@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import type { DaemonFrame } from "@wyco/core";
-import { ViewCalls, type CallResult, type SendCall } from "../src/viewCalls.ts";
+import type { ReportedPress } from "@wyco/core/shell";
+import { ViewCalls, type CallResult, type CapabilityCall, type SendCall } from "../src/viewCalls.ts";
 import { ViewSession } from "../src/viewSession.ts";
 
 const CAPABILITIES = {
@@ -25,8 +26,16 @@ class World {
     isSlow = false;
     isOutdated = false;
     asks = false;
+    /** The press that the user made last, and one that the view's page hasn't reported yet. */
+    press: ReportedPress | undefined;
+    latePress: ReportedPress | undefined;
     /** Calls that ran. */
     readonly ran: string[] = [];
+    /** Presses that wyco hears about without a call. */
+    readonly reported: string[] = [];
+    afterPress = () => {};
+    /** The press that each call names. */
+    readonly presses: unknown[] = [];
     readonly heard: string[] = [];
     readonly view: ViewCalls;
     private session: string | null = null;
@@ -35,7 +44,8 @@ class World {
     private endStreams: Array<(result?: CallResult) => void> = [];
 
     constructor() {
-        const once: SendCall<{ capability_id: string; confirmation_id?: string }> = async (call, onData, abort) => {
+        const once: SendCall<CapabilityCall> = async (call, onData, abort) => {
+            this.presses.push(call.press);
             this.reach();
             if (this.isSlow) {
                 return aborted(abort);
@@ -52,7 +62,8 @@ class World {
             onData({ value: "value", sources: [], timestamp: 0 });
             return { status: "ok" };
         };
-        const stream: SendCall<object> = async ({ session_id }, onData, abort) => {
+        const stream: SendCall<CapabilityCall> = async ({ session_id, press }, onData, abort) => {
+            this.presses.push(press);
             this.reach();
             if (session_id !== this.session) {
                 return ENDED;
@@ -74,11 +85,17 @@ class World {
         };
         this.view = new ViewCalls({
             session: new ViewSession("unit", "key", { open, close: async () => {} }),
+            presses: {
+                recent: () => this.press,
+                recentOrLate: async () => this.press ?? this.latePress,
+                afterEach: (callback) => (this.afterPress = callback),
+            },
             once,
             stream,
             capabilityOf: (id) => CAPABILITIES[id as keyof typeof CAPABILITIES],
             confirm: async () => true,
             send: (frame) => this.heard.push(textOf(frame)),
+            reportPress: async (sessionId, { number }) => this.reported.push(`${sessionId} ${number}`),
         });
     }
 
@@ -163,6 +180,56 @@ describe("Calls of a view while wyco is away", { timeout: 10_000 }, () => {
             await pass(60_000);
             assert.deepEqual(world.heard, ["live", OUTCOME_UNKNOWN], end);
         }
+    });
+
+    it("follows control() again, although that is no capability", async () => {
+        const world = new World();
+        void world.view.invoke("1", "light.control", {});
+        await pass(0);
+        world.stop();
+        await pass(0);
+        world.isUp = true;
+        await pass(3000);
+        assert.deepEqual(world.heard, ["live", "live"]);
+    });
+
+    it("says which press a call follows", async () => {
+        const world = new World();
+        await world.view.invoke("1", "write", {});
+        const press = { number: 3, ms_ago: 20 };
+        world.press = press;
+        await world.view.invoke("2", "write", {});
+        await world.view.invoke("3", "read", {});
+        assert.deepEqual(world.presses, [undefined, press, press]);
+    });
+
+    it("tells wyco about a press only while the view follows control()", async () => {
+        const world = new World();
+        world.press = { number: 1, ms_ago: 150 };
+        void world.view.invoke("1", "watch", {});
+        await pass(0);
+        world.afterPress();
+        void world.view.invoke("2", "light.control", {});
+        await pass(0);
+        world.afterPress();
+        await pass(0);
+        assert.deepEqual(world.reported, ["ses_1 1"]);
+        // It was a button that gives the light back
+        world.view.cancel("2");
+        world.afterPress();
+        await pass(0);
+        assert.deepEqual(world.reported, ["ses_1 1"]);
+    });
+
+    it("waits for a press that is reported late, but not to read a value once", async () => {
+        const world = new World();
+        const press = { number: 1, ms_ago: 60 };
+        world.latePress = press;
+        await world.view.invoke("1", "read", {});
+        void world.view.invoke("2", "light.control", {});
+        await pass(0);
+        await world.view.invoke("3", "write", {});
+        assert.deepEqual(world.presses, [undefined, press, press]);
     });
 
     it("says that the unit was updated once the daemon refuses", async () => {

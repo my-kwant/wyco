@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { PassThrough } from "node:stream";
 import { describe, it } from "node:test";
 import { z } from "zod";
-import { createServer, fire, request, stream, zodToJsonSchema } from "../dist/index.js";
+import { control, createServer, fire, request, stream, zodToJsonSchema } from "../dist/index.js";
 
 describe("zodToJsonSchema metadata & constraint preservation", () => {
     it("preserves .describe(), .min(), .max(), .default(), .regex(), and enums", () => {
@@ -197,6 +197,40 @@ describe("request, stream and fire", () => {
             structuredContent: null,
         });
 
+        input.end();
+        await serving;
+    });
+
+    it("says that one app at a time controls something, and how to save and restore it", async () => {
+        let color = "white";
+        const server = createServer("lamp", { description: "Lamp" });
+        server.register(
+            control({
+                device: "the lamp",
+                state: z.object({ color: z.string() }),
+                save: async () => ({ color }),
+                restore: async (_, saved) => {
+                    color = saved.color;
+                },
+            }),
+        );
+        const [input, answers] = [new PassThrough(), new PassThrough()];
+        const serving = server.serve({ input, output: answers });
+        const send = async (method: string, params: object = {}) => {
+            input.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method, params })}\n`);
+            const [line] = await once(answers, "data");
+            return JSON.parse(String(line)).result;
+        };
+        const call = async (args: object) =>
+            (await send("tools/call", { name: "control", arguments: args })).structuredContent;
+
+        const [tool] = (await send("tools/list")).tools;
+        assert.deepEqual([tool.name, tool._meta.wyco.device], ["control", "the lamp"]);
+        const saved = await call({});
+        assert.deepEqual(saved, { color: "white" });
+        color = "red";
+        assert.equal(await call({ restore: saved }), null);
+        assert.equal(color, "white");
         input.end();
         await serving;
     });

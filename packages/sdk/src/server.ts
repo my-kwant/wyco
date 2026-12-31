@@ -177,6 +177,7 @@ export class WycoServer {
                                 tiers: descriptor.tiers,
                                 tier_order: descriptor.tier_order,
                                 attested: true,
+                                ...(def.device === undefined ? {} : { device: def.device }),
                             },
                         },
                     }));

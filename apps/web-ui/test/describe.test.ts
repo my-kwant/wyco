@@ -7,13 +7,18 @@ import type {
     DecisionRecord,
     UnitManifest,
 } from "@wyco/core";
-import type { RevisionSummary, UnitAccess, UnitSummary } from "../src/api.ts";
+import type { DeviceStatus, DeviceRequest, RevisionSummary, UnitAccess, UnitSummary } from "../src/api.ts";
 import {
     accessOrigin,
     askRules,
     capabilitiesOf,
     changeLines,
     dependsOnCaller,
+    deviceLabel,
+    deviceLine,
+    deviceQuestion,
+    deviceQuestions,
+    deviceStack,
     diffGrants,
     disclose,
     factsOf,
@@ -27,6 +32,7 @@ import {
     reviewLine,
     reviewsOf,
     revisionOutcome,
+    shownDevices,
     sinceRead,
     whoDecided,
     whyClosed,
@@ -449,6 +455,25 @@ describe("Saying who decided (M7)", () => {
         assert.deepEqual(say({ ...user, ...details() }).lines, ["Asks about everything again"]);
     });
 
+    it("says what the user answered to an app that wanted the light", () => {
+        const line = (handover: string, over: string | null = "cpu-temperature") => {
+            const details = { unit_id: "build-light", over, handover };
+            return say({ actor: "user", actor_id: "user", trace: undefined, details }).lines;
+        };
+        assert.deepEqual(line("no"), ["Not for Build light"]);
+        assert.deepEqual(line("one_hour"), ["For Build light, for 1 hour"]);
+        assert.deepEqual(line("until_done"), ["For Build light, until it's done"]);
+        assert.deepEqual(line("always"), ["Build light may always interrupt Cpu temperature"]);
+        assert.deepEqual(line("always", null), ["For Build light, until it's done"]);
+    });
+
+    it("says which apps the user dropped", () => {
+        const line = (details: object) => say({ actor: "user", actor_id: "user", trace: undefined, details }).lines;
+        const dropped = ["room-modes", null];
+        assert.deepEqual(line({ unit_id: "cpu", dropped }), ["Back to Cpu, without Room modes, An agent"]);
+        assert.deepEqual(line({ dropped }), ["Without Room modes, An agent"]);
+    });
+
     it("gives only the ID if it can't tell which unit had it", () => {
         assert.equal(say({ trace: undefined }).who, "unit");
     });
@@ -456,5 +481,97 @@ describe("Saying who decided (M7)", () => {
     it("mentions the granting update only when it is another one", () => {
         assert.deepEqual(say({}, 2).lines, ["Update 3, access from update 2"]);
         assert.deepEqual(say({}, 3).lines, ["Update 3"]);
+    });
+});
+
+describe("Who has a device", () => {
+    const light = (over: Partial<DeviceStatus> = {}): DeviceStatus => ({
+        source: "lighting",
+        name: "the light",
+        stack: [],
+        asking: [],
+        refused: [],
+        locked: null,
+        priorities: [],
+        ...over,
+    });
+    const place = (unit_id: string | null, until: number | null = null) => ({ id: `place of ${unit_id}`, unit_id, until });
+    const request = (over: Partial<DeviceRequest> = {}): DeviceRequest => ({
+        id: "w1",
+        unit_id: "build-light",
+        since: 1,
+        ...over,
+    });
+    const minutes = (n: number) => ({ locked: { until: n * 60_000 } });
+
+    it("says it in one line", () => {
+        const say = (over: Partial<DeviceStatus>) => deviceLine(light(over), 0);
+        const stack = [place("room-modes"), place("room-status"), place("cpu"), place(null)];
+        assert.equal(say({}), "No app is using the light");
+        assert.equal(say({ stack: stack.slice(0, 1) }), "The light: Room modes");
+        assert.equal(say({ stack: stack.slice(0, 2) }), "The light: Room modes, then Room status");
+        assert.equal(say({ stack }), "The light: Room modes, then Room status and 2 more");
+        assert.equal(say({ stack: stack.slice(3) }), "The light: An agent");
+        assert.equal(say({ locked: { until: null } }), "The light is locked");
+        assert.equal(say(minutes(60)), "The light is locked, 1 hour left");
+        assert.equal(say(minutes(125)), "The light is locked, 2 hours 5 minutes left");
+        assert.equal(say(minutes(0.2)), "The light is locked, 1 minute left");
+    });
+
+    it("says in the title of each app whether it has it, or why not", () => {
+        const stack = [place("room-modes"), place("cpu"), place(null)];
+        const refused = ["cpu", "tv"];
+        const labels = (over: Partial<DeviceStatus>) =>
+            ["room-modes", "cpu", "build-light", "tv", "other"].map((id) => deviceLabel(light(over), id));
+        assert.deepEqual(labels({ stack, refused, asking: [request()] }), [
+            "Has the light",
+            "Waiting for the light",
+            "Asks for the light",
+            "Without the light",
+            null,
+        ]);
+        assert.deepEqual(labels({ refused, locked: { until: null } }), [null, "Light locked", null, "Light locked", null]);
+        assert.equal(deviceLabel(light({ name: "desk lamp", stack }), "cpu"), "Waiting for desk lamp");
+        assert.equal(deviceLabel(light({ name: "desk lamp", refused, locked: { until: null } }), "cpu"), "Desk lamp locked");
+    });
+
+    it("lists the apps with their turn", () => {
+        const stack = [place("room-modes", 42 * 60_000), place(null), place("cpu"), place("tv")];
+        assert.deepEqual(
+            deviceStack(light({ stack }), 0).map(({ name, turn }) => [name, turn]),
+            [
+                ["Room modes", "Has it now, 42 minutes left"],
+                ["An agent", "Next"],
+                ["Cpu", "After that"],
+                ["Tv", "After that"],
+            ],
+        );
+    });
+
+    it("shows a device only if an approved app can change it, or the user has something to undo", () => {
+        const use = (id: string, effect: "none" | "mutating") => [{ id, effect }] as unknown as UnitAccess[];
+        const shown = (over: Partial<DeviceStatus>, unitOver: Partial<UnitSummary> = {}) =>
+            shownDevices([light(over)], [unit("cpu", unitOver)]).length;
+        assert.equal(shown({}, { access: use("lighting.color", "mutating") }), 0);
+        assert.equal(shown({}, { approved_access: use("lighting.color", "mutating") }), 1);
+        assert.equal(shown({}, { approved_access: use("lighting.state", "none") }), 0);
+        assert.equal(shown({}, { approved_access: use("lighting-2.color", "mutating") }), 0);
+        assert.equal(shown({ locked: { until: null } }), 1);
+        assert.equal(shown({ priorities: [{ unit_id: "a", over: "b" }] }), 1);
+    });
+
+    it("asks about each app that wants it, the first one first", () => {
+        const stack = [place("cpu-temperature")];
+        const questions = deviceQuestions([light({ stack, asking: [request({ id: "later", since: 5 }), request()] })]);
+        assert.deepEqual(questions.map(({ id }) => id), ["w1", "later"]);
+
+        const ask = (holder: string | null) => deviceQuestion({ ...request(), device: light({ stack: [place(holder)] }) });
+        const later = " If you say “Not now”, Build light has its turn once nobody else needs the light.";
+        assert.deepEqual(ask("cpu-temperature"), {
+            title: "Let Build light use the light?",
+            text: `Cpu temperature is using the light right now, and goes on afterwards.${later}`,
+        });
+        assert.match(ask("build-light").text, /^Build light, open in another window, is using/);
+        assert.equal(ask(null).text, `An agent changed the light, and it stays like that until you allow this.${later}`);
     });
 });

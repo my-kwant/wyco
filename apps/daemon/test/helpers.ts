@@ -1,10 +1,16 @@
-import { UnitManifestSchema, type ConfirmationMode, type Grant, type UnitManifest } from "@wyco/core";
+import assert from "node:assert/strict";
+import { UnitManifestSchema, type CapabilityDescriptor, type ConfirmationMode, type Grant, type UnitManifest } from "@wyco/core";
+import type { ReportedPress } from "@wyco/core/shell";
 import {
     CapabilityRegistry,
+    DeviceChoices,
+    DeviceControl,
     environmentId,
     environmentToSave,
     resolveEnvironment,
+    type CapabilityInvoker,
     type DescribedEnvironment,
+    type Device,
     type SubmitUpdateResult,
     type WycoGate,
 } from "../dist/exports.js";
@@ -66,6 +72,35 @@ export function install(gate: WycoGate, units: Units, source?: string): Record<s
     return results;
 }
 
+/** What the shell says about a press, by default one that has just happened. */
+export const pressed = (number?: number, msAgo = 0): ReportedPress | undefined =>
+    number === undefined ? undefined : { number, ms_ago: msAgo };
+
+/** A page of the shell, with the connection over which it hears everything. `get` is a request by the shell. */
+export async function openPage(get: (route: string) => Response | Promise<Response>, id = "page") {
+    const reader = (await get(`/events/sse?page=${id}`)).body!.getReader();
+    let heard = "";
+    return {
+        id,
+        /** Waits for something, and returns all that the page heard until then. */
+        hears: async (wanted: RegExp): Promise<string> => {
+            while (!wanted.test(heard)) {
+                const { value, done } = await reader.read();
+                assert.ok(!done, `The connection ended without ${wanted}`);
+                heard += new TextDecoder().decode(value);
+            }
+            return heard;
+        },
+        isCut: async (): Promise<boolean> => {
+            while (!(await reader.read()).done) {
+                // Whatever still comes
+            }
+            return true;
+        },
+        close: () => reader.cancel(),
+    };
+}
+
 /** What a unit may use, as it would be worked out for a plan now. */
 export function environmentOf(manifest: UnitManifest, registry = new CapabilityRegistry()): DescribedEnvironment {
     return resolveEnvironment(manifest, registry.get);
@@ -74,4 +109,65 @@ export function environmentOf(manifest: UnitManifest, registry = new CapabilityR
 /** What each call of a unit would ask, by capability ID. */
 export function asksOf(manifest: UnitManifest, registry: CapabilityRegistry): Record<string, ConfirmationMode> {
     return Object.fromEntries(environmentOf(manifest, registry).capabilities.map(({ id, asks }) => [id, asks.mode]));
+}
+
+export interface LightOptions {
+    device?: Partial<Device>;
+    choices?: DeviceChoices;
+}
+
+/** Connects a made-up light as `lighting`. It is white at first, and says what became of it. */
+export function connectLight(gate: WycoGate, { device = {}, choices = gate.deviceChoices }: LightOptions = {}) {
+    let color = "white";
+    const log: string[] = [];
+    const control = new DeviceControl(
+        "lighting",
+        {
+            name: "the light",
+            save: async () => {
+                log.push(`save ${color}`);
+                return color;
+            },
+            restore: async (saved) => {
+                color = saved as string;
+                log.push(`restore ${color}`);
+            },
+            ...device,
+        },
+        choices,
+    );
+    const tool = (name: string, over: Partial<CapabilityDescriptor>, invoker: CapabilityInvoker) => {
+        const descriptor: CapabilityDescriptor = {
+            id: `lighting.${name}`,
+            server_id: "lighting",
+            description: `The ${name}`,
+            shape: "fire",
+            labels: [],
+            effect: "mutating",
+            input_schema: { type: "object", properties: { to: { type: "string" } }, required: ["to"] },
+            output_schema: { type: "null" },
+            tiers: { full: { reduce: "full" } },
+            tier_order: ["full"],
+            attested: true,
+            ...over,
+        };
+        const { labels, effect } = descriptor;
+        return { descriptor, declared: { labels, effect }, invoker, device: control };
+    };
+    gate.registry.connect("lighting", [
+        tool("color", {}, async (input) => {
+            color = (input as { to: string }).to;
+        }),
+        tool(
+            "state",
+            {
+                shape: "request",
+                effect: "none",
+                input_schema: { type: "object", properties: {} },
+                output_schema: { type: "string" },
+            },
+            async () => color,
+        ),
+    ]);
+    return { control, log, color: () => color };
 }

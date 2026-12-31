@@ -118,14 +118,15 @@ export const VIEW_SRCDOC = `<!doctype html>
 <body>
   <div id="root"></div>
   <script>
-    // Tells the shell whether the user went here, so that no view can take the keyboard. Runs before
-    // the view's code, which can't reach this port or make an event that is trusted.
-    function reportFocus(port) {
+    // Tells the shell whether the user went here, so that no view can take the keyboard, and whether
+    // they pressed something, but not which key. Runs before the view's code, which can't reach this
+    // port or make an event that is trusted.
+    function reportUser(port) {
       const report = port.postMessage.bind(port);
       const now = performance.now.bind(performance);
       const { apply } = Reflect;
       const time = Object.getOwnPropertyDescriptor(Event.prototype, "timeStamp").get;
-      for (const type of ["pointerdown", "pointerup", "focus", "blur"]) {
+      for (const type of ["pointerdown", "pointerup", "keydown", "focus", "blur"]) {
         window.addEventListener(type, (event) => {
           if (event.isTrusted) {
             report({ type, late: now() - apply(time, event, []) });
@@ -151,7 +152,7 @@ export const VIEW_SRCDOC = `<!doctype html>
         const port = globalThis.__wycoPort = ev.ports[0];
         globalThis.__wycoProps = ev.data.props ?? {};
         if (ev.ports[1]) {
-          reportFocus(ev.ports[1]);
+          reportUser(ev.ports[1]);
         }
         const root = document.getElementById("root");
         new ResizeObserver(() =>

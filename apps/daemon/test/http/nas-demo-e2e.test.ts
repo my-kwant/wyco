@@ -11,7 +11,7 @@ import {
     createDaemonApp,
     parseWycoYaml,
 } from "../../dist/exports.js";
-import { program, view } from "../helpers.ts";
+import { openPage, program, view } from "../helpers.ts";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 
@@ -146,14 +146,13 @@ describe("The NAS demo, from the plan to the stop (M5)", () => {
 
             // The open view follows the program, which runs for that long
             const view_key = loaded.headers.get("X-Wyco-View-Key")!;
-            const { session_id } = await json(await shell("POST", "/units/home-nas/sessions", { view_key }));
-            const following = await shell("POST", "/invoke/unit/stream", { session_id, capability_id: "nas-alerts" });
-            assert.equal(following.status, 200);
-            const reader = following.body!.getReader();
-            let received = "";
-            while (!(received.includes('"temp"') && received.includes('"capacity"'))) {
-                received += new TextDecoder().decode((await reader.read()).value);
-            }
+            const page = await openPage((route) => shell("GET", route));
+            const opening = await shell("POST", "/units/home-nas/sessions", { view_key, page_id: page.id });
+            const { session_id } = await json(opening);
+            const alerts = { session_id, capability_id: "nas-alerts", stream_id: "alerts" };
+            assert.equal((await shell("POST", "/invoke/unit/stream", alerts)).status, 200);
+            await page.hears(/"alerts".*"temp"/);
+            const received = await page.hears(/"alerts".*"capacity"/);
             assert.match(received, /"nas\.metrics\.watch"/, "says what the value was made from");
             const status = await json(await shell("GET", "/units/nas-alerts/status"));
             assert.equal(status.running, true);
@@ -161,10 +160,10 @@ describe("The NAS demo, from the plan to the stop (M5)", () => {
 
             // The user keeps it on, and the view closes
             assert.equal((await shell("POST", "/units/nas-alerts/start")).status, 200);
-            await reader.cancel();
+            await shell("DELETE", `/sessions/${session_id}`);
             assert.equal(supervisor.isRunning("nas-alerts"), true);
             assert.equal((await shell("POST", "/units/nas-alerts/stop")).status, 200);
-            await shell("DELETE", `/sessions/${session_id}`);
+            await page.close();
 
             // What is for the user's eyes only stays out of the agent's answer
             const shown = await agent("POST", "/invoke/agent", {

@@ -1,4 +1,6 @@
 import type { CapabilityDescriptor, ConfirmationMode, DaemonFrame, Signal } from "@wyco/core";
+import { isControl, type ReportedPress } from "@wyco/core/shell";
+import type { ViewPresses } from "./viewPresses.js";
 import type { ViewSession } from "./viewSession.js";
 
 /** How a call ended, as the daemon says it. */
@@ -26,10 +28,13 @@ export interface CapabilityCall {
     capability_id: string;
     input: unknown;
     confirmation_id?: string;
+    /** The press in the view that it follows. */
+    press?: ReportedPress;
 }
 
 export interface ViewCallsOptions {
     session: ViewSession;
+    presses: Pick<ViewPresses, "recent" | "recentOrLate" | "afterEach">;
     once: SendCall<CapabilityCall>;
     stream: SendCall<CapabilityCall>;
     capabilityOf: (id: string) => Pick<CapabilityDescriptor, "shape" | "effect"> | undefined;
@@ -42,6 +47,7 @@ export interface ViewCallsOptions {
     ) => Promise<boolean>;
     /** To the view. */
     send: (frame: DaemonFrame) => void;
+    reportPress: (sessionId: string, press: ReportedPress) => Promise<unknown>;
 }
 
 type Attempt = (
@@ -67,30 +73,39 @@ const OUTCOME_UNKNOWN: CallResult = {
 
 const RETRY_MS = 3000;
 
+/** `control()` is no capability of any source. The view only follows it. */
+const CONTROL = { shape: "stream", effect: "none" } as const;
+
 /** Makes the calls of one open view, and answers it whatever goes wrong. */
 export class ViewCalls {
     private readonly options: ViewCallsOptions;
     /** Calls that have not ended, by the view's id for them. */
     private readonly open = new Map<string, AbortController>();
+    /** Those of them that follow `control()`. */
+    private readonly controls = new Set<string>();
 
     constructor(options: ViewCallsOptions) {
         this.options = options;
+        options.presses.afterEach(() => void this.reportPress().catch(() => {}));
     }
 
     invoke(reqId: string, capabilityId: string, input: unknown): Promise<void> {
-        const { once, stream, capabilityOf, confirm, send } = this.options;
-        const cap = capabilityOf(capabilityId);
+        const { once, stream, capabilityOf, confirm, send, presses } = this.options;
+        const cap = capabilityOf(capabilityId) ?? (isControl(capabilityId) ? CONTROL : undefined);
         const isStream = cap?.shape === "stream";
         const isRead = cap?.effect === "none" && cap.shape !== "fire";
         let confirmationId: string | undefined;
 
         const attempt: Attempt = async (sessionId, onData, abort) => {
+            // A stream may be what the press was for, such as control() or a program that changes the light
+            const press = isRead && !isStream ? presses.recent() : await presses.recentOrLate();
             const result = await (isStream ? stream : once)(
                 {
                     session_id: sessionId,
                     capability_id: capabilityId,
                     input,
                     confirmation_id: confirmationId,
+                    ...(press === undefined ? {} : { press }),
                 },
                 onData,
                 abort,
@@ -115,6 +130,9 @@ export class ViewCalls {
         if (!isRead) {
             return this.run(reqId, attempt, OUTCOME_UNKNOWN);
         }
+        if (isControl(capabilityId)) {
+            this.controls.add(reqId);
+        }
         return this.run(reqId, attempt, isStream ? null : GONE);
     }
 
@@ -122,6 +140,7 @@ export class ViewCalls {
     cancel(reqId: string): void {
         this.open.get(reqId)?.abort();
         this.open.delete(reqId);
+        this.controls.delete(reqId);
     }
 
     close(): void {
@@ -129,6 +148,19 @@ export class ViewCalls {
             abort.abort();
         }
         this.options.session.close();
+    }
+
+    /**
+     * All other calls say themselves which press they follow. But a view that waits for its turn with
+     * `control()` makes none when the user presses something there, and should get its turn all the same.
+     */
+    private async reportPress(): Promise<void> {
+        const { session, presses, reportPress } = this.options;
+        const press = presses.recent();
+        const sessionId = this.controls.size > 0 && press ? await session.id() : null;
+        if (sessionId && press) {
+            await reportPress(sessionId, press);
+        }
     }
 
     /**
@@ -166,6 +198,7 @@ export class ViewCalls {
         }
 
         this.open.delete(reqId);
+        this.controls.delete(reqId);
         const { status, code = "INVOKE_ERROR", message = "Capability invocation failed" } = result;
         if (status === "ok") {
             send({ type: "complete", req_id: reqId });

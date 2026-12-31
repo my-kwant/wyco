@@ -9,7 +9,7 @@ import {
     findBrowser,
     type TrialReport,
 } from "../../dist/exports.js";
-import { view } from "../helpers.ts";
+import { connectLight, view } from "../helpers.ts";
 
 const needsBrowser = { skip: !findBrowser() && "Chrome is not installed", concurrency: 3 };
 
@@ -94,6 +94,34 @@ const MODES = `
     </div>;`;
 
 describe("Trying a view", needsBrowser, () => {
+    it("lets it have control, as if no other app were there", async () => {
+        const checker = new RenderChecker();
+        checkers.push(checker);
+        const gate = new WycoGate();
+        connectLight(gate, { device: { save: async () => calls++ } });
+        const code = `import { useEffect, useState } from "react";
+import { control } from "@wyco/lighting";
+export default function V() {
+    const [mine, setMine] = useState(false);
+    useEffect(() => {
+        const following = control().subscribe(setMine);
+        return () => following.unsubscribe();
+    }, []);
+    return <p>{mine ? "In control" : "Waiting"}</p>;
+}`;
+        gate.planUnits({ units: { mood: view({ "lighting.color": {} }) } });
+        gate.saveDraft("mood", code);
+        const auth = new DaemonAuth();
+        const app = createDaemonApp(gate, undefined, { auth, renderChecker: checker });
+        const res = await app.request("/units/mood/try", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${auth.agentToken}` },
+            body: "{}",
+        });
+        const { status, text } = (await res.json()) as TrialReport;
+        assert.deepEqual([status, text], ["ok", "In control"]);
+    });
+
     it("says what each click called, and which text came and went", async () => {
         const { status, text, called, clicks } = await tryOut(MODES, { clicks: ["Deep work", "off"] });
         assert.deepEqual([status, called], ["ok", []]);

@@ -1,9 +1,10 @@
 import type { AskReason, CapabilityDescriptor } from "@wyco/core";
 import { runsPerCall, unitTitle } from "@wyco/core/shell";
 import { useEffect, useState } from "react";
-import { fetchUnitStatus, type GatedErrorEntry, type UnitSummary } from "../api.js";
+import { fetchUnitStatus, type DeviceStatus, type GatedErrorEntry, type UnitSummary } from "../api.js";
 import { quoted, reveal, whyClosed } from "../describe.js";
 import { AskTable } from "./AskTable.js";
+import { DeviceLabels } from "./DeviceLabels.js";
 import { Access, useOrigins } from "./Disclosure.js";
 import { Time } from "./Icon.js";
 import { Panel } from "./Panel.js";
@@ -63,18 +64,22 @@ export function UnitPanel({
     unit,
     users,
     catalogue,
+    devices,
     onSwitch,
     onUnasked,
     onReview,
+    onShowDevice,
     onClose,
 }: {
     unit: UnitSummary;
     /** The other units that use it. */
     users: UnitSummary[];
     catalogue: ReadonlyMap<string, CapabilityDescriptor>;
+    devices: DeviceStatus[];
     onSwitch: () => void;
     onUnasked: (unasked: AskReason[]) => Promise<void>;
     onReview: () => void;
+    onShowDevice: (source: string) => void;
     onClose: () => void;
 }) {
     const [problems, setProblems] = useState<GatedErrorEntry[]>([]);
@@ -108,7 +113,10 @@ export function UnitPanel({
                 {!isPaused && closed && <p>{closed}</p>}
                 {!isPaused && !closed && manifest.runs === "background" && (
                     <>
-                        <p>{runState(unit, users, isPerCall)}</p>
+                        <p>
+                            {runState(unit, users, isPerCall)}{" "}
+                            <DeviceLabels devices={devices} unitId={unit.id} onShowDevice={onShowDevice} />
+                        </p>
                         {!isPerCall && (
                             <label className="switch">
                                 <input type="checkbox" role="switch" checked={unit.switched_on} onChange={onSwitch} />

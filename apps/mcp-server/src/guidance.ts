@@ -122,6 +122,12 @@ function perCallGuide({ input, output }: UnitManifest): string[] {
 const NOTIFY_GUIDE =
     "notify({ level, message }) from @wyco/core puts a message in the user's inbox, at most 30 a minute. Call it when something changes, such as a limit being passed, and not for every reading.";
 
+/** For units that change something that only one app at a time may change, such as a light. */
+const DEVICE_GUIDE = [
+    "Only one app at a time can change this device. You get it with your first change, and have it until you end. While it isn't your turn, each change fails with NOT_IN_CONTROL. The user decides who is next, and wyco asks them if needed. So catch that error, go on without the device, and simply make the next change when it is due. What the user presses in a view always works.",
+    "Most units need nothing else. Use control() if you run for long and need the device only at times, such as while a build runs. It sends true while it is your turn, and once you unsubscribe, the device goes back to how it was: `control().pipe(switchMap((mine) => (mine ? pattern$ : NEVER)))`.",
+];
+
 /** For units that use others. */
 const USES_UNITS_GUIDE = [
     "Each unit that you use is a function in @wyco/units, such as hotShares(), and returns an Observable. It first repeats up to 100 earlier values, and does so again after a lost connection. Show the latest value instead of collecting them.",
@@ -129,13 +135,16 @@ const USES_UNITS_GUIDE = [
     "One that takes an input or has `@shape request` has nothing to repeat: each subscription starts a run of its own, such as quotes({ symbol }). Unsubscribe to end it. A view can have 20 such runs at once, so give a unit a list instead of calling it for each item of a long one.",
 ];
 
-/** How to write the code of a unit. Goes with its type declarations. */
-export function guideFor(manifest: UnitManifest): string[] {
-    const usesUnits = Object.keys(manifest.uses).some((id) => !id.includes("."));
+/** How to write the code of a unit. Goes with its type declarations, which say what it can change. */
+export function guideFor(manifest: UnitManifest, declarations = ""): string[] {
+    const used = Object.keys(manifest.uses);
+    const usesUnits = used.some((id) => !id.includes("."));
+    const changesDevice = declarations.includes("export function control()");
     const background = runsPerCall(manifest) ? perCallGuide(manifest) : SHARED_GUIDE;
     return [
         ...(manifest.runs === "screen" ? viewGuide() : background),
         ...(manifest.uses["core.notify"] ? [NOTIFY_GUIDE] : []),
+        ...(changesDevice ? DEVICE_GUIDE : []),
         ...(usesUnits ? USES_UNITS_GUIDE : []),
     ];
 }

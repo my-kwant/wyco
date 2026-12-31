@@ -322,7 +322,7 @@ describe("What is saved, and what a source says (M7.5)", () => {
                 const described = environmentOf(manifest, registry);
                 const saved = JSON.parse(JSON.stringify(environmentToSave(described))) as Environment;
                 assert.equal(
-                    withoutComments(generateDeclarations(saved)),
+                    withoutComments(generateDeclarations({ ...saved, devices: [] })),
                     withoutComments(generateDeclarations(described)),
                 );
                 assert.deepEqual(saved.capabilities.map(({ id }) => id), Object.keys(uses).sort());

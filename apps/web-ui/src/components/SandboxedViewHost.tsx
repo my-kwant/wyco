@@ -1,8 +1,10 @@
 import { useEffect, useRef } from "react";
 import type { CapabilityDescriptor, ClientFrame, ConfirmationMode } from "@wyco/core";
-import { closeViewSession, invokeOnce, invokeStream, openViewSession } from "../api.js";
+import { closeViewSession, invokeOnce, openViewSession, reportPress } from "../api.js";
+import { pageConnection } from "../pageConnection.js";
 import { ViewCalls } from "../viewCalls.js";
 import { ViewFocus } from "../viewFocus.js";
+import { ViewPresses } from "../viewPresses.js";
 import { ViewSession } from "../viewSession.js";
 import { VIEW_SRCDOC } from "@wyco/core/view";
 
@@ -61,18 +63,23 @@ export function SandboxedViewHost({
 
         const channel = new MessageChannel();
         const port = channel.port1;
-        const focusChannel = new MessageChannel();
-        viewFocus.watch(iframe, focusChannel.port1);
+        // What the user does in the view, reported by the view's own page
+        const userChannel = new MessageChannel();
+        const presses = new ViewPresses(userChannel.port1);
+        viewFocus.watch(iframe, userChannel.port1);
+        const session = new ViewSession(unitId, bundleKey, {
+            open: async (id, key) => openViewSession(id, key, await pageConnection.pageId()),
+            close: closeViewSession,
+        });
         const calls = new ViewCalls({
-            session: new ViewSession(unitId, bundleKey, {
-                open: openViewSession,
-                close: closeViewSession,
-            }),
+            session,
+            presses,
             once: invokeOnce,
-            stream: invokeStream,
+            stream: pageConnection.invokeStream,
             capabilityOf: (id) => capabilitiesRef.current.get(id),
             confirm: (...question) => onRequestConfirmationRef.current(unitId, ...question),
             send: (frame) => port.postMessage(frame),
+            reportPress,
         });
 
         type HostFrame = { type: "wyco:size"; height: unknown } | { type: "wyco:input" };
@@ -99,7 +106,7 @@ export function SandboxedViewHost({
             iframe.contentWindow?.postMessage(
                 { type: "wyco:init", bundle: bundleCode, props: viewPropsRef.current ?? {} },
                 "*",
-                [channel.port2, focusChannel.port2],
+                [channel.port2, userChannel.port2],
             );
         };
 
@@ -110,7 +117,7 @@ export function SandboxedViewHost({
             iframe.removeEventListener("load", onLoad);
             calls.close();
             port.close();
-            focusChannel.port1.close();
+            userChannel.port1.close();
         };
     }, [unitId, bundleCode, bundleKey]);
 

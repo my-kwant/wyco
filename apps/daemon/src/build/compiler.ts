@@ -3,10 +3,16 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { capabilityExportName, isAction } from "@wyco/core";
+import { controlId } from "@wyco/core/shell";
 import { VIEW_COLORS, VIEW_LIBRARIES, type ViewLibrary } from "@wyco/core/view";
 import * as esbuild from "esbuild";
 import ts from "typescript";
-import { usesBySource, type CapabilityUse, type DescribedEnvironment } from "../gate/environments.js";
+import {
+    usesBySource,
+    type CapabilityUse,
+    type ChangedDevice,
+    type DescribedEnvironment,
+} from "../gate/environments.js";
 import { generateDeclarations } from "./codegen.js";
 import { tailwindFor } from "./tailwind.js";
 
@@ -358,7 +364,11 @@ export function __wycoInvokePromise(capabilityId, input) {
 }
 `.trim();
 
-function buildServerShimSource(caps: readonly CapabilityUse[], bridgeImport: string): string {
+function buildServerShimSource(
+    caps: readonly CapabilityUse[],
+    bridgeImport: string,
+    device: ChangedDevice | undefined,
+): string {
     const lines = [
         `import { __wycoInvokeObservable, __wycoInvokePromise } from "${bridgeImport}";`,
     ];
@@ -374,17 +384,22 @@ function buildServerShimSource(caps: readonly CapabilityUse[], bridgeImport: str
             );
         }
     }
+    if (device) {
+        const id = JSON.stringify(controlId(device.source));
+        lines.push(`export function control() { return __wycoInvokeObservable(${id}, {}); }`);
+    }
     return lines.join("\n");
 }
 
 function buildVirtualModules(
-    { capabilities }: DescribedEnvironment,
+    { capabilities, devices }: DescribedEnvironment,
     bridgeSource: string,
 ): Map<string, string> {
     const bridgeId = "@wyco/__bridge";
     const modules = new Map([[bridgeId, bridgeSource]]);
     for (const [source, uses] of usesBySource(capabilities)) {
-        modules.set(`@wyco/${source}`, buildServerShimSource(uses, bridgeId));
+        const device = devices.find((other) => other.source === source);
+        modules.set(`@wyco/${source}`, buildServerShimSource(uses, bridgeId, device));
     }
     return modules;
 }

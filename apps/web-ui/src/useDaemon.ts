@@ -1,20 +1,23 @@
 import type { BoundaryAttestation, CapabilityDescriptor } from "@wyco/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-    DAEMON_URL,
     NotPairedError,
     fetchCatalogue,
+    fetchDevices,
     fetchNotifications,
     fetchRequests,
     fetchSources,
     fetchUnits,
     fetchViewJson,
+    isPageOutdated,
+    type DeviceStatus,
     type PendingRequests,
     type SourceStatus,
     type UnitNotification,
     type UnitSummary,
     type ViewJsonEntry,
 } from "./api.js";
+import { pageConnection } from "./pageConnection.js";
 
 const NO_REQUESTS: PendingRequests = { requests: [], errors: [], agent_access: {} };
 
@@ -28,11 +31,13 @@ export function useDaemon(onUnpaired: () => void, events: DaemonEvents) {
     const [caps, setCaps] = useState<ReadonlyMap<string, CapabilityDescriptor>>(new Map());
     const [attestation, setAttestation] = useState<BoundaryAttestation | null>(null);
     const [sources, setSources] = useState<SourceStatus[]>([]);
+    const [devices, setDevices] = useState<DeviceStatus[]>([]);
     const [units, setUnits] = useState<UnitSummary[] | null>(null);
     const [pending, setPending] = useState<PendingRequests>(NO_REQUESTS);
     const [results, setResults] = useState<ViewJsonEntry[]>([]);
     const [messages, setMessages] = useState<UnitNotification[]>([]);
     const [offline, setOffline] = useState(false);
+    const [outdated, setOutdated] = useState(false);
 
     const eventsRef = useRef(events);
     eventsRef.current = events;
@@ -56,10 +61,11 @@ export function useDaemon(onUnpaired: () => void, events: DaemonEvents) {
     const refresh = useCallback(
         () =>
             guard(async () => {
-                const [nextUnits, nextPending, nextSources] = await Promise.all([
+                const [nextUnits, nextPending, nextSources, nextDevices] = await Promise.all([
                     fetchUnits(),
                     fetchRequests(),
                     fetchSources(),
+                    fetchDevices(),
                 ]);
                 setUnits(nextUnits);
                 // What a removed unit said goes with it: another unit may get its ID later
@@ -69,6 +75,7 @@ export function useDaemon(onUnpaired: () => void, events: DaemonEvents) {
                 );
                 setPending(nextPending);
                 setSources(nextSources);
+                setDevices(nextDevices);
             }),
         [guard],
     );
@@ -87,39 +94,49 @@ export function useDaemon(onUnpaired: () => void, events: DaemonEvents) {
                 setResults(entries);
             });
 
-        const es = new EventSource(`${DAEMON_URL}/events/sse`);
-        const on = <T,>(name: string, handle: (data: T) => void) =>
-            es.addEventListener(name, (ev) =>
-                handle(JSON.parse((ev as MessageEvent<string>).data) as T),
-            );
-        // Also fires after a reconnect, so nothing sent while disconnected is missed
-        es.addEventListener("open", () => void loadAll());
-        on<UnitNotification>("notify", (n) =>
-            setMessages((prev) =>
-                prev.some((p) => p.id === n.id) ? prev : [...prev, n].slice(-200),
-            ),
-        );
-        on<ViewJsonEntry>("view_json", (e) =>
-            setResults((prev) => (prev.some((p) => p.id === e.id) ? prev : [...prev, e].slice(-100))),
-        );
-        on("requests", () => void refresh());
-        on("units", () => void refresh());
-        // A source was started again, and describes something differently
-        on("catalogue", () => void loadAll());
         type UnitEvent = { unit_id: string; input: Record<string, unknown> };
-        on<UnitEvent>("open_unit", (e) => eventsRef.current.onOpenUnit(e.unit_id, e.input));
-        on<UnitEvent>("unit_input", (e) => eventsRef.current.onUnitInput(e.unit_id, e.input));
+        // Also after it had to connect again, so nothing sent meanwhile is missed. wyco may have been updated
+        // by then, and this page doesn't fit it any more
+        const onOpen = () => {
+            void loadAll();
+            void guard(async () => setOutdated(await isPageOutdated()));
+        };
+        const disconnect = pageConnection.start(onOpen, {
+            notify: (n: UnitNotification) =>
+                setMessages((prev) => (prev.some((p) => p.id === n.id) ? prev : [...prev, n].slice(-200))),
+            view_json: (e: ViewJsonEntry) =>
+                setResults((prev) => (prev.some((p) => p.id === e.id) ? prev : [...prev, e].slice(-100))),
+            requests: () => void refresh(),
+            units: () => void refresh(),
+            devices: () => void refresh(),
+            // A source was started again, and describes something differently
+            catalogue: () => void loadAll(),
+            open_unit: (e: UnitEvent) => eventsRef.current.onOpenUnit(e.unit_id, e.input),
+            unit_input: (e: UnitEvent) => eventsRef.current.onUnitInput(e.unit_id, e.input),
+        });
 
         void loadAll();
         void refresh();
         const poll = setInterval(() => void refresh(), 5000);
         return () => {
-            es.close();
+            disconnect();
             clearInterval(poll);
         };
     }, [guard, refresh]);
 
     const notifications = useMemo(() => [...messages].sort((a, b) => b.at - a.at), [messages]);
 
-    return { caps, attestation, sources, units, pending, results, notifications, offline, refresh };
+    return {
+        caps,
+        attestation,
+        sources,
+        devices,
+        units,
+        pending,
+        results,
+        notifications,
+        offline,
+        outdated,
+        refresh,
+    };
 }

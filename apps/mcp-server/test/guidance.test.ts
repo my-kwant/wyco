@@ -101,6 +101,17 @@ describe("What agents are told", () => {
         assert.doesNotMatch(guideOf("quote"), /last 100 values|switch it on/);
     });
 
+    it("explains whose turn it is only for a unit that changes a device", async () => {
+        const guideWith = async (declarations: string | null) => {
+            const unit = { manifest: { purpose: "p", runs: "background", uses: {} }, declarations };
+            const { units } = await call(frontendAnswering({ units: { lamp: unit } }), "wyco.plan_units", {});
+            return units.lamp.guide.join("\n") as string;
+        };
+        assert.match(await guideWith("    export function control(): Observable<boolean>;"), /NOT_IN_CONTROL/);
+        assert.doesNotMatch(await guideWith("    export function state(): Promise<string>;"), /NOT_IN_CONTROL/);
+        assert.doesNotMatch(await guideWith(null), /NOT_IN_CONTROL/);
+    });
+
     it("names the units that the user has to approve", async () => {
         const submit = (updates: Record<string, string>) => {
             const units = Object.entries(updates).map(([id, update]) => [id, { update }]);

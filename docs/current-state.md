@@ -1,6 +1,6 @@
 # wyco as it is now
 
-> Written on 2026-12-26. Part 1 was written again on 2026-12-29, when units replaced apps ([remodel.md](remodel.md#step-2-planned)), and brought up to date on 2026-12-30 for inputs, the split of the gate, and calls of units by agents. In part 2, line numbers are from the day of each entry and will drift.
+> Written on 2026-12-26. Part 1 was written again on 2026-12-29, when units replaced apps ([remodel.md](remodel.md#step-2-planned)), and brought up to date on 2026-12-31 for inputs, the split of the gate, calls of units by agents, and control of a device. In part 2, line numbers are from the day of each entry and will drift.
 
 [design.md](design.md) says what wyco should be. This document says what it is, so that you can look for things to simplify or change.
 
@@ -32,11 +32,11 @@ Two things follow from this picture:
 
 | Part | Lines | Job |
 | --- | --- | --- |
-| `apps/daemon` | 11,684 | Rules, storage, building and checking views, running programs, HTTP |
-| `apps/web-ui` | 5,170 | The shell: approvals, questions, tiles, history |
-| `apps/mcp-server` | 744 | Turns agents' MCP calls into HTTP calls, and starts the daemon if needed |
-| `packages/core` | 762 | Shared types, wire frames, the sandbox document, the guide for writing views |
-| `packages/sdk` | 691 | For writing sources: `request`, `stream`, `fire` |
+| `apps/daemon` | 12,695 | Rules, storage, building and checking views, running programs, HTTP |
+| `apps/web-ui` | 5,590 | The shell: approvals, questions, tiles, history |
+| `apps/mcp-server` | 753 | Turns agents' MCP calls into HTTP calls, and starts the daemon if needed |
+| `packages/core` | 779 | Shared types, wire frames, the sandbox document, the guide for writing views |
+| `packages/sdk` | 730 | For writing sources: `request`, `stream`, `fire`, `control` |
 | `packages/evals` | 4,755 | Measures how well models write units, and whether private data stays private |
 
 ## 2. The ideas
@@ -161,6 +161,7 @@ Each value that a program sends is checked against its output schema, wrapped in
 | Does a new input need you? | ([gate.ts:618](../apps/daemon/src/gate/gate.ts#L618)) | Whether the unit, or one that it passes input to, has anything external or with an effect |
 | How much of the output is passed on? | ([projector.ts:68](../apps/daemon/src/gate/projector.ts#L68)) | The tier, as it was approved |
 | Is the input allowed? | ([calls.ts:266](../apps/daemon/src/gate/calls.ts#L266)) | The approved schema, your limits, the unit's own limits, and the source's schema now |
+| May this app change the device now? | `control.ts`, asked in `start` of `calls.ts` | Which run has it, what that uses, what the user pressed or answered, and whether they locked the device |
 | Is a capability offered to agents as a tool of its own? | ([mcp/index.ts:151](../apps/mcp-server/src/index.ts#L151)) | Labels and effect |
 
 ## 5. What is kept
@@ -171,6 +172,7 @@ Each value that a program sends is checked against its output schema, wrapped in
 | `units/<unit>/installation.json` | Active and waiting revision, decisions. With each update that went live, which update gave the unit its access |
 | `units/<unit>/revisions/<id>/` | Each revision and who sent it, until you remove the unit |
 | `environments/<id>.json` | Each environment, named after the digest of what it holds. Deleted with the last unit that uses it |
+| `devices.json` | Which devices you locked, and until when. Which app may always interrupt which |
 | `audit.jsonl` | The history. Only grows |
 | `agent-token`, `shell-token`, `shell-sessions.json`, `secrets.json` | Credentials and keys |
 
@@ -182,6 +184,7 @@ Apps from before 2026-12-29 are still in `~/.wyco/apps`. Nothing reads them.
 | Sessions | 200 views |
 | Program output, notifications, results sent to the shell, calls that went wrong | 100, 200, 100 and 50 |
 | Rate limits | The last minute |
+| Who has a device, who else wants it, and how it was before | One entry for each run. When wyco stops, the device is restored |
 
 After a restart, a program stays stopped until you switch it on or a view follows it, and views get new sessions.
 
@@ -193,15 +196,15 @@ No file imports another in a circle. The tests are sorted the same way.
 
 | Folder | Holds | Files | Lines |
 | --- | --- | --- | --- |
-| `src` | What you run, and what others import | `index` (starts the daemon), `pair`, `secret`, `exports` | 231 |
-| `http` | Who is calling, the routes, the shell's page | `app`, `auth`, `context`, `answers`, `unit-routes`, `call-routes`, `shell-routes`, `shell-page` | 1,063 |
-| `gate` | What units may do, and every call | `gate`, `calls`, `unit-set`, `difc`, `escalation`, `tiers`, `approvals`, `audit`, `ratelimit`, `validator`, `projector`, `environments`, `access` | 4,221 |
-| `units` | Installed units, their updates and their programs | `storage`, `revisions`, `environment-store`, `slots`, `sessions`, `caller`, `submissions`, `edits`, `code`, `programs`, `supervisor`, `turns` | 2,205 |
-| `sources` | `wyco.yaml`, MCP servers and their keys | `registry`, `mcp-client`, `secrets` | 1,262 |
-| `build` | Types for agents, and compiling what they write | `codegen`, `compiler`, `tailwind` | 991 |
-| `preview` | Opening a view with made-up data | `render-check`, `render-scripts`, `browser`, `sample` | 1,639 |
+| `src` | What you run, and what others import | `index` (starts the daemon), `pair`, `secret`, `exports` | 235 |
+| `http` | Who is calling, the routes, the shell's page | `app`, `auth`, `context`, `answers`, `unit-routes`, `call-routes`, `shell-routes`, `shell-page` | 1,158 |
+| `gate` | What units may do, and every call | `gate`, `calls`, `unit-set`, `difc`, `escalation`, `tiers`, `approvals`, `audit`, `ratelimit`, `validator`, `projector`, `environments`, `access`, `inbox`, `control`, `device-choices` | 5,075 |
+| `units` | Installed units, their updates and their programs | `storage`, `revisions`, `environment-store`, `slots`, `sessions`, `caller`, `submissions`, `edits`, `code`, `programs`, `supervisor`, `turns` | 2,233 |
+| `sources` | `wyco.yaml`, MCP servers and their keys | `registry`, `mcp-client`, `secrets` | 1,330 |
+| `build` | Types for agents, and compiling what they write | `codegen`, `compiler`, `tailwind` | 1,018 |
+| `preview` | Opening a view with made-up data | `render-check`, `render-scripts`, `browser`, `sample` | 1,645 |
 
-The gate has two halves. `calls.ts` (808 lines) decides on every call by a unit or an agent, and is the only place that runs a capability. `gate.ts` (1,450 lines) keeps the units: drafts, updates and your decisions, slots, inputs, the trace and past updates. Calls read what units may do and never change it. `gate.ts` is still the largest file (T9).
+The gate has two halves. `calls.ts` (903 lines) decides on every call by a unit or an agent, and is the only place that runs a capability. `gate.ts` (1,491 lines) keeps the units: drafts, updates and your decisions, slots, inputs, the trace and past updates. Calls read what units may do and never change it. `gate.ts` is still the largest file (T9).
 
 ## 7. Where the code and design.md differ
 
@@ -287,7 +290,7 @@ Blocking keys inside each view instead would not be enough. An app that opens a 
 
 Found on 2026-12-28 and still open:
 
-* **Six connections.** A browser allows six connections to wyco at a time, over all its tabs. Each stream in an open view holds one, and so does the shell itself. With six of them open, everything else waits, your answers included.
+* ~~**Six connections.** A browser allows six connections to wyco at a time, over all its tabs. Each stream in an open view held one, and so did the shell itself. With six of them open, everything else waited, your answers included.~~ Fixed on 2026-12-31: each page now has one connection for all streams of its views ([pageConnection.ts](../apps/web-ui/src/pageConnection.ts)). So only more than five open wyco tabs would still get in each other's way.
 * ~~**A limit could forbid every call.** If an app limited one input and added `additionalProperties: false`, the fields it didn't list were refused, also those the call needs. wyco accepted the manifest, and the preview found nothing wrong.~~ Found in [4 of 34 apps](remodel.md#before-step-2-measured) by a small local model, and fixed on 2026-12-29: wyco refuses such a plan and names the fields. The preview still answers calls that wyco would refuse for another reason, such as a value above the limit.
 * **Programs stay off after a restart.** Since 2026-12-29 a view that follows one starts it again. One that you had switched on, and that no open view uses, stays off without a word.
 * **A question that is open when wyco stops** reaches the app as "User denied".
