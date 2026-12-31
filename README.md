@@ -4,6 +4,69 @@
 
 See [docs/concepts.md](docs/concepts.md) for a quick conceptual guide mapping wyco's terms onto established security and systems models (DIFC, ocaps, microkernels, trusted path), [docs/design.md](docs/design.md) for the locked v1 architecture specification, and [docs/remodel.md](docs/remodel.md) for where it is going: apps made of units that can use each other.
 
+## Quick Setup
+
+Requires **Node.js ≥ 22.6**, **pnpm 12.30.1**, and **Deno** (see [Prerequisites](#prerequisites)).
+
+### Option 1: Try it locally (one machine)
+
+Run the demo daemon and open the Trusted Shell:
+
+```sh
+pnpm install
+pnpm demo
+```
+
+Open the printed pairing link (or run `pnpm shell:open` for an isolated shell window), then connect your MCP harness to `apps/mcp-server/dist/index.js`:
+
+```sh
+# Claude Code
+claude mcp add --scope user wyco -- node "$PWD/apps/mcp-server/dist/index.js"
+```
+
+```json
+// Claude Desktop, Cursor, or other MCP clients
+{
+  "mcpServers": {
+    "wyco": {
+      "command": "node",
+      "args": ["/path/to/wyco/apps/mcp-server/dist/index.js"]
+    }
+  }
+}
+```
+
+On one machine, Deno programs are fully sandboxed, and so are views if you open the shell with `pnpm shell:open`. You can test the whole workflow immediately, but a shell-capable agent running as your OS user could still read `~/.wyco` or reach local devices directly.
+
+### Option 2: Real privacy boundary (two machines or a VM)
+
+To keep the agent from bypassing wyco, run wyco and the Trusted Shell on a machine the agent cannot log in to, and forward only wyco's loopback port to the agent's machine:
+
+```sh
+# On the wyco machine (after starting wyco)
+ssh -N -R 127.0.0.1:3000:127.0.0.1:3000 <agent-host>
+```
+
+On the agent's machine, give the MCP server **only** the contents of `~/.wyco/agent-token` (never `shell-token` or a pairing link) and disable local autostart:
+
+```json
+{
+  "mcpServers": {
+    "wyco": {
+      "command": "node",
+      "args": ["/path/to/wyco/apps/mcp-server/dist/index.js"],
+      "env": {
+        "WYCO_AGENT_TOKEN": "<contents of ~/.wyco/agent-token>",
+        "WYCO_NO_AUTOSTART": "1",
+        "WYCO_DAEMON_URL": "http://127.0.0.1:3000"
+      }
+    }
+  }
+}
+```
+
+See [Recommended Setup: Two Machines](#recommended-setup-two-machines) for the full threat-model checklist and [Opening the Shell in Its Own Window](#opening-the-shell-in-its-own-window) for isolating views from browser egress.
+
 ## Workspace Layout
 
 ```
