@@ -148,7 +148,7 @@ If you look at wyco from another computer, `pnpm shell:open --print` shows the c
 
 - The window has a browser profile of its own, in `~/.wyco/shell-window`, or `.wyco-shell-window` in your home folder on another computer. So your other Chrome windows stay as they are.
 - Links to other sites don't open in it.
-- An ordinary window still works, without this protection. wyco can't tell you which one you are in.
+- An ordinary window still works, without this protection. It says so at the bottom left: "Apps can get around wyco in this window".
 
 ## Connecting an Agent
 

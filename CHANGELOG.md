@@ -29,9 +29,10 @@ An app's view could send data to the internet without asking you. wyco blocks th
 
 - **It opens the shell in a window that reaches wyco and nothing else,** and signs it in. It needs Chrome or Chromium.
 - **For another computer,** `pnpm shell:open --print` shows the command to run there. The one for Linux is tested. Those for macOS and Windows are not yet.
+- **An ordinary window says that it isn't protected,** at the bottom left: "Apps can get around wyco in this window". A click on it shows what to do.
 - **Fixed: the hidden browser that tries out new views** let WebRTC through too.
 
-**What you may notice:** nothing changes until you use it. An ordinary browser window still works, without this protection.
+**What you may notice:** the new line at the bottom left. An ordinary browser window works as before, without this protection.
 
 ## Remodel: agents can start and stop your apps (2026-12-31)
 

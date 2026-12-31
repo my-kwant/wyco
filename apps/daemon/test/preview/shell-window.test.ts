@@ -10,10 +10,14 @@ import path from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { VIEW_SRCDOC } from "@wyco/core/view";
+import { transform } from "esbuild";
 import { Browser, findBrowser, shellCommands, shellFlags } from "../../dist/exports.js";
 
 const needsBrowser = { skip: !findBrowser() && "Chrome is not installed", concurrency: true, timeout: 40_000 };
 const LINK = "http://127.0.0.1:3000/#pair=a_b-c";
+
+type FlagsFor = (link: string, profile: string) => string[];
+const ordinaryFlags: FlagsFor = (link, profile) => [`--user-data-dir=${profile}`, "--no-first-run", link];
 
 const portOf = (server: { address(): unknown }) => (server.address() as AddressInfo).port;
 
@@ -47,25 +51,40 @@ async function outside(t: TestContext) {
 }
 
 /** Opens a page like the shell, with a view in it that runs `code`. Resolves once that has ended. */
-async function openShell(t: TestContext, code: string, flagsFor: (link: string, profile: string) => string[]) {
-    const page = `<!doctype html><body><script>
+async function openShell(t: TestContext, code: string, flagsFor: FlagsFor): Promise<void> {
+    const script = `
         const frame = document.createElement("iframe");
         frame.sandbox = "allow-scripts";
         const { port1, port2 } = new MessageChannel();
-        port1.onmessage = ({ data }) => data === "done" && fetch("/done");
+        port1.onmessage = ({ data }) => data === "done" && fetch("/done?");
         const bundle = ${JSON.stringify(`${code}\n__wycoPort.postMessage("done");`)};
         frame.onload = () => frame.contentWindow.postMessage({ type: "wyco:init", bundle }, "*", [port2]);
         frame.srcdoc = ${JSON.stringify(VIEW_SRCDOC).replaceAll("</", "<\\/")};
-        document.body.append(frame);
-    </script></body>`;
-    const server = http.createServer(({ url }, res) => {
-        if (url === "/done") {
-            server.emit("view-done");
+        document.body.append(frame);`;
+    await openPage(t, script, flagsFor);
+}
+
+/** What the shell itself finds out about its window. */
+async function checkWindow(t: TestContext, flagsFor: FlagsFor): Promise<string> {
+    const file = new URL("../../../web-ui/src/windowCheck.ts", import.meta.url);
+    const { code } = await transform(fs.readFileSync(file, "utf8"), {
+        loader: "ts",
+        format: "iife",
+        globalName: "windowCheck",
+    });
+    return openPage(t, `${code}\nwindowCheck.isOpenToInternet().then((isOpen) => fetch("/done?" + isOpen));`, flagsFor);
+}
+
+/** Opens a page that runs `script`. Resolves with what follows "/done?" when the page requests that. */
+async function openPage(t: TestContext, script: string, flagsFor: FlagsFor): Promise<string> {
+    const server = http.createServer(({ url = "" }, res) => {
+        if (url.startsWith("/done?")) {
+            server.emit("page-done", url.slice("/done?".length));
         }
         res.writeHead(200, { "Content-Type": "text/html", "Content-Security-Policy": "frame-src 'none'" });
-        res.end(url === "/" ? page : "");
+        res.end(url === "/" ? `<!doctype html><body><script>${script}</script></body>` : "");
     });
-    const done = once(server, "view-done");
+    const done = once(server, "page-done");
     server.listen(0, "127.0.0.1");
     await once(server, "listening");
 
@@ -80,7 +99,8 @@ async function openShell(t: TestContext, code: string, flagsFor: (link: string, 
         await sleep(200);
         fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
     });
-    await done;
+    const [said] = await done;
+    return said;
 }
 
 describe("The window that the shell has for itself", needsBrowser, () => {
@@ -92,8 +112,17 @@ describe("The window that the shell has for itself", needsBrowser, () => {
 
     it("is needed, because an ordinary window lets it out", async (t) => {
         const { arrived, attempt } = await outside(t);
-        await openShell(t, attempt, (link, profile) => [`--user-data-dir=${profile}`, "--no-first-run", link]);
+        await openShell(t, attempt, ordinaryFlags);
         assert.deepEqual([...arrived].sort(), ["tcp", "udp"], "Then the test above shows nothing any more");
+    });
+
+    it("can be told apart by the shell, also from a window that limits WebRTC", async (t) => {
+        const limited: FlagsFor = (link, profile) => [
+            "--webrtc-ip-handling-policy=default_public_interface_only",
+            ...ordinaryFlags(link, profile),
+        ];
+        const isOpen = await Promise.all([shellFlags, ordinaryFlags, limited].map((flags) => checkWindow(t, flags)));
+        assert.deepEqual(isOpen, ["false", "true", "true"]);
     });
 
     it("has the same protection as the browser for previews", async (t) => {

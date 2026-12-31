@@ -33,6 +33,7 @@ import {
     type TileLayout,
 } from "./components/Tile.js";
 import { UnitPanel } from "./components/UnitPanel.js";
+import { WindowNote } from "./components/WindowNote.js";
 import { DEMOS, mainUnitOf, type Demo } from "./demos.js";
 import { deviceQuestions, mainOf, reviewsOf, shownDevices, withUnits } from "./describe.js";
 import { useDaemon } from "./useDaemon.js";
@@ -84,8 +85,12 @@ export default function App() {
             <main className="unpaired">
                 <h1>This browser isn't connected to wyco yet</h1>
                 <p>
-                    Run <code>pnpm shell:pair</code> in the wyco folder and open the link it prints. Each
-                    link works once, for 5 minutes.
+                    Run <code>pnpm shell:open</code> in the wyco folder. It opens wyco in a window of its own,
+                    where an app's view can't reach the internet by itself.
+                </p>
+                <p>
+                    To use this browser instead, run <code>pnpm shell:pair</code> and open the link it prints.
+                    Each link works once, for 5 minutes.
                 </p>
             </main>
         );
@@ -593,6 +598,7 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
                     </ul>
                 )}
                 <FreeSwitching status={pending.free_switching} onChanged={() => void refresh()} />
+                <WindowNote isOffline={daemon.offline} />
                 <ul className="places">
                     {(["workspace", "sources", "history"] as const).map((p) => (
                         <li key={p}>
