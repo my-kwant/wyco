@@ -34,6 +34,7 @@ export function viewGuide(libraries: readonly ViewLibrary[] = VIEW_LIBRARIES): s
         "Views already have base styles that follow the user's light or dark setting, so write plain HTML elements and few inline styles. Classes: row, grid, card, big (large number), muted, good, warn, bad; on buttons: quiet, danger.",
         `Colours are CSS variables: ${VIEW_COLORS.map((c) => `--${c}`).join(", ")}. Use only these, so the view is readable in light and dark.`,
         "Forms cannot be submitted in the sandbox: use onClick and onKeyDown.",
+        "<audio> and <video> cannot load anything. To play sound, get the file from a capability, create an AudioContext in a click, and use decodeAudioData and an AudioBufferSourceNode.",
         "The props are the unit's input. They can arrive or change after the view opens, so handle missing ones, and do not copy them into useState.",
     ];
     if (libraries.includes("tailwind")) {

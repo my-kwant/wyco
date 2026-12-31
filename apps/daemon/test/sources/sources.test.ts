@@ -15,7 +15,7 @@ import {
     createDaemonApp,
     mcpToolToDescriptor,
 } from "../../dist/exports.js";
-import { install, view } from "../helpers.ts";
+import { NAS_FOLDER, install, view } from "../helpers.ts";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 
@@ -34,7 +34,7 @@ describe("capability sources", () => {
                 broken: { command: ["node", "-e", "console.error('Error: no key'); process.exit(1)"] },
                 missing: { command: ["wyco-no-such-command"] },
                 odd: { command: ["node", "-e", ODD_TOOL] },
-                nas: { command: ["node", path.join(root, "examples/mock-nas/dist/index.js")] },
+                nas: { command: ["node", path.join(NAS_FOLDER, "server.ts")] },
             },
         });
         const manager = new McpServerManager();

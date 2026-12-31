@@ -1,0 +1,15 @@
+{
+    "units": {
+        "tv-remote": {
+            "purpose": "Control the Roku TV, and see what is on",
+            "runs": "screen",
+            "uses": {
+                "roku.now-playing": { "tier": "full" },
+                "roku.apps": { "tier": "full" },
+                "roku.keypress": { "tier": "full" },
+                "roku.launch": { "tier": "full" },
+                "roku.power": { "tier": "full" }
+            }
+        }
+    }
+}

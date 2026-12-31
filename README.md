@@ -26,7 +26,9 @@ wyco/
 │   │   └── preview/      #   Opening a view with made-up data to see whether it works
 │   ├── mcp-server/       # @wyco/mcp-server — MCP front-end for external agent harnesses (M5)
 │   └── web-ui/           # @wyco/web-ui — Trusted Shell + sandboxed iframe host (M5)
-├── examples/             # Sources to try: a mock NAS, weather, search, finance, the host
+├── examples/
+│   ├── apps/             # Apps to try, each with its manifest and its code
+│   └── servers/          # Their sources: this computer, the weather, a Roku TV, and music
 └── packages/
     ├── core/             # @wyco/core — Canonical Zod contracts, Signal<T>, manifests, wire frames
     ├── evals/            # @wyco/evals — Local/remote LLM authoring benchmark suite
@@ -132,7 +134,12 @@ This builds everything and starts the daemon with the sources in `examples/serve
 pnpm shell:pair
 ```
 
-Then try the **Desk** example (live weather and this computer's load) or the **Home NAS** example (a mock NAS with a background program).
+Then try an example. They are at the top left, and their code is in [`examples/apps`](examples/apps):
+
+- **Computer** shows how busy this computer is. A background unit tells you when the memory is nearly full, also while the app is closed if you switch it on.
+- **Music player** plays the songs in `examples/servers/music`. Set `MUSIC_DIR` in `examples/servers/wyco.yaml` to play your own.
+- **TV remote** controls a Roku TV, and shows what is on. Save its address first, with `pnpm secret ROKU_IP`. What is on counts as private, so your agent doesn't see it unless you say so.
+- **Weather** shows the next hours in a few cities.
 
 ## Opening the Shell in Its Own Window
 
@@ -214,20 +221,20 @@ light.register(
 )
 ```
 
-The first app that changes the light then has it, wyco asks you before another one gets it, and the light goes back to how it was once an app is done. See [`lighting.ts`](examples/servers/src/lighting.ts) for one with scenes and fades. Sources that others made can't do this yet.
+The first app that changes the light then has it, wyco asks you before another one gets it, and the light goes back to how it was once an app is done. Sources that others made can't do this yet.
 
 Labels are yours to get right: `sensitive` for private output, `external` if the input leaves this computer, `untrusted` if others wrote the output, and `effect` for anything that changes something. An unlabelled capability is treated as harmless. For a narrower view that tiers can't express, register a second capability.
 
-Third-party MCP servers work too, and default to `sensitive`, `untrusted` and `external`. Say in `wyco.yaml` whether each one returns private data (see [Who Can Do What](#who-can-do-what)). See `examples/servers/` for weather, host and Brave Search. `examples/servers/offloadr/board` is a view for [offloadr](examples/servers/offloadr/design.md), a separate MCP server that hands coding tasks to a local model.
+Third-party MCP servers work too, and default to `sensitive`, `untrusted` and `external`. Say in `wyco.yaml` whether each one returns private data (see [Who Can Do What](#who-can-do-what)). `examples/servers/` has four sources made with `@wyco/sdk`. For your own, write a `wyco.yaml` in a folder outside this one, and start wyco with `WYCO_CONFIG=/path/to/wyco.yaml pnpm --filter @wyco/daemon start`. The commands in it run in its folder.
 
 ### Keys
 
 Never write a key in `wyco.yaml`. List its name under the source that needs it:
 
 ```yaml
-finnhub:
-  command: ['node', 'dist/finnhub.js']
-  secrets: [FINNHUB_API_KEY]
+search:
+  command: ['node', 'search.js']
+  secrets: [SEARCH_API_KEY]
 ```
 
 Then supply the value in either of two ways, and restart wyco.
@@ -235,7 +242,7 @@ Then supply the value in either of two ways, and restart wyco.
 **Save it with wyco.** It asks for the value without showing it, and keeps it out of your shell history:
 
 ```sh
-pnpm secret FINNHUB_API_KEY
+pnpm secret SEARCH_API_KEY
 ```
 
 `pnpm secret` lists saved names, and `pnpm secret --remove NAME` deletes one. Run `pnpm build` first on a fresh checkout. Values are kept in `~/.wyco/secrets.json`, which only your OS user can read. The file is not encrypted.

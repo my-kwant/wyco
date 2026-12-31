@@ -45,7 +45,7 @@ async function main() {
     };
     if (catalogue.capabilities.length === 0) {
         throw new Error(
-            "Daemon has 0 registered capabilities. Start it with: pnpm demo",
+            "Daemon has 0 registered capabilities. After pnpm build, start it with: WYCO_CONFIG=apps/daemon/test/mock-nas/wyco.yaml pnpm --filter @wyco/daemon start",
         );
     }
     console.log(

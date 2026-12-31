@@ -1,19 +1,13 @@
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
 import { describe, it } from "node:test";
-import { fileURLToPath } from "node:url";
 import {
     DaemonAuth,
     McpServerManager,
     WorkerSupervisor,
     WycoGate,
     createDaemonApp,
-    parseWycoYaml,
 } from "../../dist/exports.js";
-import { openPage, program, view } from "../helpers.ts";
-
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
+import { NAS, NAS_FOLDER, openPage, program, view } from "../helpers.ts";
 
 const ALERTS = `
 import { filter, map, merge, switchMap, tap, throttleTime, timer } from "rxjs";
@@ -88,11 +82,10 @@ const UNITS = {
     }),
 };
 
-describe("The NAS demo, from the plan to the stop (M5)", () => {
+describe("An app over a real source, from the plan to the stop (M5)", () => {
     it("is planned, built, approved once, opened, followed and stopped over HTTP", async () => {
-        const configPath = path.join(REPO_ROOT, "examples/mock-nas/wyco.yaml");
         const gate = new WycoGate();
-        gate.registry.loadConfig(parseWycoYaml(fs.readFileSync(configPath, "utf8")));
+        gate.registry.loadConfig(NAS);
 
         const mcp = new McpServerManager();
         const supervisor = new WorkerSupervisor(gate);
@@ -111,7 +104,7 @@ describe("The NAS demo, from the plan to the stop (M5)", () => {
         const json = async (res: Response) => (await res.json()) as Record<string, any>;
 
         try {
-            await mcp.connectAll(gate.registry, path.dirname(configPath));
+            await mcp.connectAll(gate.registry, NAS_FOLDER);
             const { attestation } = await json(await agent("GET", "/catalogue"));
             assert.equal(attestation.governed_capabilities, 6);
 

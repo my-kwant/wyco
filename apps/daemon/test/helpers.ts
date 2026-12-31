@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { UnitManifestSchema, type CapabilityDescriptor, type ConfirmationMode, type Grant, type UnitManifest } from "@wyco/core";
 import type { ReportedPress } from "@wyco/core/shell";
 import {
@@ -7,6 +9,7 @@ import {
     DeviceControl,
     environmentId,
     environmentToSave,
+    parseWycoYaml,
     resolveEnvironment,
     type CapabilityInvoker,
     type DescribedEnvironment,
@@ -14,6 +17,10 @@ import {
     type SubmitUpdateResult,
     type WycoGate,
 } from "../dist/exports.js";
+
+/** The configuration of the made-up NAS, and the folder to start it in. */
+export const NAS_FOLDER = path.join(import.meta.dirname, "mock-nas");
+export const NAS = parseWycoYaml(fs.readFileSync(path.join(NAS_FOLDER, "wyco.yaml"), "utf8"));
 
 export type Units = Record<string, UnitManifest>;
 /** What a unit may use, by ID. The tier is "full" where none is given. */

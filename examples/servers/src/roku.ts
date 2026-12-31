@@ -74,6 +74,9 @@ const query = async (path: string, signal: AbortSignal): Promise<unknown> =>
 
 const press = (key: string, signal: AbortSignal) => send("POST", `/keypress/${key}`, signal);
 
+/** What someone watches is private. */
+const WATCHING = ["sensitive"] as const;
+
 const App = z.object({ id: z.string(), name: z.string() });
 
 /** An app without an ID is the home screen. */
@@ -217,6 +220,7 @@ roku.register(
 roku.register(
     request("active-app", {
         description: "The app that is open on the TV",
+        labels: WATCHING,
         output: ActiveApp,
         handler: ({ signal }) => readActiveApp(signal),
     }),
@@ -225,6 +229,7 @@ roku.register(
 roku.register(
     request("media-player-state", {
         description: "What the player is doing now. The Roku doesn't say which title plays.",
+        labels: WATCHING,
         output: Player,
         handler: ({ signal }) => readPlayer(signal),
     }),
@@ -233,6 +238,7 @@ roku.register(
 roku.register(
     stream("now-playing", {
         description: "The open app and the player, now and whenever something changes",
+        labels: WATCHING,
         input: z.object({ pollIntervalMs: z.number().int().min(1000).max(60_000).default(2000) }),
         output: z.object({ app: ActiveApp, player: Player }),
         handler: async function* ({ signal }, { pollIntervalMs }) {

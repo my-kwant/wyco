@@ -1,0 +1,23 @@
+{
+    "units": {
+        "memory-alerts": {
+            "purpose": "Tell you when the memory of this computer is nearly full",
+            "runs": "background",
+            "uses": { "host.telemetry": { "tier": "full" }, "core.notify": { "tier": "full" } },
+            "output": {
+                "shape": "stream",
+                "schema": {
+                    "type": "object",
+                    "properties": { "message": { "type": "string" } },
+                    "required": ["message"],
+                    "additionalProperties": false
+                }
+            }
+        },
+        "computer": {
+            "purpose": "Show how busy this computer is",
+            "runs": "screen",
+            "uses": { "host.telemetry": { "tier": "full" }, "memory-alerts": { "tier": "full" } }
+        }
+    }
+}

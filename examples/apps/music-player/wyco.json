@@ -1,0 +1,9 @@
+{
+    "units": {
+        "music-player": {
+            "purpose": "Play the songs in your music folder",
+            "runs": "screen",
+            "uses": { "music.songs": { "tier": "full" }, "music.song": { "tier": "full" } }
+        }
+    }
+}

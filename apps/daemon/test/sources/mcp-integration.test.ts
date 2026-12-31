@@ -1,30 +1,20 @@
 import assert from "node:assert/strict";
-import path from "node:path";
 import { describe, it } from "node:test";
-import { fileURLToPath } from "node:url";
 import { lastValueFrom, take, toArray } from "rxjs";
 import {
     McpServerManager,
     WycoGate,
-    parseWycoYaml,
 } from "../../dist/exports.js";
-import { install, program, view } from "../helpers.ts";
-
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
+import { NAS, NAS_FOLDER, install, program, view } from "../helpers.ts";
 
 describe("M3 End-to-End: Daemon spawns Mock NAS (@wyco/sdk) via wyco.yaml over stdio MCP", () => {
     it("discovers capabilities, projects shares.list to metadata_only, enforces Zod bounds, and streams metrics.watch", async () => {
         const gate = new WycoGate();
-        const cfg = parseWycoYaml(`
-servers:
-  nas:
-    command: ["node", "examples/mock-nas/dist/index.js"]
-`);
-        gate.registry.loadConfig(cfg);
+        gate.registry.loadConfig(NAS);
 
         const manager = new McpServerManager();
         try {
-            const discovered = await manager.connectAll(gate.registry, REPO_ROOT);
+            const discovered = await manager.connectAll(gate.registry, NAS_FOLDER);
             const ids = discovered.map((d) => d.id).sort();
             assert.deepEqual(ids, [
                 "nas.fan.setTargetTemp",

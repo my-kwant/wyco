@@ -149,7 +149,7 @@ wyco does **not** require a big-bang migration of existing MCP configs:
 ```yaml
 servers:
   nas:
-    command: ["node", "examples/mock-nas/dist/index.js"]
+    command: ["node", "nas.js"]
   github:
     command: ["npx", "-y", "@modelcontextprotocol/server-github"]
     private: false # only used for public repositories

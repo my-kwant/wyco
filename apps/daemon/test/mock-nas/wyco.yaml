@@ -1,0 +1,3 @@
+servers:
+  nas:
+    command: ['node', 'server.ts']

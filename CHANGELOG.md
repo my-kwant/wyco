@@ -23,6 +23,17 @@ M8 was added to 1.0 on 2026-12-27, after using the first apps that agents built 
 
 M7 comes first because the rest depend on it. An application can only be trusted with private data (M8) if an agent cannot quietly replace the code that reads it, and a template can only be reused (M9) if there is one known version to share.
 
+## Examples that you would use (2026-12-31)
+
+`pnpm demo` now comes with apps and sources that work with real things. Before, the largest example was a made-up NAS, and others needed the author's own devices or keys.
+
+- **Four apps to try:** the load of this computer, a music player, a remote for a Roku TV, and the weather. Only the remote needs something of yours. Their code is in `examples/apps`, in files that an agent or you can read.
+- **Views can play sound.** The music player shows how, and agents are now told how to do it. Music plays while the app is open. What a view may load is as strict as before.
+- **What is on your TV is private now.** An agent hears it only if you say so, and an app that shows it says "Private data" in its title.
+- **Moved out:** the light strip, Brave Search, Finnhub and offloadr. The NAS is only for tests now.
+
+**What you may notice:** apps that show what is on your TV pause until you allow that they read private data. If you use a source that moved out, start wyco with a `wyco.yaml` of your own that has it.
+
 ## A window of its own for the shell (2026-12-31)
 
 An app's view could send data to the internet without asking you. wyco blocks the usual ways, but a browser has others that a page can't close: WebRTC, which is made for calls, connections that it opens in advance, and looking up names of sites. `pnpm shell:open` closes them.

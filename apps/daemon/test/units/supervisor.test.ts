@@ -3,19 +3,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, it, type TestContext } from "node:test";
-import { fileURLToPath } from "node:url";
 import {
     McpServerManager,
     WorkerSupervisor,
     WycoGate,
     compileProgram,
-    parseWycoYaml,
     typecheck,
     type CapabilityInvoker,
 } from "../../dist/exports.js";
-import { environmentOf, install, program, submit } from "../helpers.ts";
-
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
+import { NAS, NAS_FOLDER, environmentOf, install, program, submit } from "../helpers.ts";
 
 function waitFor<T>(
     predicate: () => T | undefined | false,
@@ -61,18 +57,12 @@ const streamOf = (schema: Record<string, unknown>) => ({ output: { shape: "strea
 describe("Programs run in Deno without any access of their own (M4)", () => {
     it("are checked, run, followed and stopped, with a real source", async () => {
         const gate = new WycoGate();
-        gate.registry.loadConfig(
-            parseWycoYaml(`
-servers:
-  nas:
-    command: ["node", "examples/mock-nas/dist/index.js"]
-`),
-        );
+        gate.registry.loadConfig(NAS);
         const mcp = new McpServerManager();
         const supervisor = new WorkerSupervisor(gate);
 
         try {
-            await mcp.connectAll(gate.registry, REPO_ROOT);
+            await mcp.connectAll(gate.registry, NAS_FOLDER);
             const alerts = program(
                 { "nas.shares.list": { tier: "metadata_only" }, "nas.metrics.watch": {}, "core.notify": {} },
                 streamOf({

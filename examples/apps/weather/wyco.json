@@ -1,0 +1,9 @@
+{
+    "units": {
+        "weather": {
+            "purpose": "Show the weather of the next hours in a city",
+            "runs": "screen",
+            "uses": { "weather.hourly": { "tier": "full", "max_calls_per_minute": 10 } }
+        }
+    }
+}

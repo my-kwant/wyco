@@ -1,3 +1,0 @@
-servers:
-  nas:
-    command: ["node", "dist/index.js"]
