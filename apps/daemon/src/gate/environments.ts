@@ -249,7 +249,7 @@ function notOffered(id: string): string {
     }
     return !isUnit(id)
         ? `Capability "${id}" is not registered in the daemon`
-        : `No unit "${id}" can be used. Plan it with an output, and submit its source before this unit or with it`;
+        : `No unit "${id}" can be used. Plan it with an output, and submit it before this unit or with it`;
 }
 
 /** All that a unit sends is meant for others already. */

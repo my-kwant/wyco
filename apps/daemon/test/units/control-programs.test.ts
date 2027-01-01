@@ -4,7 +4,7 @@ import type { JsonSchema, UnitManifest } from "@wyco/core";
 import { startId } from "@wyco/core/shell";
 import { BehaviorSubject, type Observable } from "rxjs";
 import { ProgramRunner, SubmissionQueue, WorkerSupervisor, WycoGate, type Handover } from "../../dist/exports.js";
-import { connectLight, install, pressed, program, view } from "../helpers.ts";
+import { connectLight, install, pressed, program, sendCode, view } from "../helpers.ts";
 
 const AGENT = { actor: "agent", actor_id: "claude" } as const;
 const LIGHT = { "lighting.color": {} };
@@ -96,7 +96,7 @@ async function setup(t: TestContext) {
         const units = Object.fromEntries(Object.keys(sources).map((id) => [id, manifests[id]!]));
         gate.planUnits({ units });
         const code = Object.fromEntries(Object.entries(sources).map(([id, source]) => [id, { source }]));
-        const { response } = await queue.submit(AGENT, code);
+        const { response } = await sendCode(queue, AGENT, code);
         assert.ok(response.ok, JSON.stringify(response));
         for (const id of Object.keys(sources)) {
             if (gate.getUnit(id)!.waiting) {

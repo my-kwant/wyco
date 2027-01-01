@@ -64,7 +64,7 @@ An **action** runs once and to its end. Everything else can be cancelled.
 | **Grant** | One entry in `uses`: a capability or another unit, at one tier. Optional limits: `confirm`, calls per minute, input |
 | **Input** | Data that a unit is given, separately from the code. A view gets it from an agent, and a program from the unit that uses it |
 | **Output** | What a program sends to the units that use it. A view can't have one yet |
-| **Plan** | One or more units that an agent plans or submits together |
+| **Plan** | One or more units that an agent plans together |
 | **Draft** | The latest manifest and source of a unit, possibly unfinished. Never runs |
 
 ### What is installed
@@ -111,12 +111,12 @@ A call depends on two chains, and they are fixed at different times. What the un
 
 ### An agent submits units
 
-1. **Plan.** `planUnits` checks the manifests, works out what each unit may use with the new versions of the others, and returns the types ([gate.ts:1133](../apps/daemon/src/gate/gate.ts#L1133)) ([unit-set.ts:94](../apps/daemon/src/gate/unit-set.ts#L94)).
-2. **Submit.** `SubmissionQueue` type-checks and bundles every unit, each after those that it uses ([submissions.ts:54](../apps/daemon/src/units/submissions.ts#L54)). A view is then opened in a hidden browser with made-up data. If one unit doesn't build, or a view is broken, nothing changes for any of them.
-3. **Rebuild the users.** An approved unit that uses one of these, and would stop with the new version, is built again and gets a new version too.
-4. **Save.** Each draft is saved and becomes a revision ([gate.ts:798](../apps/daemon/src/gate/gate.ts#L798)).
+1. **Plan.** `planUnits` checks the manifests, works out what each unit may use with the new versions of the others, and returns the types ([gate.ts:1175](../apps/daemon/src/gate/gate.ts#L1175)) ([unit-set.ts:111](../apps/daemon/src/gate/unit-set.ts#L111)).
+2. **Try.** `SubmissionQueue` keeps what the agent sends in the draft of the unit, type-checks and bundles it against the drafts that it uses, and opens a view in a hidden browser with made-up data ([submissions.ts:87](../apps/daemon/src/units/submissions.ts#L87)). As often as needed. The user isn't asked, and what they use stays as it is.
+3. **Submit.** The agent names units, and sends no code. Each is built again, after those that it uses, and views are opened again ([submissions.ts:106](../apps/daemon/src/units/submissions.ts#L106)). An approved unit that uses one of these, and would stop with the new version, is built again too. If one doesn't build, or a view is broken, nothing changes for any of them.
+4. **Save.** Each becomes a revision ([gate.ts:610](../apps/daemon/src/gate/gate.ts#L610)), and its draft ends.
 5. **Compare.** `escalationReasons` lists what widened since the active revision, and what its sources mean differently since ([escalation.ts:99](../apps/daemon/src/gate/escalation.ts#L99)). A first install always waits.
-6. **Decide.** Nothing widened: it goes live. Otherwise it waits for you. One decision covers all waiting units that need each other ([gate.ts:640](../apps/daemon/src/gate/gate.ts#L640)), and your answer must carry the digest of what you were shown ([gate.ts:1325](../apps/daemon/src/gate/gate.ts#L1325)).
+6. **Decide.** Nothing widened: it goes live. Otherwise it waits for you. One decision covers all waiting units that need each other ([gate.ts:679](../apps/daemon/src/gate/gate.ts#L679)), and your answer must carry the digest of what you were shown ([gate.ts:1520](../apps/daemon/src/gate/gate.ts#L1520)).
 7. **Follow.** The slots change. Programs restart, and open views reload or offer to.
 
 ### A unit calls a capability
@@ -148,7 +148,7 @@ Each value that a program sends is checked against its output schema, wrapped in
 
 ### An agent gives a view another input
 
-`updateInput` ([gate.ts:998](../apps/daemon/src/gate/gate.ts#L998)) checks it against the schema in the manifest. If the unit, or one that it passes input to, can send or change something, you see the new values first. For a new unit that is a second question, besides its approval.
+`updateInput` ([gate.ts:1038](../apps/daemon/src/gate/gate.ts#L1038)) checks it against the schema in the manifest. If the unit, or one that it passes input to, can send or change something, you see the new values first. For a new unit that is a second question, besides its approval.
 
 ### You remove a unit
 
@@ -173,7 +173,7 @@ Each value that a program sends is checked against its output schema, wrapped in
 
 | On disk, in `~/.wyco` | Holds |
 | --- | --- |
-| `units/<unit>/unit.json` | The draft and the input |
+| `units/<unit>/unit.json` | The input, and the draft if there is one: manifest, code, and what to open the view with |
 | `units/<unit>/installation.json` | Active and waiting revision, decisions. With each update that went live, which update gave the unit its access |
 | `units/<unit>/revisions/<id>/` | Each revision and who sent it, until you remove the unit |
 | `environments/<id>.json` | Each environment, named after the digest of what it holds. Deleted with the last unit that uses it |
@@ -388,7 +388,7 @@ Most of this is right: you approved the app, and its data stays here. Two rows l
 | About | One call or props update | What an app may do from now on |
 | Kept | In memory, 10 minutes | On disk, until you decide |
 | Tied to what you saw by | The stored input | A digest |
-| Code | ([approvals.ts:81](../apps/daemon/src/gate/approvals.ts#L81)) | ([gate.ts:1107](../apps/daemon/src/gate/gate.ts#L1107)) |
+| Code | ([approvals.ts:81](../apps/daemon/src/gate/approvals.ts#L81)) | ([gate.ts:1149](../apps/daemon/src/gate/gate.ts#L1149)) |
 
 M8 adds questions of both kinds: whether saved data is private, whether to delete it. M10 needs a request that outlives 10 minutes and a restart.
 
@@ -396,7 +396,7 @@ M8 adds questions of both kinds: whether saved data is private, whether to delet
 
 ### T6. `lifecycle` answers two questions at once
 
-It says both whether an app is installed and whether its program runs. The gate and the supervisor both write it ([gate.ts:703](../apps/daemon/src/gate/gate.ts#L703)) ([supervisor.ts](../apps/daemon/src/units/supervisor.ts)). Each question already has a better answer: the slot, and `isRunning`. The shell doesn't read it. Planning always reports `planned`, even for an installed app ([gate.ts:1096](../apps/daemon/src/gate/gate.ts#L1096)).
+It says both whether an app is installed and whether its program runs. The gate and the supervisor both write it ([gate.ts:744](../apps/daemon/src/gate/gate.ts#L744)) ([supervisor.ts](../apps/daemon/src/units/supervisor.ts)). Each question already has a better answer: the slot, and `isRunning`. The shell doesn't read it. Planning always reports `planned`, even for an installed app ([gate.ts:1096](../apps/daemon/src/gate/gate.ts#L1096)).
 
 Similarly, `meta.json` keeps a second copy of the approved manifest that is read only to offer apps from before M7 to you again ([gate.ts:493](../apps/daemon/src/gate/gate.ts#L493)).
 
@@ -439,7 +439,7 @@ It is more a matter of size than of tangle. The rules already sit in small files
 | Calls | Sessions, app calls, agent calls, confirmations |
 | History | The trace, past updates, where access came from |
 
-The gate also works without a store, through separate branches that invent an installation ([gate.ts:643](../apps/daemon/src/gate/gate.ts#L643)). The real daemon always has a store, so only tests use them.
+The gate also works without a store, through separate branches that invent an installation ([gate.ts:682](../apps/daemon/src/gate/gate.ts#L682)). The real daemon always has a store, so only tests use them.
 
 The files are in folders now, and `index.ts` only starts the daemon. **Calls have a file of their own** since 2026-12-30 ([remodel.md](remodel.md#splitting-the-gate)). Units and history are still together, and since the gate now only keeps units, its name no longer says what it does.
 

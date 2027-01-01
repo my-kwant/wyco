@@ -1,7 +1,7 @@
 /**
  * What agents are told, in the order they need it:
  * - `instructionsFor` before they plan: what is connected, what a unit can be, and where it appears.
- * - The tool descriptions while they plan and submit.
+ * - The tool descriptions while they plan, try and submit.
  * - `guideFor` once a plan is accepted: how to write the code of a unit.
  *
  * Some clients cut instructions and descriptions after `MAX_DESCRIPTION_LENGTH` characters without
@@ -16,7 +16,7 @@ export const MAX_DESCRIPTION_LENGTH = 2048;
 /** Some clients go by these characters alone, so the first paragraph has to be enough. It can get this long. */
 export const MAX_SUMMARY_LENGTH = 512;
 
-const SUMMARY = `wyco lets you build small apps that run on the user's computer and use private data without showing it to you. Build one when the user wants something to look at, use or leave running, or an answer from \`sensitive\` data. For other answers, call the capability. Steps: wyco.list_units (extend one that fits), wyco.catalogue, wyco.plan_units, wyco.submit_source. The user approves it in the Trusted Shell.`;
+const SUMMARY = `wyco lets you build small apps that run on the user's computer and use private data without showing it to you. Build one when the user wants something to look at, use or leave running, or an answer from \`sensitive\` data. For other answers, call the capability. Steps: wyco.list_units (extend one that fits), wyco.catalogue, wyco.plan_units, wyco.try_unit until it works, wyco.submit_units. The user approves it in the Trusted Shell.`;
 
 const UNITS = `An app is made of units. A unit is one piece of code with a list of what it may use, and runs in one of two places:
 - \`screen\`: a React view that the user sees. It can use capabilities and background units, and show input that you give it. It runs only while it is open.
@@ -74,20 +74,24 @@ In uses:
 
 wyco itself asks the user before every action whose \`asks_when\` is \`always\`, before a \`tainted\` one if the unit can read \`untrusted\` output, and before every \`external\` call if it can read \`sensitive\` output. What a unit gets from another, as output or as input, counts as everything that the other can read. In the background, wyco can only ask during a run for a view. Elsewhere a call that asks fails, so make it from the view. Only the user can switch such a question off for a unit, in the shell.`;
 
-export const SUBMIT_SOURCE_DESCRIPTION = `Submit the source of a planned unit. Write it against the declarations and the \`guide\` from wyco.plan_units or wyco.get_unit. If the unit has code already, send only \`edits\` to it.
+export const TRY_UNIT_DESCRIPTION = `Send the code of a planned unit, and see what comes of it, as often as you need. It stays a draft, which only you can use: the user isn't asked, and what they have open doesn't change, until you call wyco.submit_units. Write it against the declarations and the \`guide\` from wyco.plan_units or wyco.get_unit. If the unit has code already, send only \`edits\` to it.
 
-If it uses other new units, or no longer fits the others without a change to them, put those into \`with\`. The user is then asked once about all of them. You can also submit new units one by one, each after those that it uses, but then the user may be asked about each.
+Answers with { ok, diagnostics?, warnings?, view?, next_step }, and never with user data. \`diagnostics\` say why the code can't be used yet. wyco keeps all that you send, so after that send only what changes. Without source and edits, it tries the latest code, which also shows how an existing view looks before you change it. Units that use each other are tried one by one, each with the latest plan of the others.
 
-Answers with compiler \`diagnostics\` for each unit, or { ok: true, units, next_step }. If one unit is refused, nothing changes for any of them. It never contains user data. \`update\` of a unit is:
-- \`active\`: the change is already live.
+A view is opened with made-up data in a tile of usual size. \`view\` says what it shows: visible text, shapes drawn, and problems, also those at smaller widths and in the dark. Fix the problems. A \`broken\` view shows nothing, stops responding or leaves its page. If a view only shows something for particular values, supply them in sample_data. \`not_checked\` means it was not opened.
+
+Name its buttons in \`clicks\`, to see what they do before the user finds out. \`view.clicks\` says for each what the view called, with which input, and which text came or went. Nothing real is called or changed.
+
+A unit in the background is only built, and not run.`;
+
+export const SUBMIT_UNITS_DESCRIPTION = `Hand your drafts over to the user, once they do all that was asked for. The user has nothing before that. Name all units that belong together, so that they are asked once about all of them.
+
+The code is what you last sent with wyco.try_unit, and a view opens with the input that you last sent there. Answers with { ok: true, units, next_step }, or with \`diagnostics\` for each unit. If one unit is refused, none of them is handed over. \`update\` of a unit is:
+- \`active\`: the change is already live, because the user has allowed all that it uses.
 - \`awaiting_approval\`: the user has to allow it.
 \`rebuilt\` lists other units that use these, and were built again to fit them.
 
-For a view, \`render\` says what it shows when opened with made-up data in a tile of usual size: visible text, shapes drawn, and problems, also those at smaller widths. Fix the problems and submit again. A \`broken\` view shows nothing, stops responding or leaves its page, so it is refused. If a view only shows something for particular values, supply them in sample_data. \`not_checked\` means it was not opened.
-
-Then see what its buttons do with wyco.try_view, before the user finds out.
-
-If wyco.list_units shows \`last_update_declined\`, the user turned the last update down, and a unit they already use has its draft set back to the version in use. Ask what they want before submitting it again.
+If wyco.list_units shows \`last_update_declined\`, the user turned the last update down, and the code of a unit that they already use is the version in use again. Ask what they want before submitting it again.
 
 If it shows \`paused_by\`, something that the unit uses changed, and the unit has stopped. The user may be able to let it go on as it is, so ask them first. Otherwise plan it again with what wyco.catalogue offers now, and submit code that fits.`;
 

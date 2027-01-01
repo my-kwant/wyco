@@ -25,27 +25,19 @@ const QuestionsSchema = z.object({ unasked: UnaskedSchema, installation_id: z.st
 
 const InputSchema = z.record(z.unknown());
 
-const SourcesSchema = z.object({
-    units: z.record(
-        z.object({
-            source: z.string().optional(),
-            edits: z.string().optional(),
-            input: InputSchema.optional(),
-            sample_data: z.record(z.unknown()).optional(),
-        }),
-    ),
-    /** What the agent calls itself. */
-    session_id: z.unknown(),
-});
-
 const MAX_CLICKS = 10;
 
-const TrialSchema = z.object({
-    clicks: z.array(z.string()).max(MAX_CLICKS).optional(),
-    screenshot: z.boolean().optional(),
+const AttemptSchema = z.object({
+    source: z.string().optional(),
+    edits: z.string().optional(),
     input: InputSchema.optional(),
     sample_data: z.record(z.unknown()).optional(),
+    clicks: z.array(z.string()).max(MAX_CLICKS).optional(),
+    screenshot: z.boolean().optional(),
 });
+
+/** `session_id` is what the agent calls itself. */
+const SubmissionSchema = z.object({ unit_ids: z.array(z.string()).min(1), session_id: z.unknown() });
 
 const OpenSchema = z.object({ input: InputSchema.optional(), session_id: z.unknown() });
 
@@ -72,7 +64,7 @@ function whyNotApproved(record: UnitRecord): { status: string; message: string }
     }
     return {
         status: "unfinished",
-        message: "Submit its source, together with that of every new unit that it uses. The user can approve it after that",
+        message: "It is only a draft. Submit it, together with every new unit that it uses. The user can approve it after that",
     };
 }
 
@@ -194,32 +186,32 @@ export function unitRoutes({
         }
     });
 
-    routes.post("/units/source", async (c) => {
-        const parsed = SourcesSchema.safeParse(await c.req.json());
+    routes.post("/units/submit", async (c) => {
+        const parsed = SubmissionSchema.safeParse(await c.req.json());
         if (!parsed.success) {
             return c.json({ error: inWords(parsed.error) }, 400);
         }
-        const { units, session_id: name } = parsed.data;
-        const unknown = Object.keys(units).find((id) => !gate.getUnit(id));
+        const { unit_ids: unitIds, session_id: name } = parsed.data;
+        const unknown = unitIds.find((id) => !gate.getUnit(id));
         if (unknown !== undefined) {
             return notFound(c, unknown);
         }
 
-        const { status, response } = await submissions.submit(requesterOf(c.get("role"), name), units);
+        const { status, response } = await submissions.submit(requesterOf(c.get("role"), name), unitIds);
         return c.json(response, status);
     });
 
-    /** Only made-up data is involved, and nothing about the unit changes. */
+    /** Only made-up data is involved, and only the draft changes. */
     routes.post("/units/:id/try", async (c) => {
         const unitId = c.req.param("id");
         if (!gate.getUnit(unitId)) {
             return notFound(c, unitId);
         }
-        const parsed = TrialSchema.safeParse(await c.req.json());
+        const parsed = AttemptSchema.safeParse(await c.req.json());
         if (!parsed.success) {
             return c.json({ error: inWords(parsed.error) }, 400);
         }
-        const answer = await submissions.tryView(unitId, parsed.data);
+        const answer = await submissions.tryOut(unitId, parsed.data);
         return c.json(answer, answer.ok ? 200 : 400);
     });
 

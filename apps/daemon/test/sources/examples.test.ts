@@ -13,7 +13,7 @@ import {
     findBrowser,
     parseWycoYaml,
 } from "../../dist/exports.js";
-import { install, view } from "../helpers.ts";
+import { install, postCode, view } from "../helpers.ts";
 
 const EXAMPLES = path.resolve(import.meta.dirname, "../../../../examples");
 const SERVERS = path.join(EXAMPLES, "servers");
@@ -51,7 +51,7 @@ describe("The example apps", () => {
             const code = Object.entries(units).map(([id, { runs }]) => {
                 return [id, { source: read(`${id}.${runs === "screen" ? "tsx" : "ts"}`) }];
             });
-            const sent = await post("/units/source", { units: Object.fromEntries(code) });
+            const sent = await postCode(post, Object.fromEntries(code));
             for (const [id, { runs }] of Object.entries(units)) {
                 const { update, render } = sent.units[id];
                 assert.equal(update, "awaiting_approval");

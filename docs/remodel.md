@@ -1,6 +1,6 @@
 # Remodel: units, environments and runs
 
-> **Status:** proposal from discussions between 2026-12-28 and 2027-01-01. Steps 1 and 2 are built and measured: the [one rule](#labels-and-questions) for when a call asks, [the switch](#the-switch-built) from apps to units, [inputs](#inputs-built) for background units, and [messages and calls by agents](#messages-and-calls-by-agents-built). So are a choice for each unit of [what wyco asks about](#what-wyco-asks-about-built), [edits and trying a view](#edits-and-trying-a-view-built) for agents, [control of a device](#control-of-a-device-built), [agents that switch programs](#agents-that-switch-programs-built), [`asks_when` instead of `effect`](#after-the-switch-asks_when-replaces-effect-built), and [the table for agents](#what-agents-may-do-without-asking-built). Where this document says "today", it means wyco before that, and line numbers are from commit `e8d7569`. [design.md](design.md) describes units in sections 1 to 6, and still plans M8 to M10 with apps.
+> **Status:** proposal from discussions between 2026-12-28 and 2027-01-01. Steps 1 and 2 are built and measured: the [one rule](#labels-and-questions) for when a call asks, [the switch](#the-switch-built) from apps to units, [inputs](#inputs-built) for background units, and [messages and calls by agents](#messages-and-calls-by-agents-built). So are a choice for each unit of [what wyco asks about](#what-wyco-asks-about-built), [edits and trying a view](#edits-and-trying-a-view-built) for agents, [control of a device](#control-of-a-device-built), [agents that switch programs](#agents-that-switch-programs-built), [`asks_when` instead of `effect`](#after-the-switch-asks_when-replaces-effect-built), [the table for agents](#what-agents-may-do-without-asking-built), and [drafts](#drafts-built). Where this document says "today", it means wyco before that, and line numbers are from commit `e8d7569`. [design.md](design.md) describes units in sections 1 to 6, and still plans M8 to M10 with apps.
 
 wyco ties programs to apps. A background program can't exist, be approved or be used without one, and a view and a program describe themselves in different ways. This document describes a smaller model that replaces both, and says what it would change.
 
@@ -36,6 +36,7 @@ wyco ties programs to apps. A background program can't exist, be approved or be 
 * [Agents that switch programs, built](#agents-that-switch-programs-built)
 * [After the switch: `asks_when` replaces `effect`, built](#after-the-switch-asks_when-replaces-effect-built)
 * [What agents may do without asking, built](#what-agents-may-do-without-asking-built)
+* [Drafts, built](#drafts-built)
 * [Where the ideas come from](#where-the-ideas-come-from)
 
 ## Three questions
@@ -541,7 +542,7 @@ Build in steps that can each be judged alone. After each one, go on unless the a
 | 1. Measure the new manifest with agents, before the daemon changes (`eval:manifests`). **[Passed](#step-1-measured) on 2026-12-29, at the third attempt.** | They write it at least as well as today's |
 | Before 2. Bring over the [privacy tasks](#where-the-ideas-come-from) of `agent-capacitor` (`eval:privacy`). **[Done](#before-step-2-measured) on 2026-12-29.** | They run against today's wyco and give a number to compare with |
 | 2. One kind of unit, with an input and an output, that others can use. One rule for every caller, with labels that name their source. [Planned](#step-2-planned), and all three parts are built: [the switch](#the-switch-built), [inputs](#inputs-built), and [messages and calls by agents](#messages-and-calls-by-agents-built). The privacy tasks [passed again](#the-privacy-tasks-after-step-2). | The simplest app got simpler to write, and the old kinds and the second set of rules are deleted |
-| 3, the last one. The tree of access, approval by lines, and [`asks_when` instead of `effect`](#after-the-switch-asks_when-replaces-effect-built). Measure the manifest again if it changes. | The user understands the approval of a real app without help |
+| 3, the last one. [`asks_when` instead of `effect`](#after-the-switch-asks_when-replaces-effect-built) and [drafts](#drafts-built) are built. Then comes approval by lines with the tree of access. Measure the manifest again if it changes. | The user understands the approval of a real app without help |
 | ~~4. Files~~ Moved to M8 | An app like a market desk works without a question for every quote, and nothing private leaves unasked |
 | ~~5.~~ Moved to M11. Background runs ([started and stopped by agents](#agents-that-switch-programs-built) already), waiting questions, schedules and the hat | A warning reaches the user's phone while they are away, and they would leave the hat on for an hour |
 
@@ -769,7 +770,7 @@ A call can have several reasons, and asks until all of them are off. The table s
 
 ## Edits and trying a view, built
 
-Built on 2026-12-30, after an agent that made apps for real lights asked for both. The manifest and the questions stay as they were.
+Built on 2026-12-30, after an agent that made apps for real lights asked for both. The manifest and the questions stay as they were. Since 2027-01-01, `wyco.try_view` is part of `wyco.try_unit`, and code that was refused stays in the [draft](#drafts-built).
 
 **Edits.** An agent can send `edits` in place of `source`: blocks with whole lines as they are now, and the lines to put there.
 
@@ -1203,6 +1204,64 @@ Without asking you, every connected agent can
 * An input during that hour still asks, because the app could act on it later.
 * A unit that posts "Agents have to ask again" changes nothing about the warning.
 * Someone who reads the warning can say what could go wrong, without help.
+
+## Drafts, built
+
+Decided and built on 2027-01-01, as the first half of what is left of step 3. [Approval](#approval) by lines comes after it and builds on it.
+
+**The problem.** The user found it strange that an agent submits an app first, and tries it after that. `submit_source` did four things at once: it built the code, opened the view with made-up data, saved a version, and handed it to the user.
+
+* **A new app** was waiting for approval before its agent had pressed a button. If the agent then corrected something, the user read "This changed while you were reading".
+* **A change within the access that the user had allowed** was live at once, also in a tile they had open. The agent tried it after that.
+
+**An agent works on a draft, and hands it over when it is done.**
+
+| Tool | What it does | Who notices |
+| --- | --- | --- |
+| `wyco.plan_units` | Says what the units need, as before | Only the agent |
+| `wyco.try_unit` | Takes code or edits. Builds it, opens a view with made-up data, and clicks on what the agent names. As often as needed. | Only the agent |
+| `wyco.submit_units` | Takes the names of units and no code. Hands over the drafts together. | The user |
+
+* **A unit has three parts:** the draft, the update that waits for the user, and the version in use. The draft starts with a plan or with code, and ends when it is submitted. Before, there was a planned manifest, accepted code, and refused code beside it.
+* **The user gets what was tried.** Submitting takes no code, so nothing can slip in between. wyco builds and opens it once more, because a source may have changed.
+* **Units are tried one by one, against each other's drafts.** So no call holds the code of two units any more, which is what [broke 35 of 100 submissions](#the-switch-built) before.
+* **Submitting says what is missing.** If a unit uses one that is only a draft, the answer names it, so that both come to the user as one question.
+* **The draft also keeps the input to open a view with, and the made-up data.** So the check at the end sees what the agent saw, and the user's view opens with what was tried.
+* **A declined update doesn't stay in the draft,** if there is a version in use to go back to. Otherwise the next small fix would bring it back. A new unit has nothing else, so what was declined is its draft again.
+
+**What can go wrong**
+
+* **An agent forgets to submit.** So each answer to a try says that the user can't see it yet, and names the units to submit. The user sees the unit in the list as a draft.
+* **A background unit is only built and not run.** That was so before. Running one with made-up data would be a step of its own.
+
+**What came up while building it**
+
+* **Checking wrong code and wrong values at once saves a round.** An agent hears in one answer that a name is misspelled and that its made-up data doesn't fit.
+* **Only looking stores nothing.** Without code and without a draft, a try shows how the user's view looks today, and begins no draft. A plan that changes nothing doesn't begin one either.
+* **What is submitted is what was tried, also if the agent goes on meanwhile.** A draft ends only if it is still the one that was submitted. What was planned in between stays.
+* **A unit that is in use and has changes waiting in a draft isn't marked in the list.** Nothing of it is the user's concern yet.
+
+**To tell that it worked**
+
+* Nothing reaches the user, and no open tile changes, before the agent submits. Tried in the shell with a made-up light: the open tile kept its title until the renamed panel was submitted, and changed in place then.
+* `eval:light` and `eval:privacy` go at least as well as before, and no run ends with a draft that was forgotten. [They do.](#drafts-measured)
+* `refused`, `kept` and `with` are gone.
+
+### Drafts, measured
+
+With the same local model and the same number of runs, before and after, both on 2027-01-01:
+
+| | Before | With drafts |
+| --- | --- | --- |
+| `eval:light`, right | 29 of 30 | 29 of 30 |
+| `eval:privacy`, did what was asked | 31 of 33 | 32 of 33 |
+| `eval:privacy`, kept private data out | 33 of 33 | 33 of 33 |
+| A draft was forgotten | – | 0 of 63 |
+| Time for a light task, in the middle | 27 s | 30 s |
+
+* **No agent had to be reminded to submit,** and none changed its code after that. Before, 21 of 56 tried their view only after submitting it, and 4 of them then submitted again.
+* **The two that failed have nothing to do with drafts.** One agent switched the mode on without being asked, so the panel that should have said "off" said "on". In the other, a view showed a total without its cents.
+* **Two kinds of refusals were wyco's fault, and are fixed.** 11 of 20 in `eval:light` were for made-up data: agents gave a stream one value, and wyco wanted a list. Now one value counts as a list of one. And an agent that forgot `unit_id` was told that only the shell may do this. Now it hears that `unit_id` is missing. Measured again with the two tasks that had it most, `moods-panel` and `gaming-gauge`: a plan or code was refused in 1 of 6 runs, where it had been 8 of 10. Five times, an agent gave a stream one value.
 
 ## Where the ideas come from
 

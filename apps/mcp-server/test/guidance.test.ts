@@ -37,7 +37,7 @@ describe("What agents are told", () => {
 
         const [firstParagraph] = instructions.split("\n\n");
         assert.ok(firstParagraph.length <= MAX_SUMMARY_LENGTH, `${firstParagraph.length} characters`);
-        for (const tool of ["list_units", "catalogue", "plan_units", "submit_source"]) {
+        for (const tool of ["list_units", "catalogue", "plan_units", "try_unit", "submit_units"]) {
             assert.ok(firstParagraph.includes(`wyco.${tool}`), tool);
         }
     });
@@ -93,7 +93,7 @@ describe("What agents are told", () => {
             "hot-shares": { manifest: { runs: "background", uses: { "nas.shares": { tier: "full" } } } },
             quote: { manifest: { runs: "background", uses: {}, input: {}, output: { shape: "request", schema: {} } } },
         };
-        const planned = await call(frontendAnswering({ units }), "wyco.plan_units", {});
+        const planned = await call(frontendAnswering({ units }), "wyco.plan_units", { units: {} });
 
         assert.match(guideOf(planned, "panel"), /usually 396 to 636px wide/);
         assert.doesNotMatch(guideOf(planned, "panel"), /@wyco\/units/);
@@ -113,7 +113,7 @@ describe("What agents are told", () => {
     it("explains whose turn it is only for a unit that changes a device", async () => {
         const guideWith = async (declarations: string | null) => {
             const unit = { manifest: { purpose: "p", runs: "background", uses: {} }, declarations };
-            return guideOf(await call(frontendAnswering({ units: { lamp: unit } }), "wyco.plan_units", {}), "lamp");
+            return guideOf(await call(frontendAnswering({ units: { lamp: unit } }), "wyco.plan_units", { units: {} }), "lamp");
         };
         assert.match(await guideWith("    export function takeControl(): Observable<boolean>;"), /NOT_IN_CONTROL/);
         assert.doesNotMatch(await guideWith("    export function state(): Promise<string>;"), /NOT_IN_CONTROL/);
@@ -123,7 +123,7 @@ describe("What agents are told", () => {
     it("says that a program sets the light only for as long as it runs", async () => {
         const guideWith = async (manifest: object, declarations: string) => {
             const unit = { manifest: { purpose: "p", uses: {}, ...manifest }, declarations };
-            return guideOf(await call(frontendAnswering({ units: { mode: unit } }), "wyco.plan_units", {}), "mode");
+            return guideOf(await call(frontendAnswering({ units: { mode: unit } }), "wyco.plan_units", { units: {} }), "mode");
         };
         const light = "    export function takeControl(): Observable<boolean>;";
         const goesOn = /must not end after that/;
@@ -171,7 +171,7 @@ describe("What agents are told", () => {
         const submit = (updates: Record<string, string>) => {
             const units = Object.entries(updates).map(([id, update]) => [id, { update }]);
             const answer = { ok: true, units: Object.fromEntries(units) };
-            return call(frontendAnswering(answer), "wyco.submit_source", { unit_id: "panel", source: "" });
+            return call(frontendAnswering(answer), "wyco.submit_units", { unit_ids: Object.keys(updates) });
         };
 
         const waiting = await submit({ panel: "active", "hot-shares": "awaiting_approval" });
@@ -179,49 +179,73 @@ describe("What agents are told", () => {
         assert.match((await submit({ panel: "active" })).next_step, /nothing to approve/);
     });
 
-    it("submits one unit, and others that have to change with it", async () => {
-        const bodies: any[] = [];
+    it("tries the code of one unit, and submits several without any", async () => {
+        const sent: Array<[route: string, body: object]> = [];
         const frontend = new WycoMcpFrontend({
             daemonUrl: "http://127.0.0.1:3000",
             agentToken: "test-token",
+            sessionId: "claude",
             fetchImpl: (async (url: string, init?: RequestInit) => {
-                if (url.endsWith("/units/source")) {
-                    bodies.push(JSON.parse(String(init?.body)));
+                if (init?.method === "POST") {
+                    sent.push([new URL(url).pathname, JSON.parse(String(init.body)) as object]);
                 }
                 return new Response(JSON.stringify({ ok: true, units: {} }));
             }) as typeof fetch,
         });
-        const panel = { source: "panel code", input: { days: 7 } };
-        const shares = { source: "shares code" };
-        await call(frontend, "wyco.submit_source", { unit_id: "panel", ...panel });
-        await call(frontend, "wyco.submit_source", { unit_id: "panel", ...panel, with: { "hot-shares": shares } });
-
-        assert.deepEqual(bodies.map(({ units }) => units), [{ panel }, { panel, "hot-shares": shares }]);
+        const attempt = { source: "code", input: { days: 7 }, sample_data: { "nas.shares": [] }, clicks: ["Start"] };
+        await call(frontend, "wyco.try_unit", { unit_id: "my panel", ...attempt });
+        await call(frontend, "wyco.submit_units", { unit_ids: ["my panel", "shares"] });
+        assert.deepEqual(sent, [
+            ["/units/my%20panel/try", attempt],
+            ["/units/submit", { unit_ids: ["my panel", "shares"], session_id: "claude" }],
+        ]);
 
         // Some models write an object as text, and some of them leave out its end
-        const asText = JSON.stringify({ "hot-shares": shares });
-        await call(frontend, "wyco.submit_source", { unit_id: "panel", ...panel, with: asText });
-        assert.deepEqual(bodies.at(-1)!.units, { panel, "hot-shares": shares });
+        const asText = JSON.stringify(attempt.sample_data);
+        await call(frontend, "wyco.try_unit", { unit_id: "my panel", ...attempt, sample_data: asText });
+        assert.deepEqual(sent.at(-1)![1], attempt);
+        const problemWith = async (name: string, args: object) => {
+            const params = { name, arguments: args };
+            const reply = await frontend.handleRequest({ jsonrpc: "2.0", id: 1, method: "tools/call", params });
+            return (reply!.error as Error).message;
+        };
         for (const text of [asText.slice(0, -2), "[]", "null", ""]) {
-            const args = { name: "wyco.submit_source", arguments: { unit_id: "panel", ...panel, with: text } };
-            const reply = await frontend.handleRequest({ jsonrpc: "2.0", id: 1, method: "tools/call", params: args });
-            assert.match((reply!.error as Error).message, /^"with" has to be an object, and not text/);
+            const problem = await problemWith("wyco.try_unit", { unit_id: "my panel", sample_data: text });
+            assert.match(problem, /^"sample_data" has to be an object, and not text/);
         }
-        assert.equal(bodies.length, 3);
+        assert.match(await problemWith("wyco.try_unit", { edits: "" }), /^"unit_id" is missing/);
+        assert.match(await problemWith("wyco.submit_units", {}), /^"unit_ids" is missing/);
+        assert.equal(sent.length, 3);
     });
 
-    it("says how to go on once code was refused, unless none was kept", async () => {
-        const submit = (answer: object) =>
-            call(frontendAnswering({ ok: false, ...answer }, 400), "wyco.submit_source", { unit_id: "a", edits: "" });
-        assert.match((await submit({ kept: true })).next_step, /send only edits[\s\S]*sent an input, send it again/);
-        assert.equal((await submit({})).next_step, undefined);
+    it("says after each try that the user doesn't have it yet, and what comes next", async () => {
+        const stepAfter = async (answer: object) => {
+            return (await call(frontendAnswering(answer), "wyco.try_unit", { unit_id: "panel" })).next_step;
+        };
+        assert.match(await stepAfter({ ok: false, diagnostics: ["No"] }), /send only `edits`/);
+        const drafts = ["shares", "panel"];
+        assert.match(await stepAfter({ ok: true, drafts, without_code: ["shares"] }), /can't see this yet.* code of shares /);
+        const done = await stepAfter({ ok: true, drafts });
+        assert.match(done, /can't see this yet.*wyco\.submit_units with \{"unit_ids":\["shares","panel"\]\}/);
+        assert.equal(await stepAfter({ ok: true }), undefined, "after only looking at what they have");
+    });
+
+    it("sends the picture of a view as an image, and not as text", async () => {
+        const answer = { ok: true, view: { status: "ok", text: "Hi", screenshot: "cGljdHVyZQ==" } };
+        const { content, structuredContent } = await ask(frontendAnswering(answer), "tools/call", {
+            name: "wyco.try_unit",
+            arguments: { unit_id: "panel", screenshot: true },
+        });
+        assert.deepEqual(content[1], { type: "image", data: "cGljdHVyZQ==", mimeType: "image/png" });
+        assert.deepEqual(structuredContent, { ok: true, view: { status: "ok", text: "Hi" } });
+        assert.doesNotMatch(content[0].text, /cGljdHVyZQ/);
     });
 
     it("sends the guide with an existing unit too, and none with an error", async () => {
         const existing = frontendAnswering({ id: "a", manifest: { runs: "screen", uses: {} } });
         assert.ok((await call(existing, "wyco.get_unit", { unit_id: "a" })).guide.length > 0);
 
-        const refused = await call(frontendAnswering({ error: "Unknown tier" }, 400), "wyco.plan_units", {});
+        const refused = await call(frontendAnswering({ error: "Unknown tier" }, 400), "wyco.plan_units", { units: {} });
         assert.equal(refused.error, "Unknown tier");
         assert.ok(!("units" in refused));
     });

@@ -253,7 +253,7 @@ describe("disclosure descriptions", () => {
 
     it("says why a unit doesn't work, unless it does or the user can still decide", () => {
         const closed = (over: Partial<UnitSummary>) => whyClosed(unit("a", over));
-        assert.match(closed({})!, /isn't finished/);
+        assert.match(closed({})!, /is only a draft/);
         assert.match(closed({ paused_by: ["It wipes now"], last_update_declined: true })!, /is paused.*It wipes now/);
         assert.equal(closed({ approved_manifest: manifest({}) }), null);
         assert.equal(closed({ decided_with: ["a"] }), null);

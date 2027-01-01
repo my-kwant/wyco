@@ -1,6 +1,6 @@
 import type { Requester } from "@wyco/core";
 import { environmentId, environmentToSave, type DescribedEnvironment } from "../gate/environments.js";
-import type { SubmitUpdateResult, UnitRecord, UnitVersion, WycoGate } from "../gate/gate.js";
+import type { Draft, SubmitUpdateResult, UnitRecord, UnitVersion, WycoGate } from "../gate/gate.js";
 import { UnitError, type UnitSet } from "../gate/unit-set.js";
 import type { RenderChecker, RenderReport, TrialReport } from "../preview/render-check.js";
 import { buildUnit } from "./code.js";
@@ -10,28 +10,27 @@ import { TurnQueue } from "./turns.js";
 
 type ViewCheck = NonNullable<RevisionProposal["viewCheck"]>;
 
-/**
- * What an agent sends once it has written the code of a unit, or changed it. Without `source` and
- * `edits`, it is the code that was refused last, such as with other sample data.
- */
-export interface Submission {
-    /** All of the code. */
-    source?: string;
-    /** Only what changes in the code that the unit has. */
+/** What an agent sends to try a unit. All of it is kept in the draft, so it only has to send what changes. */
+export interface Attempt extends Pick<Draft, "source" | "input" | "sample_data"> {
+    /** In place of `source`: only what changes in the latest code. */
     edits?: string;
-    /** What to open a view with. */
-    input?: Record<string, unknown>;
-    /** Made-up values for the check of a view, by the ID of what it uses. */
-    sample_data?: Record<string, unknown>;
-}
-
-/** How an agent wants to use its view, to see what that does. */
-export interface Trial extends Pick<Submission, "input" | "sample_data"> {
+    /** What to click on in a view, one after the other, by its label. */
     clicks?: string[];
     screenshot?: boolean;
 }
 
-export type TrialAnswer = { ok: false; diagnostics: string[] } | ({ ok: true } & TrialReport);
+export interface TryAnswer {
+    ok: boolean;
+    /** Why it can't be submitted as it is. */
+    diagnostics?: string[];
+    warnings?: string[];
+    /** What a view shows, and what each click did. With made-up data only. */
+    view?: TrialReport;
+    /** The drafts that the user would get together with this one. Missing if this unit has no draft. */
+    drafts?: string[];
+    /** Those of them that have no code yet. */
+    without_code?: string[];
+}
 
 /** What the agent is told about one unit that it submitted. */
 interface UnitAnswer {
@@ -51,12 +50,18 @@ export interface SubmissionAnswer {
         units: Record<string, UnitAnswer>;
         /** Why a unit was not accepted. Then none of them was. */
         diagnostics?: Record<string, string[]>;
-        /** The refused code is kept, and the next edits go on from it. */
-        kept?: true;
         /** Units that use the submitted ones, and were built again to fit them. */
         rebuilt?: string[];
     };
 }
+
+/** A draft with code. */
+type FinishedDraft = Readonly<Draft> & { source: string };
+
+const namesOf = (unitIds: readonly string[]) => unitIds.map((id) => `"${id}"`).join(" and ");
+
+const UNUSABLE =
+    "The view was opened with made-up data and was unusable. If it needs particular values to show anything, supply them in sample_data.";
 
 interface Built {
     set: UnitSet;
@@ -67,54 +72,40 @@ interface Built {
     warnings: Map<string, string[]>;
 }
 
-/** Builds and checks what agents submit, and proposes it as updates once all of it works. */
+/** Builds and checks the drafts of agents. Those that are submitted become updates once all of them work. */
 export class SubmissionQueue {
     /** One at a time: units use each other, so each is built against the ones before it. */
     private readonly turns = new TurnQueue();
 
     constructor(
         private readonly gate: WycoGate,
-        /** Opens submitted views with made-up data. Without one, views are not checked. */
+        /** Opens views with made-up data. Without one, views are not checked. */
         private readonly renderChecker?: RenderChecker,
     ) {}
 
-    submit(by: Requester, submissions: Readonly<Record<string, Submission>>): Promise<SubmissionAnswer> {
-        const slots = this.slotsOf(Object.keys(submissions));
-        return this.turns.run("", () => this.submitNow(by, submissions, slots));
+    /** Keeps what an agent sends in the draft, and says what comes of it. The user isn't asked about anything. */
+    tryOut(unitId: string, attempt: Attempt): Promise<TryAnswer> {
+        const slots = this.slotsOf([unitId]);
+        return this.turns.run("", async () => {
+            this.mustStillHave(slots);
+            const problems = this.keepInDraft(unitId, attempt);
+            const answer = problems.length > 0 ? { ok: false, diagnostics: problems } : await this.check(unitId, attempt);
+            this.mustStillHave(slots);
+
+            const drafts = this.gate.draftsWith(unitId);
+            const withoutCode = drafts.filter((id) => this.gate.getUnit(id)!.latest.source === undefined);
+            return {
+                ...answer,
+                ...(drafts.length > 0 ? { drafts } : {}),
+                ...(withoutCode.length > 0 ? { without_code: withoutCode } : {}),
+            };
+        });
     }
 
-    /** Opens a view with made-up data and clicks on it. It is the code that edits would go on from. */
-    tryView(unitId: string, trial: Trial): Promise<TrialAnswer> {
-        return this.turns.run("", async () => {
-            const refuse = (...diagnostics: string[]): TrialAnswer => ({ ok: false, diagnostics });
-            const { plannedManifest: manifest, refused, source = refused } = this.gate.getUnit(unitId)!;
-            if (manifest.runs !== "screen") {
-                return refuse("It runs in the background and shows nothing.");
-            }
-            if (source === undefined || !this.renderChecker) {
-                return refuse(source === undefined ? "It has no code yet." : "Views can't be opened here.");
-            }
-
-            let environment: DescribedEnvironment;
-            try {
-                environment = this.gate.unitSet(new Map([[unitId, manifest]])).environments.get(unitId)!;
-            } catch (err) {
-                if (err instanceof UnitError) {
-                    return refuse(err.reason);
-                }
-                throw err;
-            }
-            const built = await buildUnit(environment, refused ?? source);
-            const { sample_data: sampleData, ...use } = trial;
-            const problems = [...built.diagnostics, ...this.renderChecker.sampleProblems(environment, sampleData)];
-            if (!built.code || problems.length > 0) {
-                return refuse(...problems);
-            }
-
-            // Never with the saved input, which can come from the user
-            const report = await this.renderChecker.tryOut({ environment, bundle: built.code, sampleData, ...use });
-            return { ok: true, ...report };
-        });
+    /** Turns the drafts of units into updates, all of them or none. */
+    submit(by: Requester, unitIds: readonly string[]): Promise<SubmissionAnswer> {
+        const slots = this.slotsOf(unitIds);
+        return this.turns.run("", () => this.submitNow(by, slots));
     }
 
     /**
@@ -143,53 +134,91 @@ export class SubmissionQueue {
         }
     }
 
-    private codeOf(unitId: string, { source, edits }: Submission): { source: string } | { problems: string[] } {
-        if (source !== undefined) {
-            return edits === undefined ? { source } : { problems: ["Give either source or edits, not both."] };
+    /** Returns why it can't be kept. Without code and without a draft, the agent only looks at what there is. */
+    private keepInDraft(unitId: string, { source, edits, input, sample_data: sampleData }: Attempt): string[] {
+        const { draft, latest } = this.gate.getUnit(unitId)!;
+        if (source !== undefined && edits !== undefined) {
+            return ["Give either source or edits, not both."];
         }
-        const { refused, source: accepted } = this.gate.getUnit(unitId)!;
-        if (edits === undefined) {
-            return refused === undefined
-                ? { problems: ["Give its source, or edits to the code that it has."] }
-                : { source: refused };
+        if (latest.source === undefined && source === undefined) {
+            return [
+                edits === undefined
+                    ? "It has no code yet. Give it as source."
+                    : "It has no code yet that edits could change. Give all of it as source.",
+            ];
         }
-        const current = refused ?? accepted;
-        return current === undefined
-            ? { problems: ["It has no code yet that edits could change. Give all of it as source."] }
-            : applyEdits(current, edits);
+
+        const edited = edits === undefined ? null : applyEdits(latest.source!, edits);
+        if (edited && "problems" in edited) {
+            return edited.problems;
+        }
+        const code = edited?.source ?? source;
+        if (draft || code !== undefined) {
+            this.gate.changeDraft(unitId, {
+                ...(code === undefined ? {} : { source: code }),
+                ...(input ? { input } : {}),
+                ...(sampleData ? { sample_data: sampleData } : {}),
+            });
+        }
+        return [];
     }
 
-    private async submitNow(
-        by: Requester,
-        submissions: Readonly<Record<string, Submission>>,
-        slots: ReturnType<SubmissionQueue["slotsOf"]>,
-    ): Promise<SubmissionAnswer> {
-        this.mustStillHave(slots);
-        const submitted = new Map<string, UnitVersion>();
-        const unclear: Record<string, string[]> = {};
-        for (const [id, submission] of Object.entries(submissions)) {
-            const code = this.codeOf(id, submission);
-            if ("problems" in code) {
-                unclear[id] = code.problems;
-            } else {
-                submitted.set(id, { manifest: this.gate.getUnit(id)!.plannedManifest, submittedBy: by, ...code });
+    /** Builds the latest code of a unit. If that is a view, also uses it with made-up data. */
+    private async check(unitId: string, { clicks, screenshot, ...sent }: Attempt): Promise<TryAnswer> {
+        const { draft, latest } = this.gate.getUnit(unitId)!;
+        let environment: DescribedEnvironment;
+        try {
+            environment = this.gate.draftedEnvironment(unitId);
+        } catch (err) {
+            if (err instanceof UnitError) {
+                return { ok: false, diagnostics: [err.reason] };
             }
-        }
-        if (Object.keys(unclear).length > 0) {
-            return { status: 400, response: { ok: false, diagnostics: unclear, units: {} } };
+            throw err;
         }
 
+        // Never the input that the unit has, which can come from the user
+        const { input, sample_data: sampleData } = draft ?? sent;
+        const built = await buildUnit(environment, latest.source!);
+        const isView = environment.runs === "screen";
+        const problems = isView ? (this.renderChecker?.problemsWith(environment, { input, sampleData }) ?? []) : [];
+        const diagnostics = [...built.diagnostics, ...problems];
+        if (!built.code || diagnostics.length > 0) {
+            return { ok: false, diagnostics };
+        }
+
+        const warnings = built.warnings?.length ? { warnings: built.warnings } : {};
+        if (!isView || !this.renderChecker) {
+            return { ok: true, ...warnings };
+        }
+        const view = await this.renderChecker.tryOut({
+            environment,
+            bundle: built.code,
+            input,
+            sampleData,
+            clicks,
+            screenshot,
+        });
+        return view.status === "broken"
+            ? { ok: false, diagnostics: [...(view.problems ?? []), UNUSABLE], ...warnings, view }
+            : { ok: true, ...warnings, view };
+    }
+
+    private async submitNow(by: Requester, slots: ReturnType<SubmissionQueue["slotsOf"]>): Promise<SubmissionAnswer> {
+        this.mustStillHave(slots);
+        const unitIds = [...slots.keys()];
         const answers: Record<string, UnitAnswer> = {};
         const refuse = (diagnostics: Record<string, string[]>): SubmissionAnswer => {
-            for (const id of Object.keys(diagnostics).filter((failed) => !submitted.has(failed))) {
-                diagnostics[id].unshift("It uses what you changed, and no longer fits. Submit both together.");
-            }
-            this.mustStillHave(slots);
-            for (const [id, { source }] of submitted) {
-                this.gate.keepRefused(id, source);
-            }
-            return { status: 400, response: { ok: false, diagnostics, kept: true, units: answers } };
+            return { status: 400, response: { ok: false, diagnostics, units: answers } };
         };
+
+        const missing = this.whatIsMissing(unitIds);
+        if (Object.keys(missing).length > 0) {
+            return refuse(missing);
+        }
+        const drafts = this.finishedDrafts(unitIds);
+        const submitted = new Map(
+            [...drafts].map(([id, { manifest, source }]) => [id, { manifest, source, submittedBy: by }]),
+        );
 
         // Read before building, as the user may decide on something meanwhile
         const parents = this.parentsOf();
@@ -201,78 +230,131 @@ export class SubmissionQueue {
                 throw err;
             }
             // What it uses is not there, or not any more
-            return refuse({ [err.unitId]: [err.reason] });
+            return refuse(this.withAdvice({ [err.unitId]: [err.reason] }, unitIds));
         }
 
-        const { set, versions, diagnostics, warnings } = built;
-        const views = Object.entries(submissions).filter(([id]) => set.environments.get(id)?.runs === "screen");
-        for (const [id, submission] of views) {
-            const problems = this.renderChecker?.sampleProblems(set.environments.get(id)!, submission.sample_data);
-            if (problems?.length) {
-                diagnostics[id] = [...(diagnostics[id] ?? []), ...problems];
-            }
-        }
+        const { versions, diagnostics, warnings } = built;
         if (Object.keys(diagnostics).length > 0) {
-            return refuse(diagnostics);
+            return refuse(this.withAdvice(diagnostics, unitIds));
         }
-
-        for (const id of Object.keys(submissions)) {
+        for (const id of drafts.keys()) {
             const found = warnings.get(id) ?? [];
             answers[id] = found.length > 0 ? { warnings: found } : {};
         }
-        for (const [id, submission] of views) {
+        const unusable = await this.openViews(built, drafts, answers);
+        if (Object.keys(unusable).length > 0) {
+            return refuse(unusable);
+        }
+
+        // Nothing below waits, so none can be removed after this
+        this.mustStillHave(slots);
+        for (const [id, { status, revision }] of this.propose(built, parents)) {
+            if (answers[id]) {
+                Object.assign(answers[id], { update: status, revision_id: revision.id });
+            }
+        }
+        for (const [id, draft] of drafts) {
+            this.gate.endDraft(id, draft);
+            if (draft.input) {
+                Object.assign(answers[id], this.applyInput(id, by, draft.input));
+            }
+        }
+        // For the others there was nothing new to submit
+        for (const id of unitIds.filter((unitId) => !drafts.has(unitId))) {
+            answers[id] = { update: this.gate.getUnit(id)!.slot.proposed ? "awaiting_approval" : "active" };
+        }
+
+        const isWaiting = Object.values(answers).some(({ request_id: requestId }) => requestId !== undefined);
+        const rebuilt = [...versions.keys()].filter((id) => !drafts.has(id));
+        return {
+            status: isWaiting ? 202 : 200,
+            response: { ok: true, units: answers, ...(rebuilt.length > 0 ? { rebuilt } : {}) },
+        };
+    }
+
+    private finishedDrafts(unitIds: readonly string[]): Map<string, FinishedDraft> {
+        const drafts = new Map<string, FinishedDraft>();
+        for (const id of unitIds) {
+            const { draft } = this.gate.getUnit(id)!;
+            if (draft?.source !== undefined) {
+                drafts.set(id, draft as FinishedDraft);
+            }
+        }
+        return drafts;
+    }
+
+    /** What an agent still has to do before these units can be submitted. */
+    private whatIsMissing(unitIds: readonly string[]): Record<string, string[]> {
+        const missing: Record<string, string[]> = {};
+        for (const id of unitIds) {
+            const unsubmitted = this.draftsLeftOut(id, unitIds).filter((used) => {
+                const { slot, active } = this.gate.getUnit(used)!;
+                return !slot.proposed && !active;
+            });
+            if (this.gate.getUnit(id)!.latest.source === undefined) {
+                missing[id] = ["It has no code yet. Send it with wyco.try_unit."];
+            } else if (unsubmitted.length > 0) {
+                missing[id] = [`It uses ${namesOf(unsubmitted)}, which the user doesn't have yet. Submit them together.`];
+            }
+        }
+        return missing;
+    }
+
+    /** What a unit uses that the agent has changed, and doesn't submit with it. */
+    private draftsLeftOut(unitId: string, unitIds: readonly string[]): string[] {
+        const { uses } = this.gate.getUnit(unitId)!.latest.manifest;
+        return Object.keys(uses).filter((used) => !unitIds.includes(used) && this.gate.getUnit(used)?.draft);
+    }
+
+    /** An agent tried each unit with the drafts of the others, so it has to hear why one doesn't build now. */
+    private withAdvice(diagnostics: Record<string, string[]>, unitIds: readonly string[]): Record<string, string[]> {
+        return Object.fromEntries(
+            Object.entries(diagnostics).map(([id, problems]) => {
+                if (!unitIds.includes(id)) {
+                    const advice = "It uses what you changed, and no longer fits. Change it too, and submit both together.";
+                    return [id, [advice, ...problems]];
+                }
+                const leftOut = this.draftsLeftOut(id, unitIds);
+                const advice = `You have changed ${namesOf(leftOut)} too, which it uses. Submit them together.`;
+                return [id, leftOut.length > 0 ? [advice, ...problems] : problems];
+            }),
+        );
+    }
+
+    /** Opens the submitted views with made-up data. Returns why some of them are of no use. */
+    private async openViews(
+        { set, versions }: Built,
+        drafts: ReadonlyMap<string, FinishedDraft>,
+        answers: Record<string, UnitAnswer>,
+    ): Promise<Record<string, string[]>> {
+        const unusable: Record<string, string[]> = {};
+        for (const [id, { input, sample_data: sampleData }] of drafts) {
+            const environment = set.environments.get(id)!;
+            if (environment.runs !== "screen") {
+                continue;
+            }
             const version = versions.get(id)!;
             version.viewCheck = "not_checked";
             if (!this.renderChecker) {
                 continue;
             }
 
-            const render = await this.renderChecker.check({
-                environment: set.environments.get(id)!,
-                bundle: version.bundle,
-                // Not the saved input: that can come from the user
-                input: submission.input,
-                sampleData: submission.sample_data,
-            });
+            const problems = this.renderChecker.problemsWith(environment, { input, sampleData });
+            if (problems.length > 0) {
+                unusable[id] = problems;
+                continue;
+            }
+            const { bundle } = version;
+            const render = await this.renderChecker.check({ environment, bundle, input, sampleData });
             answers[id].render = render;
             if (render.status === "broken") {
-                diagnostics[id] = [
-                    ...(render.problems ?? []),
-                    "The view was opened with made-up data and was unusable, so this update was not accepted. If it needs particular values to show anything, supply them in sample_data.",
-                ];
+                unusable[id] = [...(render.problems ?? []), UNUSABLE];
             } else {
                 // Other problems are only reported: made-up data can look wrong where real data would not
                 version.viewCheck = render.status;
             }
         }
-        if (Object.keys(diagnostics).length > 0) {
-            return refuse(diagnostics);
-        }
-
-        // Nothing below waits, so none can be removed after this
-        this.mustStillHave(slots);
-        for (const [id, { source }] of submitted) {
-            this.gate.saveDraft(id, source);
-        }
-        for (const [id, { status, revision }] of this.propose(built, parents)) {
-            if (answers[id]) {
-                Object.assign(answers[id], { update: status, revision_id: revision.id });
-            }
-        }
-
-        let isWaiting = false;
-        for (const [id, { input }] of Object.entries(submissions)) {
-            if (input) {
-                Object.assign(answers[id], this.applyInput(id, by, input));
-                isWaiting ||= answers[id].request_id !== undefined;
-            }
-        }
-
-        const rebuilt = [...versions.keys()].filter((id) => !submitted.has(id));
-        return {
-            status: isWaiting ? 202 : 200,
-            response: { ok: true, units: answers, ...(rebuilt.length > 0 ? { rebuilt } : {}) },
-        };
+        return unusable;
     }
 
     /** The source was accepted either way, so a problem with the input is reported beside it. */

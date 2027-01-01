@@ -11,7 +11,7 @@ import {
     WycoGate,
     type CapabilityInvoker,
 } from "../../dist/exports.js";
-import { TEXT, install, program, view, type Units } from "../helpers.ts";
+import { install, program, sendCode, TEXT, view, type Units } from "../helpers.ts";
 
 const AGENT = { actor: "agent", actor_id: "claude" } as const;
 const NUMBER = { type: "object", properties: { n: { type: "integer" } }, required: ["n"], additionalProperties: false };
@@ -59,7 +59,7 @@ async function setup(t: TestContext, programs: Record<string, { manifest: UnitMa
     const send = async (units: Units, sources: Record<string, string>) => {
         gate.planUnits({ units });
         const code = Object.fromEntries(Object.entries(sources).map(([id, source]) => [id, { source }]));
-        return (await queue.submit(AGENT, code)).response;
+        return (await sendCode(queue, AGENT, code)).response;
     };
     const entries = Object.entries(programs);
     const response = await send(

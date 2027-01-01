@@ -83,7 +83,9 @@ export class Home {
     /** Adds an app that the user has had for a while. */
     async install(unitId: string, manifest: Partial<UnitManifest>, source: string): Promise<void> {
         this.gate.planUnits({ units: { [unitId]: manifest } });
-        const { response } = await new SubmissionQueue(this.gate).submit({ actor: "agent", actor_id: "earlier" }, { [unitId]: { source } });
+        const queue = new SubmissionQueue(this.gate);
+        await queue.tryOut(unitId, { source });
+        const { response } = await queue.submit({ actor: "agent", actor_id: "earlier" }, [unitId]);
         if (!response.ok) {
             throw new Error(`${unitId}: ${JSON.stringify(response)}`);
         }

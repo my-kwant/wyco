@@ -1,9 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { SubmissionQueue, WycoGate, applyEdits } from "../../dist/exports.js";
-import { program, view } from "../helpers.ts";
-
-const AGENT = { actor: "agent" as const, actor_id: "test" };
+import { applyEdits } from "../../dist/exports.js";
 
 const block = (find: string, put: string) => `<<<<<<< SEARCH\n${find}\n=======\n${put}\n>>>>>>> REPLACE`;
 
@@ -55,107 +52,5 @@ describe("Edits to code", () => {
         ] as const) {
             assert.match(edit(text), expected);
         }
-    });
-});
-
-describe("Code that was refused", () => {
-    const sends = (value: string) => `import { of } from "rxjs";\nexport default () => of({ text: ${value} });`;
-    const TEXT = { type: "object", properties: { text: { type: "string" } }, required: ["text"] };
-    const WATCH = program({}, { output: { shape: "stream" as const, schema: TEXT } });
-
-    function setup() {
-        const gate = new WycoGate();
-        gate.registry.register(
-            {
-                id: "t.read",
-                server_id: "t",
-                description: "Read it",
-                shape: "request",
-                labels: ["sensitive"],
-                input_schema: { type: "object", properties: {} },
-                output_schema: TEXT,
-                tiers: { full: { reduce: "full" } },
-                tier_order: ["full"],
-                attested: true,
-            },
-            async () => ({ text: "" }),
-        );
-        const queue = new SubmissionQueue(gate);
-        gate.planUnits({ units: { watch: WATCH } });
-        const send = async (code: object, unitId = "watch") => {
-            const { response } = await queue.submit(AGENT, { [unitId]: code });
-            return { ...response, problems: response.diagnostics?.[unitId]?.join("\n") ?? "" };
-        };
-        return { gate, queue, send };
-    }
-
-    it("is kept beside the code that works, and edits go on from it", async () => {
-        const { gate, send } = setup();
-        assert.equal((await send({ source: sends('"one"') })).ok, true);
-
-        const refused = await send({ edits: block(sends('"one"').split("\n")[1]!, "const n: string = 2;\nexport default () => of({ text: n });") });
-        assert.deepEqual([refused.ok, refused.kept], [false, true]);
-        // With the line, because an agent that edits a part can't count them
-        assert.match(refused.problems, /unit\.ts:2:7 TS2322: .*\n    in: const n: string = 2;$/);
-        assert.equal(gate.getUnit("watch")!.source, sends('"one"'));
-        const recall = gate.getUnitForRecall("watch")!;
-        assert.match(recall.source!, /const n: string = 2/);
-        assert.deepEqual([recall.refused, recall.accepted_source], [true, sends('"one"')]);
-
-        assert.equal((await send({ edits: block("const n: string = 2;", 'const n = "two";') })).ok, true);
-        assert.match(gate.getUnit("watch")!.source!, /const n = "two"/);
-        assert.ok(!("refused" in gate.getUnitForRecall("watch")!));
-    });
-
-    it("stays as it is when an edit can't be made", async () => {
-        const { gate, send } = setup();
-        await send({ source: sends("1") });
-        const { kept, problems } = await send({ edits: block("nothing like it", "") });
-        assert.deepEqual([kept, gate.getUnit("watch")!.refused], [undefined, sends("1")]);
-        assert.match(problems, /None of the edits was made/);
-    });
-
-    it("can be sent again as it is, with what was missing", async () => {
-        const { gate, queue, send } = setup();
-        const BOARD = view({ watch: {} });
-        const board = `import { watch } from "@wyco/units";\nimport { useEffect, useState } from "react";
-export default function V() {
-    const [text, show] = useState("");
-    useEffect(() => { const s = watch().subscribe((v) => show(v.text)); return () => s.unsubscribe(); }, []);
-    return <p>{text}</p>;
-}`;
-        gate.planUnits({ units: { board: BOARD } });
-        assert.equal((await send({ source: board }, "board")).kept, true, "what it uses has no code yet");
-
-        const { response } = await queue.submit(AGENT, { board: {}, watch: { source: sends('"one"') } });
-        assert.equal(response.ok, true, JSON.stringify(response));
-        assert.equal(gate.getUnit("board")!.source, board);
-    });
-
-    it("needs to be there for that, and either all of the code or edits to it", async () => {
-        const { send } = setup();
-        assert.match((await send({})).problems, /Give its source, or edits/);
-        assert.match((await send({ edits: block("a", "b") })).problems, /no code yet/);
-        assert.match((await send({ source: sends("1"), edits: "" })).problems, /either source or edits/);
-    });
-
-    it("says only the first errors if one mistake causes many", async () => {
-        const { send } = setup();
-        // All on one line, as from an agent that escaped its line breaks twice
-        const { diagnostics } = await send({ source: sends('"a"').replace("\n", "\\n".repeat(200)) });
-        assert.equal(diagnostics!.watch.length, 11);
-        assert.match(diagnostics!.watch.at(-1)!, /^There are \d+ more/);
-    });
-
-    it("is gone once the user turns the last update down", async () => {
-        const { gate, send } = setup();
-        await send({ source: sends('"one"') });
-        gate.approveUnit("watch");
-        gate.planUnits({ units: { watch: { ...WATCH, uses: { "t.read": { tier: "full" } } } } });
-        await send({ source: sends('"two"') });
-        assert.ok(gate.getUnit("watch")!.waiting);
-        await send({ source: sends("3") });
-        gate.declineUpdate("watch");
-        assert.deepEqual([gate.getUnit("watch")!.source, gate.getUnit("watch")!.refused], [sends('"one"'), undefined]);
     });
 });

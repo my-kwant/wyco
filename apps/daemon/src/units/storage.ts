@@ -13,13 +13,30 @@ import { z } from "zod";
 /** One of the reasons had another name until 2027. */
 const SavedReasonSchema = z.preprocess((reason) => (reason === "destructive" ? "always" : reason), AskReasonSchema);
 
+/** Until 2027, a unit kept what the agent sent last, also once that was submitted. */
+function withDraft(saved: unknown): unknown {
+    const old = z.object({ plannedManifest: z.unknown(), source: z.string().optional() }).passthrough().safeParse(saved);
+    if (!old.success || old.data.plannedManifest === undefined) {
+        return saved;
+    }
+    const { plannedManifest: manifest, source, ...rest } = old.data;
+    return { ...rest, draft: source === undefined ? { manifest } : { manifest, source } };
+}
+
 const SavedUnitSchema = z
     .object({
         id: z.string().regex(UNIT_ID),
         lifecycle: UnitLifecycleSchema,
-        plannedManifest: UnitManifestSchema,
-        /** The agent's latest code, which may be from before the manifest above. */
-        source: z.string().optional(),
+        /** What an agent works on. Missing if nothing has changed since it was last submitted. */
+        draft: z
+            .object({
+                manifest: UnitManifestSchema,
+                source: z.string().optional(),
+                input: z.record(z.unknown()).optional(),
+                sample_data: z.record(z.unknown()).optional(),
+            })
+            .strict()
+            .optional(),
         /** What an agent or the user gave the unit. */
         input: z.record(z.unknown()),
         /** What the user no longer wants to be asked about. Missing if that is nothing. */
@@ -145,7 +162,7 @@ export class DiskUnitStore {
         const units = names.flatMap((name): SavedUnit[] => {
             try {
                 const saved = fs.readFileSync(path.join(this.unitsDir, name, "unit.json"), "utf8");
-                const unit = SavedUnitSchema.parse(JSON.parse(saved));
+                const unit = SavedUnitSchema.parse(withDraft(JSON.parse(saved)));
                 // Nothing goes on running when wyco ends
                 return [{ ...unit, lifecycle: unit.lifecycle === "running" ? "approved" : unit.lifecycle }];
             } catch {

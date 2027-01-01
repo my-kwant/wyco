@@ -1,13 +1,21 @@
 /** What is used here of the JSON Schema for a tool's arguments. */
 interface ArgumentsSchema {
     properties?: Record<string, { type?: string }>;
+    required?: readonly string[];
 }
 
 /**
- * Models sometimes write an object as text, with everything in it escaped once more. Most of that text can
- * be read. If not, an agent has to hear it in one sentence.
+ * Models sometimes leave out a field, and hear which one. Or they write an object as text, with everything in
+ * it escaped once more. Most of that text can be read. If not, an agent has to hear it in one sentence.
  */
-export function readArguments(args: Record<string, unknown>, { properties = {} }: ArgumentsSchema): Record<string, unknown> {
+export function readArguments(
+    args: Record<string, unknown>,
+    { properties = {}, required = [] }: ArgumentsSchema,
+): Record<string, unknown> {
+    const missing = required.filter((name) => args[name] === undefined);
+    if (missing.length > 0) {
+        throw new Error(`${missing.map((name) => `"${name}"`).join(" and ")} is missing. Nothing was done.`);
+    }
     return Object.fromEntries(
         Object.entries(args).map(([name, value]) => {
             const type = properties[name]?.type;

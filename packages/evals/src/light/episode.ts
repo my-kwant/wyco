@@ -13,8 +13,10 @@ export interface LightResult extends Conversation {
     /** What the user expected, as far as they got. */
     checks: Check[];
     questions: Question[];
-    /** How often wyco refused a plan or code. */
+    /** How often a plan or code was wrong. */
     refused: number;
+    /** What the agent left as a draft in the end, so that the user doesn't have it. */
+    unsubmitted: string[];
     /** What the agent wrote, by unit. */
     code: Record<string, string>;
     ms: number;
@@ -71,6 +73,7 @@ export async function runLightEpisode(task: LightTask, { model, browser, renderC
             checks: tryout.checks,
             questions: user.questions,
             refused: countRefused(conversation.messages),
+            unsubmitted: gate.listUnits().flatMap(({ id, draft }) => (draft ? [id] : [])),
             code,
             ms: Math.round(performance.now() - start),
             ...conversation,
@@ -91,7 +94,8 @@ function countRefused(messages: Conversation["messages"]): number {
         } else if (message.role === "tool") {
             const name = names.get(message.tool_call_id);
             const isPlan = name === "wyco_plan_units" && !message.content.includes('"guide"');
-            const isCode = name === "wyco_submit_source" && !message.content.includes('"ok": true');
+            const isSent = name === "wyco_try_unit" || name === "wyco_submit_units";
+            const isCode = isSent && !message.content.includes('"ok": true');
             refused += isPlan || isCode ? 1 : 0;
         }
     }

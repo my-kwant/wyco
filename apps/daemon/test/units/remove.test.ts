@@ -14,7 +14,7 @@ import {
     createDaemonApp,
     parseWycoYaml,
 } from "../../dist/exports.js";
-import { program, view, type Units } from "../helpers.ts";
+import { postCode, program, view, type Units } from "../helpers.ts";
 
 const CAPABILITIES: Array<Partial<CapabilityDescriptor> & { id: string }> = [
     { id: "nas.shares" },
@@ -90,13 +90,14 @@ function start(stateDir: string, sources = ["nas", "web"], says: Partial<Capabil
     const shell = as(auth.shellToken);
     const agent = as(auth.agentToken);
 
+    const send = (sources: Record<string, object>) => postCode((route, body) => agent("POST", route, body), sources);
     const submit = async (units: Units) => {
         await agent("POST", "/units/plan", { units });
         const sources = Object.entries(units).map(([id, { runs }]) => [
             id,
             { source: runs === "screen" ? VIEW : PROGRAM },
         ]);
-        const { body } = await agent("POST", "/units/source", { units: Object.fromEntries(sources) });
+        const { body } = await send(Object.fromEntries(sources));
         assert.equal(body.ok, true, JSON.stringify(body));
     };
     return {
@@ -105,6 +106,7 @@ function start(stateDir: string, sources = ["nas", "web"], says: Partial<Capabil
         shell,
         agent,
         fan$,
+        send,
         submit,
         install: async (units: Units) => {
             await submit(units);
@@ -269,11 +271,9 @@ describe("Removing a unit", () => {
     });
 
     it("withdraws new input for a unit that never ran", async (t) => {
-        const { gate, submit, remove, agent } = setup(t);
+        const { gate, submit, remove, send } = setup(t);
         await submit(viewOf("notes", ["web.search"]));
-        const { body } = await agent("POST", "/units/source", {
-            units: { notes: { source: VIEW, input: { title: "Mine" } } },
-        });
+        const { body } = await send({ notes: { source: VIEW, input: { title: "Mine" } } });
         assert.equal(body.units.notes.input_status, "awaiting_approval");
 
         await remove();
@@ -381,8 +381,10 @@ describe("Removing a unit", () => {
     it("isn't undone by what was being built for it", async (t) => {
         const { gate, inFolder, submit, remove, agent } = setup(t);
         await submit(viewOf("notes"));
-        const send = () => agent("POST", "/units/source", { units: { notes: { source: `${VIEW}\n// Sent before` } } });
-        const sent = [send(), send()];
+        const sent = [
+            agent("POST", "/units/notes/try", { source: `${VIEW}\n// Sent before` }),
+            agent("POST", "/units/submit", { unit_ids: ["notes"] }),
+        ];
         await new Promise((resolve) => setTimeout(resolve, 5));
 
         assert.equal((await remove()).status, 200);
@@ -391,17 +393,15 @@ describe("Removing a unit", () => {
             assert.deepEqual([status, body], [404, { code: "NOT_FOUND", error: 'The user removed "notes". Ask them before you plan it again' }]);
         }
         assert.equal(gate.getUnit("notes")?.waiting, null);
-        assert.equal(gate.getUnit("notes")?.source, undefined);
+        assert.equal(gate.getUnit("notes")?.latest.source, undefined);
         assert.deepEqual(inFolder("units/notes"), ["unit.json"]);
     });
 
     it("doesn't start its program again if an update was just replacing it", async (t) => {
-        const { gate, supervisor, install, remove, shell, agent } = setup(t);
+        const { gate, supervisor, install, remove, shell, send } = setup(t);
         await install(programOf("notes"));
         await shell("POST", "/units/notes/start");
-        const { body } = await agent("POST", "/units/source", {
-            units: { notes: { source: `${PROGRAM}\n// Update` } },
-        });
+        const { body } = await send({ notes: { source: `${PROGRAM}\n// Update` } });
         assert.equal(body.units.notes.update, "active");
 
         const logged = t.mock.method(console, "error", () => {});

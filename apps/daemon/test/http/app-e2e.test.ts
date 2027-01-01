@@ -7,7 +7,7 @@ import {
     WycoGate,
     createDaemonApp,
 } from "../../dist/exports.js";
-import { NAS, NAS_FOLDER, openPage, program, view } from "../helpers.ts";
+import { NAS, NAS_FOLDER, openPage, postCode, program, view } from "../helpers.ts";
 
 const ALERTS = `
 import { filter, map, merge, switchMap, tap, throttleTime, timer } from "rxjs";
@@ -111,8 +111,9 @@ describe("An app over a real source, from the plan to the stop (M5)", () => {
             // An agent plans both units and sends their code
             const planned = await agent("POST", "/units/plan", { units: UNITS });
             assert.equal(planned.status, 200, await planned.clone().text());
-            const sent = await agent("POST", "/units/source", {
-                units: { "nas-alerts": { source: ALERTS }, "home-nas": { source: BOARD } },
+            const sent = await postCode((route, body) => agent("POST", route, body), {
+                "nas-alerts": { source: ALERTS },
+                "home-nas": { source: BOARD },
             });
             assert.equal(sent.status, 200, await sent.clone().text());
             const { units } = await json(sent);

@@ -433,7 +433,12 @@ export function whyClosed(unit: UnitSummary): string | null {
     if (unit.approved_manifest) {
         return null;
     }
-    return `${name} isn't finished yet. Its agent still has to submit working code.`;
+    return `${name} is only a draft. Its agent still works on it, or hasn't submitted it to you.`;
+}
+
+/** Whether an agent works on a unit that the user never had, and has nothing to ask yet. */
+export function isOnlyDraft(unit: UnitSummary): boolean {
+    return !unit.approved_manifest && unit.decided_with.length === 0 && !unit.last_update_declined;
 }
 
 /** What wyco kept a program from doing, for the user to decide about. */

@@ -77,24 +77,34 @@ import {
 } from "./escalation.js";
 import { Inbox } from "./inbox.js";
 import { readManifest, readPlan } from "./planned.js";
-import { UnitError, UnitSet, offeredBy, refuseCircles, usedFirst, type OtherUnits } from "./unit-set.js";
+import { UnitError, UnitSet, connectedTo, offeredBy, refuseCircles, usedFirst, type OtherUnits } from "./unit-set.js";
 import { SchemaValidator } from "./validator.js";
 
+/** What an agent works on. The user isn't asked about it, and nothing that runs reads it. */
+export interface Draft {
+    manifest: UnitManifest;
+    /** Missing until an agent has sent some. It may not work yet, or not fit the manifest. */
+    source?: string;
+    /** What to open a view with, once this is submitted. Missing if that stays as it is. */
+    input?: Record<string, unknown>;
+    /** Made-up values for the check of a view, by the ID of what it uses. */
+    sample_data?: Record<string, unknown>;
+}
+
 /**
- * A unit in three separate parts. The agent works on the draft. A draft that builds becomes an update,
- * and waits if the user has to decide. Only `active` ever runs.
+ * A unit in three separate parts. The agent works on the draft. Once it submits that, the draft becomes an
+ * update, and waits if the user has to decide. Only `active` ever runs.
  */
 export interface UnitRecord {
     id: string;
     lifecycle: UnitLifecycle;
 
-    /** The draft: the agent's latest manifest and code, which may not fit each other yet. */
-    plannedManifest: UnitManifest;
-    /** What the draft could use now. Null while something in it is not available. */
-    plannedAccess: DescribedEnvironment | null;
-    source?: string;
-    /** Newer code, if wyco refused it. Edits go on from it. Nothing else does, so it isn't saved. */
-    refused?: string;
+    /** Null if the agent has changed nothing since it last submitted. Replaced with each change. */
+    draft: Readonly<Draft> | null;
+    /** What an agent goes on from: the draft, or else what was submitted last. */
+    readonly latest: Pick<Draft, "manifest" | "source">;
+    /** What the latest version could use now. Null while something in it is not available. */
+    latestAccess: DescribedEnvironment | null;
 
     /** Where the other two parts live, and how to follow them. */
     readonly slot: SlotProvider;
@@ -204,9 +214,28 @@ export interface UnitRunner {
     read(unitId: string): Observable<unknown>;
 }
 
-/** A unit as agents plan it, or null if it uses something that is not available. */
-function plannedVersion({ plannedManifest: manifest, plannedAccess: access }: UnitRecord): RecordedUnit | null {
+/** A unit as agents work on it, or null if it uses something that is not available. */
+function latestVersion({ latest: { manifest }, latestAccess: access }: UnitRecord): RecordedUnit | null {
     return access && { manifest, access };
+}
+
+/** The draft of a unit that is planned. A plan that changes nothing leaves everything as it was. */
+function draftFor(manifest: UnitManifest, existing: UnitRecord | undefined): UnitRecord["draft"] {
+    if (existing && canonicalJson(existing.latest.manifest) === canonicalJson(manifest)) {
+        return existing.draft;
+    }
+    return { ...existing?.latest, ...existing?.draft, manifest };
+}
+
+/**
+ * The next small fix must not bring back what the user turned down. So a unit in use goes back to that, unless
+ * the agent has planned something else since. A new unit has nothing else to go on from.
+ */
+function draftAfterDecline({ draft, active }: UnitRecord, { manifest, code }: RunnableRevision): UnitRecord["draft"] {
+    if (!active) {
+        return draft ?? { manifest, source: code.source };
+    }
+    return draft && canonicalJson(draft.manifest) !== canonicalJson(manifest) ? draft : null;
 }
 
 function versionOf({ manifest, code, view_check: viewCheck, submitted_by: submittedBy }: Pick<
@@ -275,10 +304,10 @@ export class WycoGate {
     private readonly inUse: FindUnit = (id) => this.units.get(id)?.active ?? undefined;
     /** The same, once the user allows every update that waits. */
     private readonly proposed: FindUnit = (id) => this.units.get(id)?.waiting?.revision ?? this.inUse(id);
-    /** The same, as agents plan them. */
-    private readonly planned: FindUnit = (id) => {
+    /** The same, as agents work on them. */
+    private readonly drafted: FindUnit = (id) => {
         const unit = this.units.get(id);
-        return (unit && plannedVersion(unit)) ?? undefined;
+        return (unit && latestVersion(unit)) ?? undefined;
     };
 
     /** The units as agents work on them. */
@@ -288,11 +317,11 @@ export class WycoGate {
             if (!unit) {
                 return this.registry.get(id);
             }
-            const version = plannedVersion(unit);
-            return version ? offeredBy(this.registry, id, version, this.planned) : undefined;
+            const version = latestVersion(unit);
+            return version ? offeredBy(this.registry, id, version, this.drafted) : undefined;
         },
-        findUnit: this.planned,
-        manifestOf: (id) => this.units.get(id)?.plannedManifest,
+        findUnit: this.drafted,
+        manifestOf: (id) => this.units.get(id)?.latest.manifest,
     };
 
     /** The units as they will be once the user allows every update that waits. */
@@ -342,11 +371,18 @@ export class WycoGate {
                 continue;
             }
 
-            const { active, waiting, declined } = revisions;
+            const { active, waiting, declined, latest } = revisions;
+            const isSubmitted = item.draft && latest && canonicalJson(item.draft) === canonicalJson(latest);
+            const saved = item.draft && !isSubmitted ? item.draft : null;
+            // What was submitted may not run any more. Then an agent can go on from its code
+            const draft = saved ?? (active || waiting ? null : latest);
+            if (!draft && !active && !waiting) {
+                console.error(`wyco daemon could not load "${id}": it has neither a draft nor an update`);
+                continue;
+            }
             this.slotOf(id).publish({ active, waiting: null });
             const lifecycle = lifecycleAtStart(item.lifecycle, active !== null);
-            const saved = { ...item, id, unasked, lifecycle, declined };
-            const record = this.recordOf({ ...saved, plannedAccess: null });
+            const record = this.recordOf({ ...item, id, unasked, lifecycle, declined, draft, latestAccess: null });
             this.units.set(id, record);
             restored.push(record);
             if (waiting) {
@@ -476,7 +512,7 @@ export class WycoGate {
     /** The manifest to show for a unit: the one waiting for a decision, or else the one in force. */
     shownManifest(record: UnitRecord): UnitManifest {
         const shown = record.waiting?.revision ?? record.active;
-        return shown?.manifest ?? record.plannedManifest;
+        return shown?.manifest ?? record.latest.manifest;
     }
 
     /**
@@ -484,23 +520,10 @@ export class WycoGate {
      * and those that use it. None could be of use, or go on, without the others.
      */
     updatesWith(unitId: string): string[] {
-        const waiting = new Map(
-            this.listUnits().flatMap(({ id, waiting: update }) => (update ? [[id, update]] : [])),
+        const waiting = this.listUnits().flatMap(({ id, waiting: update }) =>
+            update ? [[id, update.revision.manifest] as const] : [],
         );
-        const usesOf = (id: string) => Object.keys(waiting.get(id)?.revision.manifest.uses ?? {});
-
-        const together = new Set<string>();
-        const add = (id: string) => {
-            if (!waiting.has(id) || together.has(id)) {
-                return;
-            }
-            together.add(id);
-            usesOf(id).forEach(add);
-            [...waiting.keys()].filter((other) => usesOf(other).includes(id)).forEach(add);
-        };
-        add(unitId);
-        // Sorted, so that it is the same for each of them
-        return usedFirst([...together].sort(), usesOf);
+        return connectedTo(unitId, new Map(waiting));
     }
 
     /**
@@ -525,18 +548,34 @@ export class WycoGate {
         };
     }
 
-    /** Keeps the agent's source in the draft. Nothing that runs reads it. */
-    saveDraft(unitId: string, source: string): void {
+    /** Changes the draft of a unit, or begins one with the latest version. */
+    changeDraft(unitId: string, changes: Partial<Draft>): void {
         const record = this.mustGetUnit(unitId);
-        record.source = source;
-        record.refused = undefined;
+        record.draft = { ...record.latest, ...record.draft, ...changes };
         record.updatedAt = Date.now();
         this.persistUnit(record);
     }
 
-    /** Keeps code that doesn't work yet beside the draft that does, so that the agent can fix it. */
-    keepRefused(unitId: string, source: string): void {
-        this.mustGetUnit(unitId).refused = source;
+    /** Ends the draft that was submitted, unless the agent has changed it since. */
+    endDraft(unitId: string, submitted: Readonly<Draft>): void {
+        const record = this.mustGetUnit(unitId);
+        if (record.draft === submitted) {
+            record.draft = null;
+            this.persistUnit(record);
+        }
+    }
+
+    /** What the latest version of a unit may use, together with the drafts of others. Throws a `UnitError`. */
+    draftedEnvironment(unitId: string): DescribedEnvironment {
+        const { manifest } = this.mustGetUnit(unitId).latest;
+        const { environments } = new UnitSet(this.registry, this.drafts, new Map([[unitId, manifest]]));
+        return environments.get(unitId)!;
+    }
+
+    /** The drafts that belong to the one of this unit, because one uses the other. Each after those that it uses. */
+    draftsWith(unitId: string): string[] {
+        const drafts = this.listUnits().filter(({ draft }) => draft);
+        return connectedTo(unitId, new Map(drafts.map(({ id, latest: { manifest } }) => [id, manifest])));
     }
 
     /** Works out units that are about to be updated together. Throws a `UnitError` if one can't be. */
@@ -681,6 +720,7 @@ export class WycoGate {
                 ...(output ? { output: structuredClone(output) } : {}),
                 // The listed access is only proposed until the user approves it
                 ...(record.waiting ? { awaiting_approval: true } : {}),
+                ...(record.draft ? { draft: true } : {}),
                 ...(record.declined ? { last_update_declined: true } : {}),
                 ...(record.slot.pausedBy.length > 0 ? { paused_by: record.slot.pausedBy } : {}),
             };
@@ -688,16 +728,17 @@ export class WycoGate {
     }
 
     /**
-     * All that an agent needs to go on with a unit, also one that another agent made: its manifest,
-     * source, declarations, and the input that an agent or the user gave it. Never what it read, nor
-     * what it wrote to its log.
+     * All that an agent needs to go on with a unit, also one that another agent made: its latest manifest and
+     * source, declarations, and the input that an agent or the user gave it. Never what it read, nor what it
+     * wrote to its log.
      */
     getUnitForRecall(unitId: string) {
         const record = this.units.get(unitId);
         if (!record) {
             return undefined;
         }
-        const { plannedManifest: manifest, plannedAccess, source, refused, input } = record;
+        const { draft, latest, latestAccess, input } = record;
+        const submitted = (record.slot.proposed?.revision ?? record.active)?.code.source;
         return {
             id: record.id,
             lifecycle: this.lifecycleForAgents(record),
@@ -706,11 +747,12 @@ export class WycoGate {
             /** What its sources say now that the user never agreed to. It is paused if there is any. */
             paused_by: record.slot.pausedBy,
             input_asks: this.inputAsks(record),
-            manifest: structuredClone(manifest),
-            source: refused ?? source,
-            ...(refused === undefined ? {} : { refused: true, accepted_source: source ?? null }),
+            manifest: structuredClone(latest.manifest),
+            source: latest.source,
+            ...(draft ? { draft: true } : {}),
+            ...(draft && submitted !== undefined && submitted !== draft.source ? { submitted_source: submitted } : {}),
             input: structuredClone(input),
-            declarations: plannedAccess && generateDeclarations(plannedAccess),
+            declarations: latestAccess && generateDeclarations(latestAccess),
             updated_at: record.updatedAt,
         };
     }
@@ -753,10 +795,8 @@ export class WycoGate {
             const record = this.recordOf({
                 id,
                 lifecycle: existing?.lifecycle ?? "planned",
-                plannedManifest: manifest,
-                plannedAccess: environment,
-                source: existing?.source,
-                refused: existing?.refused,
+                draft: draftFor(manifest, existing),
+                latestAccess: environment,
                 declined: existing?.declined ?? null,
                 input: existing?.input ?? {},
                 unasked: existing?.unasked ?? [],
@@ -826,7 +866,7 @@ export class WycoGate {
         const declined = this.updatesToDecide(unitId, expectedDigest).map(([record, revision]) => {
             this.revisions?.decline(record.id, revision.id);
             record.declined = environmentId(revision.access);
-            this.dropDeclinedDraft(record, revision);
+            record.draft = draftAfterDecline(record, revision);
             record.updatedAt = Date.now();
             this.persistUnit(record);
             this.slotOf(record.id).publish({ active: record.active, waiting: null });
@@ -1011,10 +1051,10 @@ export class WycoGate {
         for (const id of usedFirst(this.units.keys(), usesOf)) {
             const unit = this.mustGetUnit(id);
             try {
-                unit.plannedAccess = resolveEnvironment(unit.plannedManifest, this.drafts.find);
+                unit.latestAccess = resolveEnvironment(unit.latest.manifest, this.drafts.find);
             } catch {
                 // It can still be read and updated
-                unit.plannedAccess = null;
+                unit.latestAccess = null;
             }
         }
     }
@@ -1025,7 +1065,7 @@ export class WycoGate {
      */
     private loadRevisions(
         unitId: string,
-    ): (Pick<UnitRecord, "active" | "declined"> & { waiting: RunnableRevision | null }) | null {
+    ): (Pick<UnitRecord, "active" | "declined"> & { waiting: RunnableRevision | null; latest: Draft | null }) | null {
         const { revisions } = this;
         if (!revisions) {
             return null;
@@ -1037,6 +1077,7 @@ export class WycoGate {
             const proposed = revisions.waiting(unitId);
             const listings = revisions.list(unitId);
             const [latest] = listings;
+            const submitted = proposed ?? saved;
             const grants = listings.find(({ status }) => status === "active")?.decision?.access_from;
             if (saved && grants) {
                 this.grants.set(saved.id, grants);
@@ -1045,6 +1086,7 @@ export class WycoGate {
                 active,
                 waiting: proposed && this.runnableOrNull(proposed),
                 declined: latest?.status === "declined" ? this.todaysId(latest) : null,
+                latest: submitted && { manifest: submitted.manifest, source: submitted.code.source },
             };
         } catch (err) {
             if (!(err instanceof RevisionError)) {
@@ -1174,14 +1216,14 @@ export class WycoGate {
      */
     private inputAsks(record: UnitRecord): boolean {
         const { active, waiting } = record;
-        const planned = plannedVersion(record);
+        const latest = latestVersion(record);
         const calls = [
             ...(active ? this.callsInUse(active) : []),
             ...(waiting ? this.callsProposed(waiting.revision) : []),
-            ...(planned ? callsOf(planned, this.registry, onlyPerCall(this.planned)) : []),
+            ...(latest ? callsOf(latest, this.registry, onlyPerCall(this.drafted)) : []),
         ];
-        // Nothing is known about a plan that uses something which is not connected
-        return !planned || !this.agents.mayDoAll(calls.map(({ use }) => use));
+        // Nothing is known about one that uses something which is not connected
+        return !latest || !this.agents.mayDoAll(calls.map(({ use }) => use));
     }
 
     /**
@@ -1382,11 +1424,19 @@ export class WycoGate {
         });
     }
 
-    private recordOf(rest: Omit<UnitRecord, "slot" | "active" | "waiting">): UnitRecord {
+    private recordOf(rest: Omit<UnitRecord, "slot" | "active" | "waiting" | "latest">): UnitRecord {
         const slot = this.slotOf(rest.id);
         return {
             ...rest,
             slot,
+            get latest() {
+                if (this.draft) {
+                    return this.draft;
+                }
+                // Without a draft, there is always something that was submitted
+                const { manifest, code } = (slot.proposed?.revision ?? slot.active)!;
+                return { manifest, source: code.source };
+            },
             get active() {
                 return slot.active;
             },
@@ -1448,26 +1498,9 @@ export class WycoGate {
         return { status: "ok", input: structuredClone(input) };
     }
 
-    private persistUnit(record: Omit<UnitRecord, "slot" | "active" | "waiting">): void {
-        const { id, lifecycle, plannedManifest, source, input, unasked, updatedAt } = record;
-        const saved = { id, lifecycle, plannedManifest, source, input, updatedAt };
+    private persistUnit({ id, lifecycle, draft, input, unasked, updatedAt }: UnitRecord): void {
+        const saved = { id, lifecycle, ...(draft ? { draft } : {}), input, updatedAt };
         this.store?.saveUnit(unasked.length > 0 ? { ...saved, unasked: [...unasked] } : saved);
-    }
-
-    /**
-     * Without this, the agent's next small fix would be built on the declined manifest, and ask for
-     * the same access again. A newer plan is kept, and so is a new unit, which has nothing to go
-     * back to.
-     */
-    private dropDeclinedDraft(record: UnitRecord, declined: RunnableRevision): void {
-        const { active, plannedManifest } = record;
-        if (!active || canonicalJson(plannedManifest) !== canonicalJson(declined.manifest)) {
-            return;
-        }
-
-        record.plannedManifest = structuredClone(active.manifest);
-        record.source = active.code.source;
-        record.refused = undefined;
     }
 
     private deleteRemoved(): void {

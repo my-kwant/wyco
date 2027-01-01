@@ -22,7 +22,7 @@ import {
     findBrowser,
     type RevisionErrorCode,
 } from "../../dist/exports.js";
-import { environmentOf, program, view, type Uses } from "../helpers.ts";
+import { environmentOf, postCode, program, view, type Uses } from "../helpers.ts";
 
 const ENVIRONMENT = `env_${"0".repeat(64)}`;
 
@@ -189,10 +189,8 @@ function daemon(stateDir: string, renderChecker?: RenderChecker, connect = regis
     };
     /** Sends code for the unit, with anything else that an agent may say about it. */
     const submit = async (source: string, more: object = {}, session_id?: unknown) => {
-        const res = await call("POST", "/units/source", auth.agentToken, {
-            units: { probe: { source, ...more } },
-            session_id,
-        });
+        const post = (route: string, body: object) => call("POST", route, auth.agentToken, body);
+        const res = await postCode(post, { probe: { source, ...more } }, { session_id });
         const { units, diagnostics } = res.json();
         return { status: res.status, ...units.probe, problems: diagnostics?.probe?.join("\n") };
     };
@@ -514,8 +512,8 @@ describe("Declining and listing updates (M7)", () => {
         await plan(wider("3.0"));
         await decline();
 
-        assert.equal(gate.getUnit("probe")?.plannedManifest.purpose, "3.0");
-        assert.equal(gate.getUnit("probe")?.source, TWO);
+        assert.equal(gate.getUnit("probe")?.latest.manifest.purpose, "3.0");
+        assert.equal(gate.getUnit("probe")?.latest.source, TWO);
     });
 
     it("tells the agent why a new unit cannot open: unfinished, waiting or declined", async (t) => {
@@ -631,7 +629,7 @@ export default function View() {
         return approvedDaemon(tempStore(t).stateDir, first, ONE, checker);
     }
 
-    it("keeps the active view and the draft when an update crashes or shows nothing", async (t) => {
+    it("keeps the active view when an update crashes or shows nothing", async (t) => {
         const { gate, submit, isWaiting, servedView } = await checked(t, view());
 
         const crash = await submit(
@@ -647,7 +645,7 @@ export default function View() {
 
         assert.deepEqual(await servedView(), ["ONE"]);
         assert.equal(await isWaiting(), false);
-        assert.equal(gate.getUnit("probe")?.source, ONE);
+        assert.equal(gate.getUnit("probe")?.active?.code.source, ONE);
         assert.deepEqual(gate.getUnit("probe")?.input, {});
 
         assert.equal((await submit(viewSource("REVISION_TWO"))).update, "active");

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { UnitManifestSchema, type AsksWhen, type CapabilityDescriptor, type CapabilityLabel, type ConfirmationMode, type Grant, type UnitManifest } from "@wyco/core";
+import { UnitManifestSchema, type AsksWhen, type CapabilityDescriptor, type CapabilityLabel, type ConfirmationMode, type Grant, type Requester, type UnitManifest } from "@wyco/core";
 import type { ReportedPress } from "@wyco/core/shell";
 import { of } from "rxjs";
 import {
@@ -12,9 +12,12 @@ import {
     environmentToSave,
     parseWycoYaml,
     resolveEnvironment,
+    type Attempt,
     type CapabilityInvoker,
     type DescribedEnvironment,
     type Device,
+    type SubmissionAnswer,
+    type SubmissionQueue,
     type SubmitUpdateResult,
     type UnitRunner,
     type WycoGate,
@@ -59,7 +62,8 @@ export function submitPlanned(
     unitIds: string[],
     source = "// stub",
 ): Record<string, SubmitUpdateResult> {
-    const manifests = new Map(unitIds.map((id) => [id, gate.getUnit(id)!.plannedManifest]));
+    const drafts = unitIds.map((id) => [id, gate.getUnit(id)!.draft] as const);
+    const manifests = new Map(unitIds.map((id) => [id, gate.getUnit(id)!.latest.manifest]));
     const { environments } = gate.unitSet(manifests);
     const proposals = unitIds.map((id) => {
         const manifest = manifests.get(id)!;
@@ -67,7 +71,33 @@ export function submitPlanned(
         const environment = environmentId(environmentToSave(environments.get(id)!));
         return [id, { parentId, manifest, code: { source, bundle: source }, environment }] as const;
     });
-    return Object.fromEntries(gate.submitUpdates(new Map(proposals)));
+    const results = Object.fromEntries(gate.submitUpdates(new Map(proposals)));
+    drafts.forEach(([id, draft]) => draft && gate.endDraft(id, draft));
+    return results;
+}
+
+/** Sends the code of planned units and submits them together, like an agent that has nothing to correct. */
+export async function sendCode(
+    queue: SubmissionQueue,
+    by: Requester,
+    units: Record<string, Attempt>,
+): Promise<SubmissionAnswer> {
+    for (const [id, attempt] of Object.entries(units)) {
+        await queue.tryOut(id, attempt);
+    }
+    return queue.submit(by, Object.keys(units));
+}
+
+/** The same with requests. `post` is one by an agent. */
+export async function postCode<T>(
+    post: (route: string, body: object) => T | Promise<T>,
+    units: Record<string, object>,
+    more: object = {},
+): Promise<T> {
+    for (const [id, attempt] of Object.entries(units)) {
+        await post(`/units/${id}/try`, attempt);
+    }
+    return post("/units/submit", { unit_ids: Object.keys(units), ...more });
 }
 
 /** The same, and the user allows whatever waits for them. */

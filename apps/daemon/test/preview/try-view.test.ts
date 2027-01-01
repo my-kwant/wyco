@@ -8,6 +8,7 @@ import {
     createDaemonApp,
     findBrowser,
     type TrialReport,
+    type TryAnswer,
 } from "../../dist/exports.js";
 import { connectLight, install, program, view } from "../helpers.ts";
 
@@ -63,21 +64,21 @@ function setup(code?: string) {
     };
     const tryView = async (trial: object) => {
         const { status, body } = await post("/units/mood/try", trial);
-        assert.equal(status, 200, JSON.stringify(body));
-        return body as TrialReport;
+        assert.ok(body.view, JSON.stringify(body));
+        assert.equal(status, body.view.status === "broken" ? 400 : 200);
+        return body.view as TrialReport;
     };
 
     gate.planUnits({ units: { mood: view({ "home.light": {}, "home.level": {} }, { input: MODE }) } });
     if (code) {
-        gate.saveDraft(
-            "mood",
-            `import { useEffect, useState } from "react";
+        gate.changeDraft("mood", {
+            source: `import { useEffect, useState } from "react";
 import { level, light } from "@wyco/home";
 export default function V(p: Input) {
     const [on, setOn] = useState("");
     ${code}
 }`,
-        );
+        });
     }
     return { gate, post, tryView };
 }
@@ -110,7 +111,7 @@ export default function V() {
     return <p>{mine ? "In control" : "Waiting"}</p>;
 }`;
         gate.planUnits({ units: { mood: view({ "lighting.color": {} }) } });
-        gate.saveDraft("mood", code);
+        gate.changeDraft("mood", { source: code });
         const auth = new DaemonAuth();
         const app = createDaemonApp(gate, undefined, { auth, renderChecker: checker });
         const res = await app.request("/units/mood/try", {
@@ -118,8 +119,8 @@ export default function V() {
             headers: { "Content-Type": "application/json", Authorization: `Bearer ${auth.agentToken}` },
             body: "{}",
         });
-        const { status, text } = (await res.json()) as TrialReport;
-        assert.deepEqual([status, text], ["ok", "In control"]);
+        const { view: seen } = (await res.json()) as TryAnswer;
+        assert.deepEqual([seen!.status, seen!.text], ["ok", "In control"]);
     });
 
     it("shows a program as it runs, and says when a click starts it", async () => {
@@ -146,7 +147,7 @@ export default function V() {
     return <div><p>{text}</p><button onClick={() => setIsPulled(true)}>Pull</button></div>;
 }`;
         gate.planUnits({ units: { boiler: view({ mode: { start: true } }) } });
-        gate.saveDraft("boiler", code);
+        gate.changeDraft("boiler", { source: code });
         const auth = new DaemonAuth();
         const app = createDaemonApp(gate, undefined, { auth, renderChecker: checker });
         const tryWith = async (trial: object) => {
@@ -155,7 +156,7 @@ export default function V() {
                 headers: { "Content-Type": "application/json", Authorization: `Bearer ${auth.agentToken}` },
                 body: JSON.stringify(trial),
             });
-            return (await res.json()) as TrialReport;
+            return ((await res.json()) as TryAnswer).view!;
         };
         const running = await tryWith({ clicks: ["Pull"] });
         assert.deepEqual([running.status, running.called, running.text], ["ok", ["mode"], "Burning\nPull"]);
@@ -224,7 +225,6 @@ export default function V() {
         assert.deepEqual(crash.clicks![0], { click: "Start", no_longer_shows: ["Start"], errors: ["no such mode"] });
         assert.equal(crash.clicks![1]!.problem, "Nothing shown has this name.");
         assert.match(crash.problems!.join(), /Error: no such mode[\s\S]*Nothing is visible/);
-
     });
 
     it("reports a view that a click stops or leaves", async () => {
@@ -258,14 +258,15 @@ export default function V() {
         assert.deepEqual([text, called], ["Movie 40", ["home.level"]]);
     });
 
-    it("tries code that was refused, and says why it can't", async () => {
+    it("says what is wrong with the code, and with the values for it", async () => {
         const { post } = setup();
-        const diagnostics = async () => (await post("/units/mood/try", {})).body.diagnostics.join();
-        assert.equal(await diagnostics(), "It has no code yet.");
+        const problemsWith = async (attempt: object) => (await post("/units/mood/try", attempt)).body.diagnostics.join();
+        assert.match(await problemsWith({}), /no code yet/);
+        assert.match(await problemsWith({ source: `export default () => <p>{nothing}</p>;` }), /Cannot find name 'nothing'/);
 
-        const source = `export default function V() { return <p>{nothing}</p>; }`;
-        assert.equal((await post("/units/source", { units: { mood: { source } } })).body.kept, true);
-        assert.match(await diagnostics(), /Cannot find name 'nothing'/);
+        const source = `export default (p: Input) => <p>{p.mode}</p>;`;
+        const wrong = { input: { mode: "Party" }, sample_data: { "home.level": { percent: 4 } } };
+        assert.match(await problemsWith({ source, ...wrong }), /^input: \/mode[\s\S]*sample_data: "home\.level" \/percent/);
 
         assert.equal((await post("/units/none/try", {})).status, 404);
         assert.equal((await post("/units/mood/try", { clicks: Array(11).fill("x") })).status, 400);

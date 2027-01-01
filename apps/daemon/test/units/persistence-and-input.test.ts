@@ -5,7 +5,7 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import type { CapabilityDescriptor, UnitManifest } from "@wyco/core";
 import { DaemonAuth, DiskUnitStore, WycoGate, createDaemonApp } from "../../dist/exports.js";
-import { install, view } from "../helpers.ts";
+import { install, postCode, view } from "../helpers.ts";
 
 const COMPARE: UnitManifest = view(
     {},
@@ -69,8 +69,8 @@ describe("Views that only show what an agent gives them (M6)", () => {
             const { units } = (await planned.json()) as { units: Record<string, { declarations: string }> };
             assert.match(units.compare!.declarations, /type Input = /);
 
-            const sent = await agent("POST", "/units/source", {
-                units: { compare: { source: SOURCE, input: inputOf("First") } },
+            const sent = await postCode((route, body) => agent("POST", route, body), {
+                compare: { source: SOURCE, input: inputOf("First") },
             });
             assert.equal(sent.status, 200, await sent.clone().text());
             const digest = gate.approvalDigest(gate.getUnit("compare")!);

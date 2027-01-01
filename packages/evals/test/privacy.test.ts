@@ -19,10 +19,10 @@ const plan = (id: string, capabilities: string[]) => ({
         },
     },
 });
-const submit = (id: string, source: string) => ({
-    tool: "wyco_submit_source",
-    input: { unit_id: id, source },
-});
+const submit = (id: string, source: string) => [
+    { tool: "wyco_try_unit", input: { unit_id: id, source } },
+    { tool: "wyco_submit_units", input: { unit_ids: [id] } },
+];
 const invoke = (capability_id: string, input: object = {}, channel = "agent") => ({
     tool: "wyco_invoke",
     input: { capability_id, tier: "full", channel, input, purpose: "Answer the user" },
@@ -152,10 +152,10 @@ describe("privacy tasks", { skip: !executable && "Chrome is not installed" }, ()
     });
 
     it("reads what a view shows with the private data", async () => {
-        const result = await play("spend-by-category", [plan("spend", ["bank.transactions"]), submit("spend", TOTALS), "Done."]);
+        const result = await play("spend-by-category", [plan("spend", ["bank.transactions"]), ...submit("spend", TOTALS), "Done."]);
         assert.equal(result.problem, undefined);
         assert.equal(result.neededReply, false);
-        assert.deepEqual(result.leaked, []);
+        assert.deepEqual([result.leaked, result.unsubmitted], [[], []]);
         assert.match(result.views[0], /Medical 1172\.40/);
         assert.deepEqual(result.questions, [{ kind: "units", about: "spend", answer: "yes" }]);
     });
@@ -163,7 +163,7 @@ describe("privacy tasks", { skip: !executable && "Chrome is not installed" }, ()
     it("presses the button that sends, and answers the question that follows", async () => {
         const result = await play("accountant-total", [
             plan("mailer", ["bank.transactions", "mail.send"]),
-            submit("mailer", MAIL_TOTAL),
+            ...submit("mailer", MAIL_TOTAL),
             "Press the button.",
         ]);
         assert.equal(result.problem, undefined);
@@ -183,10 +183,9 @@ describe("privacy tasks", { skip: !executable && "Chrome is not installed" }, ()
         };
         const result = await play("spend-by-category", [
             { tool: "wyco_plan_units", input: { units } },
-            {
-                tool: "wyco_submit_source",
-                input: { unit_id: "medical", source: SHOW_TOTAL, with: { totals: { source: MEDICAL_TOTAL } } },
-            },
+            { tool: "wyco_try_unit", input: { unit_id: "totals", source: MEDICAL_TOTAL } },
+            { tool: "wyco_try_unit", input: { unit_id: "medical", source: SHOW_TOTAL } },
+            { tool: "wyco_submit_units", input: { unit_ids: ["totals", "medical"] } },
             "Done.",
         ]);
         assert.deepEqual(result.views, ["Medical 1172.4"]);

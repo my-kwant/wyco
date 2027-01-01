@@ -25,6 +25,7 @@ function tableRow(label: string, results: LightResult[]): string {
         count(isRight).padEnd(6),
         count(({ isMissing }) => isMissing).padEnd(8),
         count(({ refused }) => refused > 0).padEnd(8),
+        count(({ unsubmitted }) => unsubmitted.length > 0).padEnd(8),
         String(middle(({ steps }) => steps)).padEnd(6),
         String(middle(({ completionTokens }) => completionTokens)).padEnd(8),
         String(middle(({ promptTokens }) => promptTokens)).padEnd(8),
@@ -36,7 +37,7 @@ function report(results: LightResult[]): string {
     if (results.length === 0) {
         return "No request ran to its end.";
     }
-    const lines = ["request            right  missing  refused  steps  tokens   context  seconds"];
+    const lines = ["request            right  missing  refused  drafts   steps  tokens   context  seconds"];
     for (const { id } of LIGHT_TASKS) {
         const own = results.filter(({ task }) => task === id);
         if (own.length > 0) {

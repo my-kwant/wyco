@@ -387,11 +387,13 @@ Agents are told what a unit can be, and where it appears, when they connect. Onc
 - **Recharts** draws charts: `import { LineChart } from "recharts"`. Only views that use it carry it.
 - **Tailwind** classes work in `className`, but its colours are only wyco's own: `bg-surface`, `text-muted`, `border-line`, `text-good`. A class with no effect is reported as a warning.
 
-When an agent submits a view, wyco opens it in a hidden browser with made-up data and tells the agent what it shows: visible text, how much is drawn, and any problems, such as errors, a blank view, a chart without data, ignored input, unreadable text, text over other text, or columns that never appear. It opens the view in a tile of usual size, and then makes it narrower. Sources are never called and your data is never read. A view that shows nothing, stops responding or leaves its page is refused. Everything else in the report is advice. Without a browser it says `not_checked`.
+An agent works on a draft, which you don't have yet. With `wyco.try_unit` it sends code and hears what comes of it, as often as it needs. wyco opens a view in a hidden browser with made-up data and tells the agent what it shows: visible text, how much is drawn, and any problems, such as errors, a blank view, a chart without data, ignored input, unreadable text, text over other text, or columns that never appear. It opens the view in a tile of usual size, and then makes it narrower. Sources are never called and your data is never read. A view that shows nothing, stops responding or leaves its page is refused. Everything else in the report is advice. Without a browser it says `not_checked`.
 
-With `wyco.try_view`, the agent then uses the view before you do. It names what to click on, and hears what each click called, with which input, and which text came or went. It can also ask for a picture. All of it runs on made-up data, so no light goes on.
+The agent also uses the view before you do. It names what to click on, and hears what each click called, with which input, and which text came or went. It can also ask for a picture. All of it runs on made-up data, so no light goes on.
 
-To change a unit, an agent sends only the lines that change, as `edits`. If wyco refuses the code, it keeps it, and the next edits go on from there. The code that you use stays as it is until the new code passes.
+To change a unit, an agent sends only the lines that change, as `edits`. wyco keeps all that it sends in the draft, also code that doesn't work, and the next edits go on from there.
+
+Once the draft does what you asked for, the agent calls `wyco.submit_units` with the names of the units, and sends no code. So you get exactly what was tried. If nothing in it needs your approval, it is live at once. Otherwise it waits for you.
 
 ## Developing the Trusted Shell
 

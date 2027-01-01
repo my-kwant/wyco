@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { CapabilityDescriptor } from "@wyco/core";
 import { SubmissionQueue, USER, WycoGate, type CapabilityInvoker } from "../../dist/exports.js";
-import { install, program, submit, view, type Units } from "../helpers.ts";
+import { install, program, sendCode, submit, view, type Units } from "../helpers.ts";
 
 const AGENT = { actor: "agent", actor_id: "claude" } as const;
 
@@ -68,7 +68,7 @@ function setup() {
     const send = async (units: Units, sources: Record<string, string>) => {
         gate.planUnits({ units });
         const code = Object.entries(sources).map(([id, source]) => [id, { source }]);
-        return (await queue.submit(AGENT, Object.fromEntries(code))).response;
+        return (await sendCode(queue, AGENT, Object.fromEntries(code))).response;
     };
     const waiting = () => gate.listUnits().flatMap(({ id, waiting: update }) => (update ? [id] : []));
     return { gate, change, queue, send, waiting };
@@ -186,7 +186,7 @@ describe("A unit that others use is changed", () => {
         assert.deepEqual(Object.keys(diagnostics!), ["board"]);
         assert.match(diagnostics!.board!.join("\n"), /^It uses what you changed, and no longer fits[\s\S]*'text'/);
         assert.deepEqual(waiting(), []);
-        assert.equal(gate.getUnit("watch")!.source, sending({ text: "one" }), "keeps the draft that works");
+        assert.equal(gate.getUnit("watch")!.active!.code.source, sending({ text: "one" }));
 
         const { ok: isAccepted } = await send(units, { watch, board: showing("title") });
         assert.equal(isAccepted, true);
@@ -216,15 +216,15 @@ describe("A unit that others use is changed", () => {
         assert.deepEqual([ok, units.watch!.update, waiting()], [true, "awaiting_approval", ["watch"]]);
     });
 
-    it("says which unit is wrong, and saves none of them", async () => {
+    it("says which unit is wrong, and hands over none of them", async () => {
         const { gate, send } = setup();
         const { ok, diagnostics } = await send(
             { watch: sends("text"), board: BOARD, other: view() },
             { watch: sending({ text: 1 }), board: showing("text"), other: VIEW },
         );
         assert.deepEqual([ok, Object.keys(diagnostics!)], [false, ["watch"]]);
-        for (const { waiting, source } of gate.listUnits()) {
-            assert.deepEqual([waiting, source], [null, undefined]);
+        for (const { active, waiting, draft } of gate.listUnits()) {
+            assert.deepEqual([active, waiting, draft?.source === undefined], [null, null, false]);
         }
     });
 });

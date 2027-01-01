@@ -57,8 +57,9 @@ export interface ClickReport {
     errors?: string[];
 }
 
-/** What a view does when it is used, with made-up data. */
-export interface TrialReport extends Pick<RenderReport, "status" | "reason" | "problems" | "text" | "called"> {
+/** What a view shows, and what it does when it is used. */
+export interface TrialReport extends RenderReport {
+    /** What came of each click. `text`, `drawn` and `called` are from before them. */
     clicks?: ClickReport[];
     /** A PNG in base64, taken after the last click. */
     screenshot?: string;
@@ -83,6 +84,8 @@ export interface RenderInput {
 
 const LAUNCH_TIMEOUT_MS = 10_000;
 const RUN_TIMEOUT_MS = 12_000;
+/** For opening the view once more to use it, without the clicks. */
+const USE_TIMEOUT_MS = 4000;
 const IDLE_MS = 60_000;
 const SETTLE_MS = 600;
 const RESIZE_MS = 150;
@@ -138,10 +141,13 @@ function withTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
     return Promise.race([work, timeout]).finally(() => clearTimeout(timer));
 }
 
-/** The agent's own samples for a source, or values made up from its schema. */
+/**
+ * The agent's own samples for a source, or values made up from its schema. A stream takes a list of values.
+ * Many agents give it a single one, which can only mean that it sends just that.
+ */
 function valuesFor(source: Source, supplied: unknown): unknown[] {
     if (supplied !== undefined) {
-        return source.stream ? (supplied as unknown[]) : [supplied];
+        return source.stream && Array.isArray(supplied) ? supplied : [supplied];
     }
     const count = source.stream ? 4 : 1;
     return Array.from({ length: count }, (_, n) => sampleFor(source.schema, n));
@@ -378,37 +384,44 @@ export class RenderChecker {
 
     constructor(private readonly findExecutable: () => string | null = findBrowser) {}
 
-    /** Problems with agent-supplied sample data, so a mistake there is not blamed on the view. */
-    sampleProblems(environment: DescribedEnvironment, samples: unknown = {}): string[] {
-        if (typeof samples !== "object" || samples === null || Array.isArray(samples)) {
-            return ["sample_data: must be an object keyed by the ID of what the view uses"];
-        }
-
+    /** What is wrong with the values that an agent sent for a view, so that they aren't blamed on the view. */
+    problemsWith(
+        environment: DescribedEnvironment,
+        { input, sampleData = {} }: Pick<RenderInput, "input" | "sampleData">,
+    ): string[] {
+        const wrongInput =
+            input && environment.input ? this.validator.validate(environment.input, input).errors : [];
         const sources = this.sourcesOf(environment);
-        return Object.entries(samples).flatMap(([id, sample]) => {
+        const wrongSamples = Object.entries(sampleData).flatMap(([id, sample]) => {
             const source = sources.get(id);
             if (!source) {
                 return [`sample_data: this view has no access to "${id}"`];
             }
-            if (source.stream && !Array.isArray(sample)) {
-                return [`sample_data: "${id}" is a stream, so give a list of values`];
-            }
-
             return valuesFor(source, sample).flatMap((value) => {
                 const { errors } = this.validator.validate(source.schema, value);
                 return errors.map((error) => `sample_data: "${id}" ${error}`);
             });
         });
+        return [...wrongInput.map((error) => `input: ${error}`), ...wrongSamples];
     }
 
     check(input: RenderInput): Promise<RenderReport> {
         return this.next((browser) => this.inspect(browser, input), RUN_TIMEOUT_MS);
     }
 
-    /** Uses the view as a person would: clicks through it, and says what each click did. */
+    /** The same, and then uses the view as a person would: clicks through it, and says what each click did. */
     tryOut(input: TrialInput): Promise<TrialReport> {
-        const forClicks = (input.clicks?.length ?? 0) * SETTLE_MS;
-        return this.next((browser) => this.use(browser, input), RUN_TIMEOUT_MS + forClicks);
+        const { clicks = [], screenshot } = input;
+        if (clicks.length === 0 && !screenshot) {
+            return this.check(input);
+        }
+
+        const work = async (browser: Browser): Promise<TrialReport> => {
+            const report = await this.inspect(browser, input);
+            const canBeUsed = report.status === "ok" || report.status === "problems";
+            return canBeUsed ? this.use(browser, input, report) : report;
+        };
+        return this.next(work, RUN_TIMEOUT_MS + USE_TIMEOUT_MS + clicks.length * SETTLE_MS);
     }
 
     async close(): Promise<void> {
@@ -549,11 +562,11 @@ export class RenderChecker {
         return report;
     }
 
-    private async use(browser: Browser, input: TrialInput): Promise<TrialReport> {
+    /** Adds to the report on a view what happens when it is used. */
+    private async use(browser: Browser, input: TrialInput, opened: RenderReport): Promise<TrialReport> {
         const view = await OpenView.open(browser, { bundle: input.bundle, ...this.madeUpFor(input) });
-        const opened = await view.measure();
 
-        let seen = opened;
+        let seen = await view.measure();
         const clicks: ClickReport[] = [];
         for (const name of input.clicks ?? []) {
             const clicked = await view.click(name);
@@ -574,19 +587,22 @@ export class RenderChecker {
         }
 
         const report: TrialReport = {
-            status: "ok",
-            text: opened.text.slice(0, MAX_TEXT),
-            called: calledIn(opened),
-            ...(input.clicks ? { clicks } : {}),
+            ...opened,
+            ...(clicks.length > 0 ? { clicks } : {}),
             ...(input.screenshot ? { screenshot: await view.takePicture(seen.height) } : {}),
         };
         await view.close();
 
-        const problems = seen.errors.map((error) => `Error: ${error}`);
-        if (isBlank(seen)) {
-            problems.push("Nothing is visible.");
+        const isGone = isBlank(seen);
+        const problems = new Set([
+            ...(opened.problems ?? []),
+            ...seen.errors.map((error) => `Error: ${error}`),
+            ...(isGone ? ["Nothing is visible any more after the clicks."] : []),
+        ]);
+        if (problems.size === 0) {
+            return report;
         }
-        return problems.length > 0 ? { ...report, status: isBlank(seen) ? "broken" : "problems", problems } : report;
+        return { ...report, status: isGone ? "broken" : "problems", problems: [...problems] };
     }
 
     /** What the view is opened with, and what it is answered. */

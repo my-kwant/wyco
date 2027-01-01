@@ -193,13 +193,18 @@ async function author({ model, unitId, system, declarations, task, fenced }: Aut
             maxTokens: MAX_TOKENS,
         });
         const source = extractCodeBlock(res.content, fenced);
-        const srcRes = await fetch(`${DAEMON_URL}/units/source`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json", ...AUTH },
-            body: JSON.stringify({ units: { [unitId]: { source } } }),
-        });
-        const body = await srcRes.json();
-        if (srcRes.ok) {
+        const post = (route: string, body: object) =>
+            fetch(`${DAEMON_URL}${route}`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json", ...AUTH },
+                body: JSON.stringify(body),
+            });
+        let answer = await post(`/units/${unitId}/try`, { source });
+        if (answer.ok) {
+            answer = await post("/units/submit", { unit_ids: [unitId] });
+        }
+        const body = await answer.json();
+        if (answer.ok) {
             console.log(
                 `[wyco-qwen-demo] ✔ ${unitId} typechecked & bundled (${res.latencyMs}ms, ${res.tokensPerSec ?? "?"} tok/s)`,
             );

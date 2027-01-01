@@ -168,7 +168,7 @@ describe("WycoMcpFrontend stdio MCP contract (M5 + M6)", () => {
         assert.ok(toolNames.includes("wyco.get_unit"));
         assert.ok(toolNames.includes("wyco.open_unit"));
         assert.ok(toolNames.includes("wyco.plan_units"));
-        assert.ok(toolNames.includes("wyco.submit_source"));
+        assert.ok(toolNames.includes("wyco.try_unit") && toolNames.includes("wyco.submit_units"));
 
         assert.ok(toolNames.includes("wyco.collect"));
 

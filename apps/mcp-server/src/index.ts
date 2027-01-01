@@ -10,7 +10,8 @@ import {
     guideForAll,
     instructionsFor,
     PLAN_UNITS_DESCRIPTION,
-    SUBMIT_SOURCE_DESCRIPTION,
+    SUBMIT_UNITS_DESCRIPTION,
+    TRY_UNIT_DESCRIPTION,
     type DeclaredUnit,
 } from "./guidance.js";
 
@@ -36,10 +37,11 @@ export interface WycoMcpFrontendOptions {
 const COLLECT_WAIT_MS = 20_000;
 
 /**
- * What an agent sends for one unit. The code is a field of the tool itself: inside another object it
- * would have to be escaped, and small models lose track of that in every third submission.
+ * What an agent sends to try one unit. The code is a field of the tool itself: inside another object it
+ * would have to be escaped, and small models lose track of that in every third call.
  */
-const SUBMISSION_PROPERTIES = {
+const ATTEMPT_PROPERTIES = {
+    unit_id: { type: "string" },
     source: {
         type: "string",
         description: "All of the code: vanilla React TSX for a view, or vanilla RxJS TypeScript",
@@ -57,12 +59,23 @@ const SUBMISSION_PROPERTIES = {
     },
     input: {
         type: "object",
-        description: "Optional, for a view: what to open it with, matching its input",
+        description:
+            "Optional, for a view: what to open it with, matching its input. The user's view opens with the last one that you sent",
     },
     sample_data: {
         type: "object",
         description:
-            "Optional made-up values for the render check, by the ID of what the view uses: one result, or a list of values for a stream. Those arrive within moments of each other, so a chart over time needs a time for each value that doesn't come from the clock. Without it, values are made up from the schemas.",
+            "Optional made-up values to open a view with, by the ID of what the view uses: one result, or a list of values for a stream. Those arrive within moments of each other, so a chart over time needs a time for each value that doesn't come from the clock. Without it, values are made up from the schemas.",
+    },
+    clicks: {
+        type: "array",
+        items: { type: "string" },
+        maxItems: 10,
+        description: "For a view: labels of what to click on, one after the other, such as [\"Start\", \"Stop\"]",
+    },
+    screenshot: {
+        type: "boolean",
+        description: "For a view: adds a picture of it after the last click. Only if you can see images.",
     },
 };
 
@@ -76,13 +89,13 @@ const CORE_MCP_TOOLS = [
     {
         name: "wyco.list_units",
         description:
-            "Recall all approved/planned wyco units (id, purpose, runs, lifecycle, uses, input, output) so you can reuse, open, or extend existing local software across sessions. Returns metadata only (0 bytes of private runtime data).",
+            "Recall all approved/planned wyco units (id, purpose, runs, lifecycle, uses, input, output, and `draft` if it has changes that were not submitted) so you can reuse, open, or extend existing local software across sessions. Returns metadata only (0 bytes of private runtime data).",
         inputSchema: { type: "object", properties: {} },
     },
     {
         name: "wyco.get_unit",
         description:
-            "Recall a unit's manifest, source code, generated type declarations, the `guide` for writing it, and the input that a view was opened with, so you can iterate on or repair it. If wyco refused the last code it was sent, `source` is that code, and `accepted_source` the one before it. Never returns what it sent, nor its error log.",
+            "Recall a unit's manifest, source code, generated type declarations, the `guide` for writing it, and the input that a view was opened with, so you can iterate on or repair it. With `draft`, this is work that was not submitted yet, and `submitted_source` is the code before it. Never returns what it sent, nor its error log.",
         inputSchema: {
             type: "object",
             properties: {
@@ -107,45 +120,23 @@ const CORE_MCP_TOOLS = [
         },
     },
     {
-        name: "wyco.submit_source",
-        description: SUBMIT_SOURCE_DESCRIPTION,
-        inputSchema: {
-            type: "object",
-            properties: {
-                unit_id: { type: "string" },
-                ...SUBMISSION_PROPERTIES,
-                with: {
-                    type: "object",
-                    description:
-                        "Other units to change in the same step, by ID, each with its source or edits, input and sample_data",
-                    additionalProperties: { type: "object", properties: SUBMISSION_PROPERTIES },
-                },
-            },
-            required: ["unit_id"],
-        },
+        name: "wyco.try_unit",
+        description: TRY_UNIT_DESCRIPTION,
+        inputSchema: { type: "object", properties: ATTEMPT_PROPERTIES, required: ["unit_id"] },
     },
     {
-        name: "wyco.try_view",
-        description:
-            "Open the latest code of a view with made-up data and click through it, before the user does. Says for each click what the view called, with which input, and which text came or went. Nothing real is called or changed, and the user sees none of it. Also shows how an existing view looks before you change it.",
+        name: "wyco.submit_units",
+        description: SUBMIT_UNITS_DESCRIPTION,
         inputSchema: {
             type: "object",
             properties: {
-                unit_id: { type: "string" },
-                clicks: {
+                unit_ids: {
                     type: "array",
                     items: { type: "string" },
-                    maxItems: 10,
-                    description: "Labels of what to click on, one after the other, such as [\"Start\", \"Stop\"]",
+                    description: "All units to hand over together, such as [\"hot-shares\", \"home-dashboard\"]",
                 },
-                screenshot: {
-                    type: "boolean",
-                    description: "Adds a picture of the view after the last click. Only if you can see images.",
-                },
-                input: SUBMISSION_PROPERTIES.input,
-                sample_data: SUBMISSION_PROPERTIES.sample_data,
             },
-            required: ["unit_id"],
+            required: ["unit_ids"],
         },
     },
     {
@@ -236,10 +227,29 @@ type ByUnit = Record<string, Record<string, unknown>>;
 const ASK_THEN_COLLECT =
     "Ask the user to decide in the Trusted Shell, then call wyco.collect with this request_id.";
 
-const KEPT =
-    "wyco kept the refused code, so send only edits to it. If the code is right as it is, leave out source and edits, and send what was missing, such as sample_data or another unit. If you sent an input, send it again: only the code was kept.";
+/** What an agent hears about one unit that it tried. */
+interface TryAnswer extends Record<string, unknown> {
+    ok?: boolean;
+    drafts?: string[];
+    without_code?: string[];
+    view?: { screenshot?: string };
+}
 
-/** What the agent should do after submitting source, by what became of the updates. */
+/** What to do after a try. Undefined if the agent only looked at what the user has already. */
+function nextStepAfterTry({ ok, drafts, without_code: withoutCode = [] }: TryAnswer): string | undefined {
+    if (ok === false) {
+        return "Fix this, and try it again. wyco kept what you sent, so send only `edits`, or what was missing.";
+    }
+    if (!drafts) {
+        return undefined;
+    }
+    if (withoutCode.length > 0) {
+        return `The user can't see this yet. Next, send the code of ${withoutCode.join(", ")} with wyco.try_unit.`;
+    }
+    return `The user can't see this yet. Once it does all that they asked for, call wyco.submit_units with ${JSON.stringify({ unit_ids: drafts })}.`;
+}
+
+/** What to do after submitting, by what became of the updates. */
 function nextStepFor(units: ByUnit, daemonUrl: string): string {
     const waiting = Object.keys(units).filter((id) => units[id].update !== "active");
     return waiting.length > 0
@@ -526,25 +536,28 @@ export class WycoMcpFrontend {
                 return { ...body, ...guide, ...shellUrl };
             }
 
-            case "wyco.submit_source": {
-                const { unit_id: unitId, source, edits, input, sample_data, with: others } = args;
-                const own = { source, edits, input, sample_data };
-                const units = { ...(others as ByUnit), [String(unitId ?? "")]: own };
-                const body = { units, session_id: this.sessionId };
-                const res = await this.request("/units/source", body);
+            case "wyco.try_unit": {
+                const { unit_id: _, ...attempt } = args;
+                const answer = (await json(await this.request(unitRoute("/try"), attempt))) as TryAnswer;
+                const { screenshot, ...view } = answer.view ?? {};
+                const nextStep = nextStepAfterTry(answer);
+                return {
+                    ...answer,
+                    ...(answer.view ? { view } : {}),
+                    ...(nextStep ? { next_step: nextStep } : {}),
+                    screenshot,
+                };
+            }
+
+            case "wyco.submit_units": {
+                const body = { unit_ids: args.unit_ids, session_id: this.sessionId };
+                const res = await this.request("/units/submit", body);
                 const answer = await json(res);
                 if (!res.ok) {
-                    return answer.kept
-                        ? { ...answer, next_step: KEPT }
-                        : answer;
+                    return answer;
                 }
                 const nextStep = nextStepFor(answer.units as ByUnit, this.daemonUrl);
                 return { ...answer, ...shellUrl, next_step: nextStep };
-            }
-
-            case "wyco.try_view": {
-                const { unit_id: _, ...trial } = args;
-                return json(await this.request(unitRoute("/try"), trial));
             }
 
             case "wyco.open_unit":

@@ -23,6 +23,20 @@ M8 was added to 1.0 on 2026-12-27, after using the first apps that agents built 
 
 M7 comes first because the rest depend on it. An application can only be trusted with private data (M8) if an agent cannot quietly replace the code that reads it, and a template can only be reused (M9) if there is one known version to share.
 
+## Remodel: agents work on a draft, and hand it over when it is done (2027-01-01)
+
+An agent used to submit an app first, and try it after that. A new app was waiting for your approval before its agent had pressed a button, and a small change was live in the tile you had open before anyone had looked at it. Now it is the other way round.
+
+- **An agent tries its code as often as it needs,** with `wyco.try_unit`. It sends code or edits and names what to click on, and hears in one answer whether the code builds, what the view shows and what each click did. That takes the place of `wyco.try_view`.
+- **You aren't asked, and nothing of yours changes, until it submits.** The list of apps marks a unit that has never been submitted as a draft.
+- **You get exactly what was tried.** `wyco.submit_units` takes the names of units and no code. An app and the program behind it still come as one question.
+- **All of the work is kept,** also code that doesn't work yet, and across a restart.
+- **If you decline an update, the agent goes on from the version that you use,** and not from the one you turned down.
+
+**If you wrote your own client for the API:** `POST /units/source` is gone. Send the code of each unit to `POST /units/:id/try`, and then all of their names to `POST /units/submit`.
+
+**No way back:** an older wyco can't read the drafts that this one saves.
+
 ## Remodel: an action says when it asks, and you choose what agents may do (2027-01-01)
 
 A wrong button on the TV remote annoys nobody, but wyco treated it like any other change and asked. The only way around that was to say that the button changes nothing, which isn't true. Now whether something acts and when it asks are two things.

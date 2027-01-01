@@ -17,7 +17,7 @@ import {
     findBrowser,
     sampleFor,
 } from "../../dist/exports.js";
-import { environmentOf, program, view } from "../helpers.ts";
+import { environmentOf, postCode, program, view } from "../helpers.ts";
 
 const needsBrowser = { skip: !findBrowser() && "Chrome is not installed", concurrency: 3 };
 
@@ -376,11 +376,13 @@ describe("M6.7: no real data", () => {
             return { status: res.status, body: (await res.json()) as Record<string, any> };
         };
 
-        return { post, gate, calls: () => calls };
+        /** Sends the code of the view and submits it. */
+        const send = (source: string, more: object = {}) => postCode(post, { board: { source, ...more } });
+
+        return { post, send, gate, calls: () => calls };
     }
 
     const plan = { units: { board: view({ "t.read": { tier: "basic" }, "t.feed": { tier: "basic" } }, { input: ROWS }) } };
-    const send = (source: string, more: object = {}) => ({ units: { board: { source, ...more } } });
     const source = `
 import { useEffect, useState } from "react";
 import { feed, read } from "@wyco/t";
@@ -402,13 +404,13 @@ export default function V(p: Input) {
 }`;
 
     it("checks a submitted view without calling a source or using saved input", needsBrowser, async () => {
-        const { post, gate, calls } = setup(new RenderChecker());
+        const { post, send, gate, calls } = setup(new RenderChecker());
         assert.equal((await post("/units/plan", plan)).status, 200);
 
         const saved = gate.updateInput({ unitId: "board", input: { rows: [{ name: SECRET }] }, by: USER });
         assert.equal(saved.status, "ok");
 
-        const { body } = await post("/units/source", send(source));
+        const { body } = await send(source);
         assert.equal(body.units.board.render.status, "ok", JSON.stringify(body));
         assert.deepEqual(body.units.board.render.called.sort(), ["t.feed", "t.read"]);
         // Only the fields of the granted tier are made up
@@ -418,23 +420,23 @@ export default function V(p: Input) {
     });
 
     it("uses the agent's sample data, and rejects samples that don't fit", needsBrowser, async () => {
-        const { post, calls } = setup(new RenderChecker());
+        const { post, send, calls } = setup(new RenderChecker());
         await post("/units/plan", plan);
-        const good = await post(
-            "/units/source",
-            send(source, {
-                sample_data: { "t.read": { title: "Mine" }, "t.feed": [{ title: "First" }, { title: "Last" }] },
-            }),
-        );
+        const good = await send(source, {
+            sample_data: { "t.read": { title: "Mine" }, "t.feed": [{ title: "First" }, { title: "Last" }] },
+        });
         assert.match(good.body.units.board.render.text, /^\{"title":"Mine"\}\nLast/);
 
-        const bad = await post(
-            "/units/source",
-            send(source, { sample_data: { "t.read": { title: 5 }, "t.feed": { title: "x" }, "t.other": 1 } }),
-        );
+        // A single value for a stream can only mean that it sends just that
+        const single = await send(source, { sample_data: { "t.feed": { title: "Only" } } });
+        assert.match(single.body.units.board.render.text, /\nOnly/);
+
+        const bad = await send(source, {
+            sample_data: { "t.read": { title: 5 }, "t.feed": { title: 6 }, "t.other": 1 },
+        });
         assert.equal(bad.status, 400);
         assert.equal(bad.body.diagnostics.board.length, 3);
-        assert.equal((await post("/units/source", send(source, { sample_data: "x" }))).status, 400);
+        assert.equal((await post("/units/board/try", { source, sample_data: "x" })).status, 400);
         assert.equal(calls(), 0);
     });
 
@@ -444,10 +446,10 @@ export default function V(p: Input) {
             ["/nonexistent/chrome", /did not start/],
             [process.execPath, /did not start/],
         ] as const) {
-            const { post } = setup(new RenderChecker(() => browser));
+            const { post, send } = setup(new RenderChecker(() => browser));
             await post("/units/plan", plan);
 
-            const { body } = await post("/units/source", send(source));
+            const { body } = await send(source);
             assert.equal(body.ok, true);
             assert.equal(body.units.board.render.status, "not_checked");
             assert.match(body.units.board.render.reason, reason);
@@ -465,12 +467,11 @@ export default function V(p: Input) {
             { mode: 0o755 },
         );
 
-        const { post } = setup(new RenderChecker(() => slow));
+        const { post, gate } = setup(new RenderChecker(() => slow));
         await post("/units/plan", { units: { board: view() } });
-        const { status, body } = await post(
-            "/units/source",
-            send(`export default function V() { for (;;) {} return <p>x</p>; }`),
-        );
+        // The browser is slow only the second time, so the code isn't tried before
+        gate.changeDraft("board", { source: `export default function V() { for (;;) {} return <p>x</p>; }` });
+        const { status, body } = await post("/units/submit", { unit_ids: ["board"] });
         assert.equal(status, 200, JSON.stringify(body));
         assert.equal(body.units.board.render.status, "not_checked");
         assert.match(body.units.board.render.reason, /too busy/);
@@ -478,11 +479,11 @@ export default function V(p: Input) {
 
     it("starts a new browser when the last one has died", needsBrowser, async () => {
         const checker = new RenderChecker();
-        const { post } = setup(checker);
+        const { post, send } = setup(checker);
         await post("/units/plan", plan);
 
         for (let i = 0; i < 2; i++) {
-            const { body } = await post("/units/source", send(source));
+            const { body } = await send(source);
             assert.equal(body.units.board.render.status, "ok", JSON.stringify(body.units.board.render));
 
             const { browser } = checker as unknown as { browser: Promise<{ kill(): Promise<void> }> };

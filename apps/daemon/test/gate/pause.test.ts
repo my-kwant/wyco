@@ -18,7 +18,7 @@ import {
     parseWycoYaml,
     type WorkerSupervisor,
 } from "../../dist/exports.js";
-import { environmentOf, openPage, program, view, type Units } from "../helpers.ts";
+import { environmentOf, openPage, program, sendCode, view, type Units } from "../helpers.ts";
 
 type Changes = Record<string, Partial<CapabilityDescriptor> | null>;
 
@@ -101,7 +101,7 @@ function start(stateDir: string, changes: Changes = {}, yaml = "", sources = ["n
             id,
             { source: code[id] ?? (runs === "screen" ? VIEW : PROGRAM) },
         ]);
-        return queue.submit({ actor: "agent", actor_id: "codex" }, Object.fromEntries(sources));
+        return sendCode(queue, { actor: "agent", actor_id: "codex" }, Object.fromEntries(sources));
     };
     return {
         gate,
@@ -389,7 +389,7 @@ export default function View() { return <button onClick={() => fan().subscribe()
         const world = setup(t);
         changeOnceBuilt(t, world, { "nas.shares": null });
         await assert.rejects(world.submit({ board: board() }), isStale);
-        const { response } = await world.queue.submit({ actor: "agent", actor_id: "codex" }, { board: { source: VIEW } });
+        const { response } = await sendCode(world.queue, { actor: "agent", actor_id: "codex" }, { board: { source: VIEW } });
         assert.match(JSON.stringify(response), /nas\.shares.* is not registered/);
     });
 

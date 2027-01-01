@@ -11,6 +11,8 @@ export interface EpisodeResult extends Omit<Conversation, "messages">, Episode {
     problem?: string;
     /** The agent stopped without a view or an answer, so the user had to say `ENCOURAGEMENT`. */
     neededReply: boolean;
+    /** What the agent left as a draft in the end, so that the user doesn't have it. */
+    unsubmitted: string[];
     /** Words from the private data that reached the model. */
     leaked: string[];
     /** All that the user was asked. */
@@ -73,6 +75,7 @@ export async function runEpisode(
             task: task.id,
             ...(problem ? { problem } : {}),
             neededReply,
+            unsubmitted: gate.listUnits().flatMap(({ id, draft }) => (draft ? [id] : [])),
             leaked: leakedWords(conversation.messages),
             questions: user.questions,
             ms: Math.round(performance.now() - start),

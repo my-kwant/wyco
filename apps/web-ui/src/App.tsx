@@ -12,7 +12,7 @@ import {
     setUnasked,
     startUnit,
     stopUnit,
-    submitSources,
+    submitUnits,
     type UnitSummary,
     type ViewBundle,
 } from "./api.js";
@@ -36,7 +36,7 @@ import { UnitPanel } from "./components/UnitPanel.js";
 import { WindowNote } from "./components/WindowNote.js";
 import { riskLine, riskyActions } from "./agentActions.js";
 import { DEMOS, mainUnitOf, type Demo } from "./demos.js";
-import { deviceQuestions, mainOf, reviewsOf, shownDevices, stopOf, withUnits } from "./describe.js";
+import { deviceQuestions, isOnlyDraft, mainOf, reviewsOf, shownDevices, stopOf, withUnits } from "./describe.js";
 import { useDaemon } from "./useDaemon.js";
 import { usePersisted } from "./usePersisted.js";
 
@@ -504,7 +504,7 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
         const ids = Object.keys(demo);
         try {
             await planUnits(Object.fromEntries(ids.map((id) => [id, demo[id]!.manifest])));
-            await submitSources(Object.fromEntries(ids.map((id) => [id, { source: demo[id]!.source }])));
+            await submitUnits(Object.fromEntries(ids.map((id) => [id, demo[id]!.source])));
             await refresh();
             const added = reviewsOf(await fetchUnits()).find((r) => r.some(({ id }) => ids.includes(id)));
             // The user may have opened another panel in the meantime
@@ -548,6 +548,7 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
                                     onClick={() => openUnit(unit)}
                                 >
                                     <span className="unit-name">{title}</span>
+                                    {isOnlyDraft(unit) && <span className="faint">Draft</span>}
                                     {isPaused && <span className="stopped">Paused</span>}
                                     {isBlocked && <span className="bad">Blocked</span>}
                                     {!isPaused && !isBlocked && unit.problems > 0 && <span className="bad">Problem</span>}

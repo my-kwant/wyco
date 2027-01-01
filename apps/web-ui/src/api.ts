@@ -292,11 +292,18 @@ export async function planUnits(units: Record<string, UnitManifest>): Promise<vo
     }
 }
 
-export async function submitSources(units: Record<string, { source: string }>): Promise<void> {
-    const res = await postJson("/units/source", { units });
-    if (!res.ok) {
-        throw new Error(await res.text());
+/** Sends the code of units that are planned, and submits all of them together. */
+export async function submitUnits(sources: Record<string, string>): Promise<void> {
+    const send = async (route: string, body: object) => {
+        const res = await postJson(route, body);
+        if (!res.ok) {
+            throw new Error(await res.text());
+        }
+    };
+    for (const [id, source] of Object.entries(sources)) {
+        await send(`/units/${encodeURIComponent(id)}/try`, { source });
     }
+    await send("/units/submit", { unit_ids: Object.keys(sources) });
 }
 
 /** What only one app at a time may change, such as a light. */

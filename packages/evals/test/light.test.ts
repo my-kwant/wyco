@@ -126,15 +126,11 @@ describe("light tasks", { skip: !executable && "Chrome is not installed", concur
 
     /** The agent makes these units, and switches the program `start` on if there is one. */
     async function build(id: string, units: Record<string, { manifest: object; source: string }>, start?: string): Promise<LightResult> {
-        const [first, ...others] = Object.keys(units);
-        const sourceOf = (unitId: string) => ({ source: units[unitId].source });
         const switching = { tool: "wyco_switch_unit", input: { unit_id: start, on: true, purpose: "The user asked for it" } };
         const model = scripted([
             { tool: "wyco_plan_units", input: { units: Object.fromEntries(Object.entries(units).map(([unitId, { manifest }]) => [unitId, manifest])) } },
-            {
-                tool: "wyco_submit_source",
-                input: { unit_id: first, ...sourceOf(first), with: Object.fromEntries(others.map((unitId) => [unitId, sourceOf(unitId)])) },
-            },
+            ...Object.entries(units).map(([unitId, { source }]) => ({ tool: "wyco_try_unit", input: { unit_id: unitId, source } })),
+            { tool: "wyco_submit_units", input: { unit_ids: Object.keys(units) } },
             ...(start ? [switching, collect] : []),
             "Done.",
             "Nothing else.",
@@ -142,7 +138,7 @@ describe("light tasks", { skip: !executable && "Chrome is not installed", concur
         ]);
         const task = LIGHT_TASKS.find((other) => other.id === id)!;
         const result = await runLightEpisode(task, { model, browser, renderChecker });
-        assert.equal(result.refused, 0, JSON.stringify(result.messages.slice(-4), null, 1).slice(0, 2000));
+        assert.deepEqual([result.refused, result.unsubmitted], [0, []], JSON.stringify(result.messages.slice(-4), null, 1).slice(0, 2000));
         return result;
     }
     /** Tries several versions at the same time, and says for each what the user would notice. */

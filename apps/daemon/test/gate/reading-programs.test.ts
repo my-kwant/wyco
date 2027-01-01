@@ -38,7 +38,7 @@ function setup(units: Units = {}) {
         return heard;
     };
     /** What the code of a unit could call, as its agent reads it. */
-    const declarationsOf = (unitId: string) => generateDeclarations(gate.getUnit(unitId)!.plannedAccess!);
+    const declarationsOf = (unitId: string) => generateDeclarations(gate.getUnit(unitId)!.latestAccess!);
     return { gate, control, sent, started, follow, declarationsOf };
 }
 

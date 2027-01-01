@@ -35,6 +35,23 @@ export function usedFirst(unitIds: Iterable<string>, usesOf: UsesOf): string[] {
     return sorted;
 }
 
+/** A unit, and all others of these that it uses or that use it. Each after those that it uses. */
+export function connectedTo(unitId: string, units: ReadonlyMap<string, UnitManifest>): string[] {
+    const usesOf = (id: string) => Object.keys(units.get(id)?.uses ?? {});
+    const found = new Set<string>();
+    const add = (id: string) => {
+        if (!units.has(id) || found.has(id)) {
+            return;
+        }
+        found.add(id);
+        usesOf(id).forEach(add);
+        [...units.keys()].filter((other) => usesOf(other).includes(id)).forEach(add);
+    };
+    add(unitId);
+    // Sorted, so that it is the same for each of them
+    return usedFirst([...found].sort(), usesOf);
+}
+
 /** The way from a unit back to itself, or null if there is none. */
 function circleFrom(unitId: string, usesOf: UsesOf): string[] | null {
     const visited = new Set<string>();
