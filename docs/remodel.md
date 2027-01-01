@@ -1031,7 +1031,7 @@ The user's idea was that an agent declares whether an app reads or writes: readi
 
 **What the plan didn't say**
 
-* **Apps that counted on the old way pause.** Following a program that can change something used to start it, and their code still expects that. They pause until an update says which of the two they want. The same happens if a program changes nothing at first, and an update of it does.
+* **Apps that counted on the old way only read from now on.** Following a program that can change something used to start it. wyco builds such an app again by itself, and it goes on without a question, because it can do less than before. It pauses only if its code can't handle the `null` of a program that is off. To start the program again, it needs an update with `"start": true`. The same happens if a program changes nothing at first, and an update of it does.
 * **A program that ends by itself is off,** also if it crashed. Its last value used to stay, and would have looked as if it still ran.
 * **A program without `start` can still be read on purpose.** `"start": false` works for one that changes nothing, for a view that should show it without keeping it running.
 

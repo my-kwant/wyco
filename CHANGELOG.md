@@ -48,7 +48,7 @@ An app that showed how your game mode was doing also started it, just by being o
 - **Apps hear when they lose the light.** So an app no longer has to say that its mode is on while another app has the light. Agents are told how to show that.
 - **An agent that calls a mode only reads it too.** To start it, there is `wyco.switch_unit`, and wyco asks you.
 
-**What you may notice:** an app that used to start a mode by showing it pauses, and says why. Ask an agent to update it. The mode itself goes on working, and so does any app that only changes the light.
+**What you may notice:** an app that used to start a mode by showing it now only shows it. Ask an agent for a button if it should start the mode again. If its code doesn't expect that the mode can be off, it pauses and says why. The mode itself goes on working, and so does any app that only changes the light.
 
 ## wyco tells you when it blocks an app in the background (2026-12-31)
 

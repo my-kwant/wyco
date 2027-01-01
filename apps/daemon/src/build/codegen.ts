@@ -232,7 +232,7 @@ function behaviourOf(use: CapabilityUse, runs: UnitManifest["runs"], device?: Ch
         return [device ? `${once} To say whether what you set is still on, use inControl() instead.` : once];
     }
     if (device && isAction(use) && runs === "background") {
-        return [`${device.name} goes back to how it was once you end, so don't put it back yourself.`];
+        return [`Once you end, ${device.name} goes back to how it was, so don't put it back yourself.`];
     }
     return [];
 }

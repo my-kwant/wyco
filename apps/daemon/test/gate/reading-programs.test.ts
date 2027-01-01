@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { startId } from "@wyco/core/shell";
 import { BehaviorSubject, NEVER, defer, of } from "rxjs";
-import { DaemonAuth, WycoGate, createDaemonApp, generateDeclarations } from "../../dist/exports.js";
+import { DaemonAuth, SubmissionQueue, WycoGate, createDaemonApp, generateDeclarations } from "../../dist/exports.js";
 import { TEXT, connectLight, install, program, runner, submit, view, type Units } from "../helpers.ts";
 
 const LIGHT = { "lighting.color": {} };
@@ -163,6 +163,39 @@ describe("What the user decides about starting a program", () => {
         // And goes on reading it, whatever the program can do later
         install(gate, { watch: program({ "lighting.state": {} }) });
         assert.deepEqual(pausedBy("board"), []);
+    });
+});
+
+describe("An app from before its program could change something", () => {
+    /** Shows what the program sends, and wyco builds it again once the program changes the light. */
+    async function renewed(show: string) {
+        const source = `
+import { useEffect, useState } from "react";
+import { watch } from "@wyco/units";
+export default function View() {
+    const [text, setText] = useState("");
+    useEffect(() => { const sub = watch().subscribe((sent) => setText(${show})); return () => sub.unsubscribe(); }, []);
+    return <p>{text}</p>;
+}`;
+        const made = setup();
+        install(made.gate, { board: view({ watch: {} }) }, source);
+        install(made.gate, { watch: program({ "lighting.state": {}, ...LIGHT }) });
+        const { slot } = made.gate.getUnit("board")!;
+        assert.equal(slot.pausedBy.length, 1);
+        await new SubmissionQueue(made.gate).renewAll();
+        return { ...made, slot };
+    }
+
+    it("goes on by itself and only reads, if its code can handle that the program is off", async () => {
+        const { slot, started, follow } = await renewed('sent?.text ?? "off"');
+        assert.deepEqual([slot.pausedBy, slot.waiting], [[], null]);
+        assert.deepEqual([follow("board", "watch"), started], [[null], []]);
+        assert.equal(follow("board", startId("watch")), "FORBIDDEN_CAPABILITY");
+    });
+
+    it("stays paused otherwise", async () => {
+        const { slot } = await renewed("sent.text");
+        assert.deepEqual([slot.pausedBy.length, slot.waiting], [1, null]);
     });
 });
 
