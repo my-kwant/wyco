@@ -41,7 +41,6 @@ function open(stateDir: string) {
                 description: "",
                 shape: "request",
                 labels: [],
-                effect: "none",
                 input_schema: { type: "object", properties: { to: { type: "string" } }, additionalProperties: false },
                 output_schema: { type: "array", items: { type: "string" } },
                 tiers: { count: { reduce: "count" }, full: { reduce: "full" } },
@@ -55,7 +54,7 @@ function open(stateDir: string) {
     register("mail.read", {}, read);
     register("mail.private", { labels: ["sensitive"] }, read);
     register("mail.watch", { shape: "stream" }, read);
-    register("mail.send", { effect: "destructive" }, async () => {
+    register("mail.send", { shape: "action", asks_when: "always" }, async () => {
         throw new Error(SECRET);
     });
     gate.hydrateFromStore();

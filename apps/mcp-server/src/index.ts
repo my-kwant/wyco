@@ -70,7 +70,7 @@ const CORE_MCP_TOOLS = [
     {
         name: "wyco.catalogue",
         description:
-            "List all wyco-governed capability schemas (including sensitive, mutating, and destructive capabilities) plus boundary attestation. Returns schemas ONLY (0 bytes of user data).",
+            "List all wyco-governed capability schemas (including those with private data, and actions) plus boundary attestation. Returns schemas ONLY (0 bytes of user data).",
         inputSchema: { type: "object", properties: {} },
     },
     {
@@ -164,7 +164,7 @@ const CORE_MCP_TOOLS = [
     {
         name: "wyco.switch_unit",
         description:
-            "Switch an approved background unit on, so that it goes on without a view, or off. One that changes a device such as the light gets it at once, so don't switch off another one first. If one that is on waits for the device, switch it on again. The user decides about each switch: status 'awaiting_approval' comes with a request_id for wyco.collect, which answers 'released' once it is switched. They can let agents do this without asking for a while, with \"Let agents start apps\" at the bottom left of the shell. A unit that takes an input or gives a single answer has no switch: call it with wyco.invoke.",
+            "Switch an approved background unit on, so that it goes on without a view, or off. One that changes a device such as the light gets it at once, so don't switch off another one first. If one that is on waits for the device, switch it on again. Switching one on asks the user first, unless you could do all that it does without asking yourself, and switching one off asks too: status 'awaiting_approval' comes with a request_id for wyco.collect, which answers 'released' once it is switched. The user sets on the page \"Agents\" of the shell what needs no question. A unit that takes an input or gives a single answer has no switch: call it with wyco.invoke.",
         inputSchema: {
             type: "object",
             properties: {
@@ -178,7 +178,7 @@ const CORE_MCP_TOOLS = [
     {
         name: "wyco.invoke",
         description:
-            "Invoke a governed capability, or an approved background unit that has an output, directly with explicit disclosure tier and purpose. Sensitive results, external calls and calls with side effects return status 'awaiting_approval' and a request_id: the user decides in the Trusted Shell, then you fetch the outcome with wyco.collect. Use channel='view_only' to send a read-only result straight to the user's /view/json inspector (0 bytes returned to agent). For an answer from `sensitive` data, build a view that shows it instead: the user gets it without having to let you see the data.",
+            "Invoke a governed capability, or an approved background unit that has an output, directly with explicit disclosure tier and purpose. Sensitive results, external calls and actions whose `asks_when` isn't `never` return status 'awaiting_approval' and a request_id, unless the user lets agents go ahead: they decide in the Trusted Shell, then you fetch the outcome with wyco.collect. ACCESS_DENIED means that the user doesn't want agents to do this, so don't look for another way. Use channel='view_only' to send a read-only result straight to the user's /view/json inspector (0 bytes returned to agent). For an answer from `sensitive` data, build a view that shows it instead: the user gets it without having to let you see the data.",
         inputSchema: {
             type: "object",
             properties: {
@@ -209,7 +209,7 @@ const CORE_MCP_TOOLS = [
 
 export function isDirectlyExposableCapability(cap: CapabilityDescriptor): boolean {
     return (
-        cap.effect === "none" &&
+        cap.shape !== "action" &&
         // What wyco offers itself is for the code of units
         cap.server_id !== "core" &&
         !cap.labels.includes("sensitive") &&

@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { AskReason, CapabilityLabel, JsonSchema, UnitManifest } from "@wyco/core";
 import { runsPerCall } from "@wyco/core/shell";
-import type { CapabilityRegistry, SharedProgram } from "../sources/registry.js";
+import { CORE, type CapabilityRegistry, type SharedProgram } from "../sources/registry.js";
 import { confirmationFor, reasonsToAsk } from "./difc.js";
 import { normalTier, type CapabilityUse, type Environment } from "./environments.js";
 
@@ -21,20 +21,21 @@ export interface ApprovedUse extends CapabilityUse {
  * they apply to every unit, in either direction. What the source says today does not count.
  */
 function approvedUse(use: CapabilityUse, registry: CapabilityRegistry): ApprovedUse {
-    const { labels, effect, tiers, inputConstraints } = registry.settingsFor(
+    const { labels, tiers, inputConstraints, ...behaviour } = registry.settingsFor(
         use,
         use.assumed ?? use,
         use.declared,
     );
     const { user: _, ...limits } = use.input_limits;
+    const { asks_when: _before, ...approved } = use;
     const current = registry.get(use.id)?.descriptor;
     // A tier that the user no longer defines goes on showing what was approved
     const shows = normalTier(tiers[use.tier] ?? use.declared.shows ?? use.shows);
 
     return {
-        ...use,
+        ...approved,
+        ...behaviour,
         labels: [...labels].sort(),
-        effect,
         shows,
         // Says nothing about a tier that the user has given another meaning since
         output_schema: isDeepStrictEqual(shows, use.shows) ? use.output_schema : {},
@@ -97,10 +98,15 @@ export function callsOf(
     });
 }
 
+/** Whether a use changes something. A message to the user is an action too, but changes nothing for the others. */
+export function isChange({ shape, source }: CapabilityUse): boolean {
+    return shape === "action" && source !== CORE;
+}
+
 /** What can change once a unit runs: by itself, and in all that it starts. One entry for each capability. */
 export function changesOf(unit: RecordedUnit, registry: CapabilityRegistry, findUnit: FindUnit): CapabilityUse[] {
     const uses = callsOf(unit, registry, findUnit).map(({ use }) => use);
-    const changes = uses.filter(({ effect }) => effect !== "none");
+    const changes = uses.filter(isChange);
     return [...new Map(changes.map((use) => [use.id, use])).values()];
 }
 

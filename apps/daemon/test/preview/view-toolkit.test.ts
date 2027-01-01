@@ -347,7 +347,6 @@ describe("M6.7: no real data", () => {
                     description: id,
                     shape,
                     labels: ["sensitive"],
-                    effect: "none",
                     input_schema: { type: "object", properties: {} },
                     output_schema: {
                         type: "object",

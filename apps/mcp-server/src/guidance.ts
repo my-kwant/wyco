@@ -72,7 +72,7 @@ In uses:
 - input_constraints: a JSON Schema for the whole input, such as { properties: { targetTempC: { maximum: 60 } } }. Fields you leave out stay as they are.
 - confirm: 'per_invocation' or 'typed_confirm', to ask the user where wyco would not.
 
-wyco itself asks the user before every destructive call, before every call with an effect if the unit can read \`untrusted\` output, and before every \`external\` call if it can read \`sensitive\` output. What a unit gets from another, as output or as input, counts as everything that the other can read. In the background, wyco can only ask during a run for a view. Elsewhere a call that asks fails, so make it from the view. Only the user can switch such a question off for a unit, in the shell.`;
+wyco itself asks the user before every action whose \`asks_when\` is \`always\`, before a \`tainted\` one if the unit can read \`untrusted\` output, and before every \`external\` call if it can read \`sensitive\` output. What a unit gets from another, as output or as input, counts as everything that the other can read. In the background, wyco can only ask during a run for a view. Elsewhere a call that asks fails, so make it from the view. Only the user can switch such a question off for a unit, in the shell.`;
 
 export const SUBMIT_SOURCE_DESCRIPTION = `Submit the source of a planned unit. Write it against the declarations and the \`guide\` from wyco.plan_units or wyco.get_unit. If the unit has code already, send only \`edits\` to it.
 
@@ -95,7 +95,7 @@ If it shows \`paused_by\`, something that the unit uses changed, and the unit ha
 const BACKGROUND_GUIDE = [
     "If the Observable errors or completes, the program ends, so handle failures inside it with retry or catchError.",
     "Import only from rxjs and the @wyco modules in the declarations. There is no network, file system or DOM. For anything periodic use timer or interval from rxjs.",
-    "Capabilities that read return an Observable, which makes the call when it is subscribed to. Those with an effect return a Promise.",
+    "Capabilities that read return an Observable, which makes the call when it is subscribed to. Actions return a Promise.",
     "Every value you send is checked against the output of the manifest. One that does not fit is dropped, and only the user is told.",
 ];
 

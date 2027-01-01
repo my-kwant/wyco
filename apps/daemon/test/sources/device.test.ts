@@ -15,7 +15,7 @@ async function until(isDone: () => boolean, what: string, ms = 8000): Promise<vo
 /** A source whose device forgets nothing, because it is a file, and which can end by itself. */
 const FRAGILE = (file: string) => `
 import fs from "node:fs";
-import { control, createServer, fire } from ${JSON.stringify(import.meta.resolve("@wyco/sdk"))};
+import { action, control, createServer } from ${JSON.stringify(import.meta.resolve("@wyco/sdk"))};
 import { z } from ${JSON.stringify(import.meta.resolve("zod"))};
 const file = ${JSON.stringify(file)};
 const lamp = createServer("lamp", { description: "" });
@@ -25,11 +25,11 @@ lamp.register(control({
     save: async () => fs.readFileSync(file, "utf8"),
     restore: async (_, saved) => fs.writeFileSync(file, saved),
 }));
-lamp.register(fire("set", {
-    description: "", effect: "mutating", input: z.object({ to: z.string() }),
+lamp.register(action("set", {
+    description: "", input: z.object({ to: z.string() }),
     handler: (_, { to }) => fs.writeFileSync(file, to),
 }));
-lamp.register(fire("crash", { description: "", effect: "mutating", handler: () => process.exit(1) }));
+lamp.register(action("crash", { description: "", handler: () => process.exit(1) }));
 await lamp.serve();`;
 
 /** wyco with the lamp, which is white, and a unit that may set it. */

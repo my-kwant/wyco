@@ -36,7 +36,7 @@ Two things follow from this picture:
 | `apps/web-ui` | 5,590 | The shell: approvals, questions, tiles, history |
 | `apps/mcp-server` | 753 | Turns agents' MCP calls into HTTP calls, and starts the daemon if needed |
 | `packages/core` | 779 | Shared types, wire frames, the sandbox document, the guide for writing views |
-| `packages/sdk` | 730 | For writing sources: `request`, `stream`, `fire`, `control` |
+| `packages/sdk` | 730 | For writing sources: `request`, `stream`, `action`, `control` |
 | `packages/evals` | 4,755 | Measures how well models write units, and whether private data stays private |
 
 ## 2. The ideas
@@ -46,13 +46,13 @@ Two things follow from this picture:
 | Idea | What it is | Who sets it |
 | --- | --- | --- |
 | **Source** | An MCP server listed in `wyco.yaml`, running as its own process | You |
-| **Capability** | One thing that can be called: shape, labels, effect, schemas, tiers ([core/capability.ts:35](../packages/core/src/capability.ts#L35)). Most belong to a source. An approved unit with an output is one too, and then `units` is its source ([environments.ts:299](../apps/daemon/src/gate/environments.ts#L299)) | The source, and your overrides in `wyco.yaml` |
-| **Shape** | `request`, `stream` or `fire` | The source |
+| **Capability** | One thing that can be called: shape, labels, `asks_when`, schemas, tiers ([core/capability.ts:35](../packages/core/src/capability.ts#L35)). Most belong to a source. An approved unit with an output is one too, and then `units` is its source ([environments.ts:299](../apps/daemon/src/gate/environments.ts#L299)) | The source, and your overrides in `wyco.yaml` |
+| **Shape** | `request` reads one value, `stream` reads many, and `action` does something | The source, and your overrides |
 | **Labels** | `sensitive`, `untrusted`, `external` | The source, or wyco's cautious guess for other MCP servers. `private` in `wyco.yaml` answers for a whole source whether it is `sensitive`. For a unit, wyco works them out from all that it can read |
-| **Effect** | `none`, `mutating`, `destructive` | Same. Using a unit has none: what the unit itself calls is decided there |
+| **When it asks** | `never`, `tainted` or `always`, and only for an `action` | Same. Using a unit asks nothing by itself: what the unit calls is decided there |
 | **Tier** | How much of an output is passed on: a list of fields, or `exists`, `count`, `full` | The source, and your overrides. A unit has only `full` |
 
-A capability is an **action** if it is a `fire`, or a `request` with an effect. Actions run once and to their end. Everything else can be cancelled.
+An **action** runs once and to its end. Everything else can be cancelled.
 
 ### What an agent builds
 
@@ -72,7 +72,7 @@ A capability is an **action** if it is a `fire`, or a `request` with an effect. 
 | Idea | What it is |
 | --- | --- |
 | **Revision** | One complete version of a unit: manifest, source and built code, with a digest. Never changes ([revisions.ts:80](../apps/daemon/src/units/revisions.ts#L80)) |
-| **Environment** | What a revision could use when it was saved, and what each capability meant: labels, effect, the fields its tier passes on, limits, and what its calls ask and why ([environments.ts:65](../apps/daemon/src/gate/environments.ts#L65)). Units can share one. Builds, the approval screen and calls go by it |
+| **Environment** | What a revision could use when it was saved, and what each capability meant: shape, labels, `asks_when`, the fields its tier passes on, limits, and what its calls ask and why ([environments.ts:65](../apps/daemon/src/gate/environments.ts#L65)). Units can share one. Builds, the approval screen and calls go by it |
 | **Installation** | One installed unit: which revision is active, which waits, and what was decided ([revisions.ts:32](../apps/daemon/src/units/revisions.ts#L32)) |
 | **Slot** | The live view of an installation: `active$`, `waiting$` and `current$`, the version in use ([slots.ts:41](../apps/daemon/src/units/slots.ts#L41)) |
 
@@ -160,14 +160,14 @@ Each value that a program sends is checked against its output schema, wrapped in
 | --- | --- | --- |
 | Which routes may this caller use? | ([auth.ts:116](../apps/daemon/src/http/auth.ts#L116)) | Shell cookie or agent token |
 | Does this update need you? | ([escalation.ts:99](../apps/daemon/src/gate/escalation.ts#L99)) | Two manifests, and the saved environments of both |
-| Does this call need you? | ([difc.ts:30](../apps/daemon/src/gate/difc.ts#L30)) | Its labels and effect, `confirm`, and the labels of all that the caller can read. For a unit the approved ones ([access.ts:54](../apps/daemon/src/gate/access.ts#L54)), and for an agent all of them |
-| May an agent call this at all, and get the result? | ([difc.ts:64](../apps/daemon/src/gate/difc.ts#L64)) | Labels, effect, `agent_access` in `wyco.yaml` |
-| Does an agent's switch of a program need you? | `gate/agent-switching.ts` | Whether you let agents do it without asking, and until when |
-| Does a new input need you? | ([gate.ts:618](../apps/daemon/src/gate/gate.ts#L618)) | Whether the unit, or one that it passes input to, has anything external or with an effect |
+| Does this call need you? | ([difc.ts:30](../apps/daemon/src/gate/difc.ts#L30)) | Its labels and `asks_when`, `confirm`, and the labels of all that the caller can read. For a unit the approved ones ([access.ts:54](../apps/daemon/src/gate/access.ts#L54)), and for an agent all of them |
+| May an agent call this at all, and get the result? | ([difc.ts:64](../apps/daemon/src/gate/difc.ts#L64)) | Labels, `asks_when`, what you chose on the page "Agents" (`gate/agent-permissions.ts`), and `agent_access: deny` in `wyco.yaml` |
+| Does an agent's switch of a program need you? | `gate/agent-switching.ts` | What the program changes, and whether agents may do that themselves. Or what you chose for it on the page "Agents" |
+| Does a new input need you? | ([gate.ts:618](../apps/daemon/src/gate/gate.ts#L618)) | Whether the agent may do itself, for good, what the unit and those that it passes input to can do |
 | How much of the output is passed on? | ([projector.ts:68](../apps/daemon/src/gate/projector.ts#L68)) | The tier, as it was approved |
 | Is the input allowed? | ([calls.ts:266](../apps/daemon/src/gate/calls.ts#L266)) | The approved schema, your limits, the unit's own limits, and the source's schema now |
 | May this app change the device now? | `control.ts`, asked in `start` of `calls.ts` | Which run has it, what that uses, what the user pressed or answered, and whether they locked the device |
-| Is a capability offered to agents as a tool of its own? | ([mcp/index.ts:151](../apps/mcp-server/src/index.ts#L151)) | Labels and effect |
+| Is a capability offered to agents as a tool of its own? | ([mcp/index.ts:151](../apps/mcp-server/src/index.ts#L151)) | Shape and labels |
 
 ## 5. What is kept
 
@@ -178,6 +178,7 @@ Each value that a program sends is checked against its output schema, wrapped in
 | `units/<unit>/revisions/<id>/` | Each revision and who sent it, until you remove the unit |
 | `environments/<id>.json` | Each environment, named after the digest of what it holds. Deleted with the last unit that uses it |
 | `devices.json` | Which devices you locked, and until when. Which app may always interrupt which |
+| `agents.json` | What agents may do without asking, or not at all, and until when |
 | `audit.jsonl` | The history. Only grows |
 | `agent-token`, `shell-token`, `shell-sessions.json`, `secrets.json` | Credentials and keys |
 
@@ -239,7 +240,7 @@ If `wyco.yaml` and the manifest both limited a capability's input, the two were 
 
 `defaults.labels` in `wyco.yaml` had no effect on tools of other MCP servers, because wyco's own guess came first. `defaults.effect` went the other way: it replaced even what a source declares, so `none` could hide a `destructive` tool.
 
-**Now** wyco keeps what a source declares ([mcp-client.ts:515](../apps/daemon/src/sources/mcp-client.ts#L515)) apart from what it guesses. Your default labels are added to both, and a default effect can make a declared one stricter but not milder ([registry.ts:127](../apps/daemon/src/sources/registry.ts#L127)). At first, default labels replaced the guess. That dropped `external`, so marking a mail server `sensitive` did not make its sending tool ask. An override for one tool is still the last word.
+**Now** wyco keeps what a source declares ([mcp-client.ts:515](../apps/daemon/src/sources/mcp-client.ts#L515)) apart from what it guesses. Your default labels are added to both, and a default effect can make a declared one stricter but not milder ([registry.ts:127](../apps/daemon/src/sources/registry.ts#L127)). At first, default labels replaced the guess. That dropped `external`, so marking a mail server `sensitive` did not make its sending tool ask. An override for one tool is still the last word. Since 2027-01-01, `shape` and `asks_when` take the place of `effect`.
 
 ### F3. A wider tier could go live without asking (fixed)
 
@@ -332,9 +333,9 @@ A source also vouches for itself: any MCP server that sends wyco's metadata coun
 
 **Decided:** the first, and further. The meaning is saved as an environment, which code and approvals depend on. If a source change breaks either, the app pauses. See [design.md](design.md), M7.5.
 
-**Now** that is how it works. Calls go by the saved meaning, so an app gets the fields you approved whatever its tier is called now, and a source that drops a label or an effect takes no protection away. An update that would take over a changed meaning asks you. An app whose record is missing doesn't run until you allow it again ([gate.ts:487](../apps/daemon/src/gate/gate.ts#L487)).
+**Now** that is how it works. Calls go by the saved meaning, so an app gets the fields you approved whatever its tier is called now, and a source that drops a label or asks less often takes no protection away. An update that would take over a changed meaning asks you. An app whose record is missing doesn't run until you allow it again ([gate.ts:487](../apps/daemon/src/gate/gate.ts#L487)).
 
-An app pauses when a source adds a label, gets a stricter effect or another shape, or no longer offers something the app uses. wyco compares at the start and when a stopped source starts again ([escalation.ts:73](../apps/daemon/src/gate/escalation.ts#L73)). Nothing in the table above happens any more. A source that changes its tools while it runs is not noticed until it starts again.
+An app pauses when a source adds a label, gets an action that asks more often or another shape, or no longer offers something the app uses. wyco compares at the start and when a stopped source starts again ([escalation.ts:73](../apps/daemon/src/gate/escalation.ts#L73)). Nothing in the table above happens any more. A source that changes its tools while it runs is not noticed until it starts again.
 
 ### T2. Components have fixed names in some places and free names in others
 
@@ -376,7 +377,9 @@ Most of this is right: you approved the app, and its data stays here. Two rows l
 
 **Since 2026-12-27** an app that can read what others wrote asks before every change. Until then `untrusted` only counted together with `sensitive`, so such an app could post or switch something without asking. The app's column is now in design.md §4. The two rows are still open.
 
-**Since 2026-12-29** one rule decides for both ([difc.ts:30](../apps/daemon/src/gate/difc.ts#L30)). It treats an agent as if it could read everything. You type the name before every `destructive` call, also by an app, and click for the others. Before, an app that could read both `sensitive` and `untrusted` data made you type for `external` calls too. Nothing limits agents yet.
+**Since 2026-12-29** one rule decides for both ([difc.ts:30](../apps/daemon/src/gate/difc.ts#L30)). It treats an agent as if it could read everything. You type the name before every `destructive` call, also by an app, and click for the others. Before, an app that could read both `sensitive` and `untrusted` data made you type for `external` calls too.
+
+**Since 2027-01-01** `tainted` and `always` take the place of `mutating` and `destructive`, and a source can say `never`. You can choose something else for what agents do themselves, and there is a limit of 20 calls a minute for what you let them do.
 
 ### T5. Two ways of asking you
 

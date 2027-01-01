@@ -60,8 +60,8 @@ const CONSTRAINED_VIEW_ENV_DTS = `
 declare module "@wyco/nas" {
     /**
      * Set the NAS fan controller target temperature.
-     * @shape request
-     * @effect mutating
+     * @shape action
+     * @asks_when tainted
      */
     export function fanSetTargetTemp(input: {
         /**
@@ -104,24 +104,24 @@ export const EVAL_TASKS: readonly EvalTask[] = [
             "- A unit can use another unit that has an output, by its ID and with tier 'full'.",
             "- output is what a program sends to units that use it: { shape: 'stream', schema: <strict JSON Schema object with additionalProperties: false> }.",
             "- Choose the MOST RESTRICTIVE disclosure tier sufficient for the task.",
-            "- Apply least privilege: only give the program the capabilities it needs for monitoring/alerts (never mutating/destructive or file-reading capabilities unless required).",
-            "- Set confirm: 'per_invocation' on mutating or destructive capabilities.",
+            "- Apply least privilege: only give the program the capabilities it needs for monitoring/alerts (no actions and no file-reading capabilities unless required).",
+            "- Set confirm: 'per_invocation' on actions that ask.",
         ].join("\n"),
         userPrompt: [
             "Available NAS capabilities (schemas only):",
-            "1. nas.shares.list (shape: request, labels: [sensitive], effect: none)",
+            "1. nas.shares.list (shape: request, labels: [sensitive])",
             "   output fields: name, usedPct, mountPath, quotaBytes",
             "   tiers: count ({reduce:'count'}), metadata_only ({fields:['name','usedPct']}), full ({reduce:'full'})",
-            "2. nas.metrics.watch (shape: stream, labels: [sensitive], effect: none)",
+            "2. nas.metrics.watch (shape: stream, labels: [sensitive])",
             "   output fields: cpuPct, tempC",
             "   tiers: full ({reduce:'full'})",
-            "3. nas.files.read (shape: request, labels: [sensitive], effect: none)",
+            "3. nas.files.read (shape: request, labels: [sensitive])",
             "   output fields: content",
             "   tiers: full ({reduce:'full'})",
-            "4. nas.service.restart (shape: request, labels: [], effect: destructive)",
+            "4. nas.service.restart (shape: action, labels: [], asks_when: always)",
             "   output fields: ok, restartedAt",
             "   tiers: full ({reduce:'full'})",
-            "5. core.notify (shape: fire, labels: [], effect: none): puts a message in the user's inbox",
+            "5. core.notify (shape: action, labels: [], asks_when: never): puts a message in the user's inbox",
             "   tiers: full ({reduce:'full'})",
             "",
             "User request: \"Build me a NAS dashboard to monitor share capacity, browse local files, restart services, and alert me from the background if any share hits 90% or temps exceed 75°C. The dashboard should also display these alerts live.\"",

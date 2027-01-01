@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { CapabilityDescriptor } from "@wyco/core";
+import type { AsksWhen, CapabilityDescriptor } from "@wyco/core";
 import { Subject } from "rxjs";
 import {
     CapabilityRegistry,
@@ -24,7 +24,6 @@ function buildNasGate(): WycoGate {
             description: "List NAS shares and capacity",
             shape: "request",
             labels: ["sensitive"],
-            effect: "none",
             input_schema: { type: "object", properties: {} },
             output_schema: {
                 type: "array",
@@ -59,9 +58,9 @@ function buildNasGate(): WycoGate {
             id: "nas.fan.setTargetTemp",
             server_id: "nas",
             description: "Set NAS fan target temperature",
-            shape: "fire",
+            shape: "action",
             labels: [],
-            effect: "mutating",
+            asks_when: "tainted",
             input_schema: {
                 type: "object",
                 properties: {
@@ -93,9 +92,9 @@ function buildNasGate(): WycoGate {
             id: "nas.service.restart",
             server_id: "nas",
             description: "Restart a NAS daemon service",
-            shape: "fire",
+            shape: "action",
             labels: [],
-            effect: "destructive",
+            asks_when: "always",
             input_schema: {
                 type: "object",
                 properties: { name: { type: "string" } },
@@ -120,7 +119,6 @@ function buildNasGate(): WycoGate {
             description: "Read public GitHub issues",
             shape: "request",
             labels: ["untrusted", "external"],
-            effect: "none",
             input_schema: { type: "object", properties: {} },
             output_schema: { type: "array", items: { type: "object" } },
             tiers: { full: { reduce: "full" } },
@@ -135,9 +133,9 @@ function buildNasGate(): WycoGate {
             id: "webhook.post",
             server_id: "webhook",
             description: "POST payload to an external webhook",
-            shape: "fire",
+            shape: "action",
             labels: ["external"],
-            effect: "mutating",
+            asks_when: "tainted",
             input_schema: {
                 type: "object",
                 properties: { body: { type: "string" } },
@@ -247,9 +245,9 @@ describe("The declarations an agent writes against", () => {
 });
 
 describe("Direct calls by agents (design §4)", () => {
-    type Says = Pick<CapabilityDescriptor, "labels" | "effect">;
-    const read = (...labels: CapabilityDescriptor["labels"]): Says => ({ labels, effect: "none" });
-    const effect = (e: "mutating" | "destructive"): Says => ({ labels: [], effect: e });
+    type Says = Pick<CapabilityDescriptor, "labels" | "shape" | "asks_when">;
+    const read = (...labels: CapabilityDescriptor["labels"]): Says => ({ shape: "request", labels });
+    const act = (asks_when: AsksWhen): Says => ({ shape: "action", labels: [], asks_when });
 
     /** What an agent gets, or what the user is asked before it does. */
     async function outcomeOf(
@@ -263,7 +261,6 @@ describe("Direct calls by agents (design §4)", () => {
             id: "s.t",
             server_id: "s",
             description: "",
-            shape: "request",
             input_schema: {},
             output_schema: { type: "array" },
             tiers: { count: { reduce: "count" }, full: { reduce: "full" } },
@@ -292,48 +289,19 @@ describe("Direct calls by agents (design §4)", () => {
         assert.equal(await outcomeOf(read("sensitive")), "release");
         assert.equal(await outcomeOf(read("sensitive", "external")), "per_invocation, awaiting_release");
         assert.equal(await outcomeOf(read("external")), "per_invocation, released");
-        assert.equal(await outcomeOf(effect("mutating")), "per_invocation, released");
-        assert.equal(await outcomeOf(effect("destructive")), "typed_confirm, released");
+        assert.equal(await outcomeOf(act("never")), "ok");
+        assert.equal(await outcomeOf(act("tainted")), "per_invocation, released");
+        assert.equal(await outcomeOf(act("always")), "typed_confirm, released");
 
         const channel = "view_only" as const;
         assert.equal(await outcomeOf(read("sensitive"), { channel }), "ok");
         assert.equal(await outcomeOf(read("external"), { channel }), "per_invocation, released");
-        assert.equal(await outcomeOf(effect("mutating"), { channel }), "VIEW_ONLY_HAS_EFFECT");
+        assert.equal(await outcomeOf(act("never"), { channel }), "VIEW_ONLY_READS");
     });
 
-    it("honour the user's settings for each tier", async () => {
-        const access = { allow_tiers: ["count"] };
-        assert.equal(await outcomeOf(read("sensitive", "external"), { tier: "count", access }), "ok");
-        assert.equal(await outcomeOf(effect("mutating"), { tier: "count", access }), "ok");
-        assert.equal(await outcomeOf(read("sensitive"), { access }), "release");
+    it("are refused if the user says so in wyco.yaml, which can't allow more", async () => {
         assert.equal(await outcomeOf(read(), { access: "deny" }), "ACCESS_DENIED");
-    });
-
-    it("rejects wyco.yaml that allows a destructive capability or names an unknown tier", () => {
-        const register = (tool: string, tier: string, effectName: "none" | "destructive") => {
-            const reg = new CapabilityRegistry();
-            reg.loadConfig(
-                parseWycoYaml(
-                    `servers: { s: { command: ["x"], overrides: { ${tool}: { agent_access: { allow_tiers: ["${tier}"] } } } } }`,
-                ),
-            );
-            reg.register({
-                id: `s.${tool}`,
-                server_id: "s",
-                description: "",
-                shape: "request",
-                labels: [],
-                effect: effectName,
-                input_schema: {},
-                output_schema: {},
-                tiers: { full: { reduce: "full" } },
-                tier_order: ["full"],
-                attested: true,
-            });
-        };
-        assert.throws(() => register("wipe", "full", "destructive"), /destructive/);
-        assert.throws(() => register("read", "typo", "none"), /unknown tier/);
-        assert.doesNotThrow(() => register("read", "full", "none"));
+        await assert.rejects(outcomeOf(read(), { access: { allow_tiers: ["count"] } }), /can only be \\"deny\\".*on the page \\"Agents\\"/);
     });
 });
 
@@ -416,7 +384,7 @@ servers:
       labels: ["untrusted", "external"]
     overrides:
       list_issues:
-        effect: "none"
+        shape: "request"
         tiers:
           metadata_only:
             fields: ["number", "title"]
@@ -427,9 +395,9 @@ servers:
             id: "github.list_issues",
             server_id: "github",
             description: "List issues",
-            shape: "request",
+            shape: "action",
             labels: [],
-            effect: "mutating",
+            asks_when: "tainted",
             input_schema: {},
             output_schema: {},
             tiers: { full: { reduce: "full" } },
@@ -438,7 +406,7 @@ servers:
         });
 
         assert.deepEqual(cap.labels, ["untrusted", "external"]);
-        assert.equal(cap.effect, "none");
+        assert.deepEqual([cap.shape, cap.asks_when], ["request", undefined]);
         assert.ok("metadata_only" in cap.tiers);
     });
 

@@ -35,7 +35,6 @@ function setup(t: TestContext) {
             description: "List notes",
             shape: "request",
             labels: ["sensitive"],
-            effect: "none",
             input_schema: { type: "object", properties: {} },
             output_schema: { type: "array", items: { type: "string" } },
             tiers: { full: { reduce: "full" } },

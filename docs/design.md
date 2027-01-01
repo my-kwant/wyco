@@ -65,15 +65,14 @@ flowchart TD
 
 ## 2. Capability Model & Developer DX
 
-Capabilities are MCP tools enriched with three orthogonal axes:
+Capabilities are MCP tools enriched with these orthogonal axes:
 
 * **Shape (Cardinality):**
   * `request` — 1 response, then complete (`async (ctx, arg) => T`).
   * `stream` — 0..N emissions until complete/cancel (`async function* (ctx, arg) { yield T }`).
-  * `fire` — an action with no output (`async (ctx, arg) => void`). On the wire it is one `null` once done, or an error.
-  * An **action** is a `fire`, or a `request` whose effect isn't `none`. It runs once per call and to its end, even if the caller leaves: cut off halfway, nobody would know what it had done. Everything else is cancelled when the last subscriber leaves.
+  * `action` — does something (`async (ctx, arg) => T | void`). It runs once per call and to its end, even if the caller leaves: cut off halfway, nobody would know what it had done. Everything else is cancelled when the last subscriber leaves. Without an output, it is one `null` on the wire once done, or an error.
 * **Labels (DIFC):** `sensitive` (confidentiality) | `untrusted` (integrity) | `external` (egress sink).
-* **Effect:** `none` | `mutating` | `destructive`.
+* **When an action asks (`asks_when`):** `never` | `tainted` | `always`. Only an `action` has it, and `tainted` counts if it says nothing. An `external` one can't say `never`. Until 2027-01-01, each capability had an `effect` instead. [remodel.md](remodel.md#after-the-switch-asks_when-replaces-effect-built) says why that changed.
 * **Disclosure Tiers (Output Narrowing):** Enforced as **projection at the source** by the daemon. v1 uses fail-closed `FieldMask` (`fields: string[]`) + built-in reducers (`exists`, `count`, `full`). Defaults to `{ full: { reduce: "full" } }`.
   * **`FieldMask` Grammar:** Supports dot-paths (`disk.tempC`), nested array paths (`items[].name`), and implicit element-wise projection when the top-level output is an array (e.g., `shares.list` with `fields: ["name", "usedPct"]`). Unknown/missing paths are omitted (fail-closed; never falls back to full output).
 * **Input Constraints & Metadata Preservation (Input Narrowing):**
@@ -86,12 +85,12 @@ Capabilities are MCP tools enriched with three orthogonal axes:
 
 | Caller | Governing Policy | Channel Semantics |
 | --- | --- | --- |
-| **Agent (direct MCP call)** | Direct agent call policy (§4) | `channel: "agent"` (returns projected data to LLM; `sensitive` results only through an approved release request) **or** `channel: "view_only"` (sends the result directly to Trusted Shell's built-in `/view/json` inspector; `effect: "none"` only; 0 bytes to LLM). |
+| **Agent (direct MCP call)** | Direct agent call policy (§4) | `channel: "agent"` (returns projected data to LLM; `sensitive` results only through an approved release request) **or** `channel: "view_only"` (sends the result directly to Trusted Shell's built-in `/view/json` inspector; not for an `action`; 0 bytes to LLM). |
 | **Unit** | Its frozen manifest | Always local (0 bytes to LLM). A manifest has no `channel`. Background units send structured `Signal<O>` streams (validated against their output schema) to the units that use them. Messages to the user go through `core.notify`, which a manifest lists like any capability. |
 
 ### Authoring DX (`@wyco/sdk`)
 
-Server authors write *one* handler returning plain data (never `Signal<T>`) using Zod schemas. `request`, `stream` and `fire` each fix what the handler may return, so a handler of the wrong kind does not compile. The daemon turns every shape into `Observable<Signal<T>>` at the gate boundary, in one place (`WycoGate.run`).
+Server authors write *one* handler returning plain data (never `Signal<T>`) using Zod schemas. `request`, `stream` and `action` each fix what the handler may return, so a handler of the wrong kind does not compile. The daemon turns every shape into `Observable<Signal<T>>` at the gate boundary, in one place (`WycoGate.run`).
 
 ```ts
 import { createServer, request, stream } from "@wyco/sdk";
@@ -144,7 +143,7 @@ wyco does **not** require a big-bang migration of existing MCP configs:
 
 1. **Additive Day-1 Wedge (`@wyco/sdk`):** Users add `wyco` as one MCP server for sensitive local capabilities (e.g., home NAS, personal files/metrics) where schema-only local dashboards & alerts deliver immediate value with 0 bytes sent to the LLM.
 2. **Connect, then Manage** (not built yet, see [What 1.0 Needs](#what-10-needs))**:** wyco reads standard client configs (`claude_desktop_config.json`, `.cursor/mcp.json`, `~/.claude.json`). `wyco connect` starts wyco's own copy of the servers the user picks, so that applications can use them, and leaves the agent's direct tools alone. `wyco wrap <server>` also removes the direct entry, with a backup and `wyco unwrap`, so that the agent's own calls go through wyco. The Trusted Shell reports which servers the agent can still reach directly.
-3. **Auto-Mapped MCP Metadata + Just-in-Time Enrichment:** Brownfield servers automatically map standard MCP `ToolAnnotations` (`readOnlyHint` → `effect: "none"`, `destructiveHint` → `effect: "destructive"`, `openWorldHint` → `labels: ["untrusted", "external"]`) and MCP `outputSchema` when present, defaulting unannotated tools fail-closed to `["untrusted", "external"]` + `mutating`. All of them count as `sensitive` too, until the user says with `private: false` that the source returns nothing private. Users can refine tiers, labels, or `input_constraints` in `wyco.yaml`. Doing so from Trusted Shell approval modals is not built yet. Local `$ref`s in their schemas are inlined on arrival, so types, disclosure and sample data see the real shape. A tool that replies with `isError` fails the call; its text never reaches a view as data.
+3. **Auto-Mapped MCP Metadata + Just-in-Time Enrichment:** Brownfield servers automatically map standard MCP `ToolAnnotations` (`readOnlyHint` → `shape: "request"`, `destructiveHint` → `asks_when: "always"`, `openWorldHint` → `labels: ["untrusted", "external"]`) and MCP `outputSchema` when present, defaulting unannotated tools fail-closed to an `action` with `["untrusted", "external"]` that asks when `tainted`. All of them count as `sensitive` too, until the user says with `private: false` that the source returns nothing private. Users can refine tiers, labels, or `input_constraints` in `wyco.yaml`. Doing so from Trusted Shell approval modals is not built yet. Local `$ref`s in their schemas are inlined on arrival, so types, disclosure and sample data see the real shape. A tool that replies with `isError` fails the call; its text never reaches a view as data.
 
 ```yaml
 servers:
@@ -155,13 +154,13 @@ servers:
     private: false # only used for public repositories
     overrides:
       list_issues:
-        effect: "none"
+        shape: "request" # it only reads
         tiers:
           metadata_only: { fields: ["number", "title", "state"] }
 ```
 
 * **`private`** says whether the source returns private data. `true` adds `sensitive` to every tool. `false` takes back wyco's guess, but not a label that the source declares. A source that has no answer and labels nothing itself counts as private, and the shell says so.
-* **`defaults`** apply to every tool of a source. Labels are added to what the source declares and what wyco guesses. An effect replaces wyco's guess, but never lowers what the source declares.
+* **`defaults`** apply to every tool of a source. Labels are added to what the source declares and what wyco guesses. `shape` and `asks_when` replace wyco's guess, but never lower what the source declares.
 * **`overrides`** name one tool, and are the last word on it.
 * **`tier_order`** lists the narrowest tier first. Tiers added without one go before the first that shows more. `exists` and `count` come before chosen fields. It is only the order in which tiers are shown. Nothing is chosen by it, and no rule depends on it.
 
@@ -188,7 +187,7 @@ To keep generated code reliable across **27–35B local models and frontier mode
 
 ### Layer A: System, Wire & Trusted Shell Surface (`Observable<Signal<T>>`)
 
-* Every capability invocation (`request`, `stream`, `fire`), units included, is normalized by the daemon and worker host into `Observable<Signal<T>>` on the wire.
+* Every capability invocation (`request`, `stream`, `action`), units included, is normalized by the daemon and worker host into `Observable<Signal<T>>` on the wire.
 * `Signal<T>` carries per-emission metadata (`value`, `sources[]`, `timestamp`), while stream lifecycle transitions (`pending`, `awaiting_approval`, `live`, `stale`, `rate_limited`, `completed`, `errored`) travel as wire control frames.
 * The **Trusted Shell** consumes `Signal<T>` + lifecycle frames directly to display provenance/taint badges, approval prompts, `/view/json`, and kill-switches.
 * Because `Signal<T>` is minted and verified strictly at the daemon/host boundary, untrusted JS inside generated units cannot forge provenance or strip labels.
@@ -200,7 +199,7 @@ Generated `@wyco/*` shims unwrap `Signal<T>` → plain `T` so models only write 
 * **Imports:** `'rxjs'`, `'react'`, `'@wyco/<server>'`, `'@wyco/units'` (the units that the manifest lists), and `'@wyco/core'` (`notify`, if the manifest lists `core.notify`). No custom RxJS operators or custom React hooks.
 * **Deterministic export naming:** Strip the `<server>.` prefix and `camelCase` dotted/snake/kebab segments (`shares.list` → `sharesList`, `metrics.watch` → `metricsWatch`, `files.read` → `filesRead`, `service.restart` → `serviceRestart`). A unit's ID has no server prefix (`nas-alerts` → `nasAlerts`).
 * **Everything is a function:**
-  * `@wyco/<server>` exports **invokable functions** (`export function`): reads and streams return `Observable<T>`. Actions return a promise, because a second subscriber to an observable would repeat them: `Promise<T>` for a `request` with an effect, `Promise<void>` for `fire`. Output types are **already projected to the granted disclosure tier**, and descriptions + JSON Schema bounds (`@minimum`, `@maximum`, `@pattern`, `@default`) are emitted as JSDoc on functions and properties.
+  * `@wyco/<server>` exports **invokable functions** (`export function`): reads and streams return `Observable<T>`. Actions return a promise, because a second subscriber to an observable would repeat them: `Promise<T>` for one with an output, `Promise<void>` for any other. Output types are **already projected to the granted disclosure tier**, and descriptions + JSON Schema bounds (`@minimum`, `@maximum`, `@pattern`, `@default`) are emitted as JSDoc on functions and properties.
   * `@wyco/units` exports one function for each unit that this one uses. It returns an `Observable` of what that unit sends, typed from its output schema. If that is a shared program that can change something, the function only reads: it sends `null` while the program doesn't run. With `start: true` in the manifest, `gamingMode.start()` runs it.
   * `@wyco/<server>` also exports `inControl()` and `takeControl()` if the unit can change a device that one app at a time may change. See [Control of a device](#control-of-a-device).
   * `@wyco/core` exports what wyco offers itself. So far that is `notify({ level, message })`, which puts a message in the inbox. The daemon drops more than 30 a minute.
@@ -279,7 +278,7 @@ wyco controls different things in a direct agent call and in a running unit. One
 
 ### Direct Agent Call Policy
 
-The decision depends only on the capability's labels and effect, the requested channel, and the user's configured access. It never depends on session history. When several rows apply, the strictest wins.
+The decision depends only on the capability's labels and `asks_when`, the requested channel, and what the user chose for agents. It never depends on session history. When several rows apply, the strictest wins.
 
 | Direct agent call | Default | What the user sees |
 | --- | --- | --- |
@@ -287,15 +286,19 @@ The decision depends only on the capability's labels and effect, the requested c
 | `sensitive` read, `channel: "view_only"` | Allow | Result in `/view/json`; 0 bytes to the agent |
 | `sensitive` read, `channel: "agent"` | Release request | Exact projected payload, before the agent receives it |
 | `external` | `per_invocation` | Exact input, before it is sent |
-| `mutating` | `per_invocation` | Exact input, before it runs |
-| `destructive` | `typed_confirm` | Exact input, before it runs |
+| Action, `never` | Allow | Audit entry only |
+| Action, `tainted` | `per_invocation` | Exact input, before it runs |
+| Action, `always` | `typed_confirm` | Exact input, before it runs |
+| Starting a program | Allow, if the agent may do all that the program changes itself, and for good. Otherwise `per_invocation` | Its name, and the agent's reason |
+| Stopping a program | `per_invocation` | The same |
 
 * **Running and releasing are separate decisions.** A call that is both `external` and `sensitive` needs its input approved before it runs and its result released afterwards. Approving the first does not imply the second.
-* **`view_only` is limited to `effect: "none"`.** It changes where a result goes, not what a call does. An `external` read on this channel still needs its input approved.
+* **`view_only` is only for what reads.** It changes where a result goes, not what a call does. An `external` read on this channel still needs its input approved.
 * **`untrusted` results are marked, not gated.** The label travels with the result so the harness can treat it as data. wyco does not claim to contain what a model does after reading it.
 * **A unit is called like any capability,** by its ID, and gives one value. The call is judged by everything that the unit can do, itself and through others. One that would have to ask during its run is refused, because no view is open that could show the question.
 * **The run of a private unit tells the agent nothing.** An agent wrote the code, so a failure or a delay could be a message. If the unit can read private data, the agent hears at once that the user has to decide, whatever happens. A failure is held for release like any result. ([remodel.md](remodel.md#messages-and-calls-by-agents-built))
-* **User overrides.** In a tool's `wyco.yaml` override, the user may set `agent_access: deny`, or `agent_access: { allow_tiers: [...] }` to skip both decisions for those tiers. Allowing a `sensitive` tier releases later results without a preview, and the shell lists every such setting. The daemon refuses to start if a `destructive` capability is allowed. Agents cannot propose or change these settings through wyco.
+* **The user can choose something else** for each action, on the page "Agents" of the shell: go ahead for good, go ahead for 1 hour, ask, or block. That counts for all agents, and only for what they do themselves. An action that is `always` or sends data out goes ahead for an hour at most, and the shell warns until then. If a source gives a new reason to ask, the choice no longer counts. Agents cannot propose or change any of it through wyco. ([remodel.md](remodel.md#what-agents-may-do-without-asking-built))
+* **`agent_access: deny`** in a tool's `wyco.yaml` override keeps agents from it, also if it only reads. It is the last word. Nothing releases `sensitive` results without the user.
 
 ### Release Requests
 
@@ -318,9 +321,9 @@ Release is final. Once an agent has a payload, wyco cannot recall it or govern w
 ### DIFC for Units & Sandbox Controls
 
 * **One rule for every caller** decides when a call needs `per_invocation`, with one part for each label:
-  * **Integrity.** If the caller can read `untrusted` data, every `mutating` or `destructive` call asks. Others may have steered what it does.
+  * **Integrity.** If the caller can read `untrusted` data, every action asks that doesn't say `never`. Others may have steered what it does.
   * **Confidentiality.** If the caller can read `sensitive` data, every `external` call asks, reads included. Private data may be in what it sends.
-  * A `destructive` call always needs `typed_confirm`. For the others a click is enough (since 2026-12-29). The manifest can ask for more, never for less.
+  * An action that says `always` needs `typed_confirm` each time. For the others a click is enough (since 2026-12-29). The manifest can ask for more, never for less.
   * The user can switch each of these reasons off for one unit, in the shell. [remodel.md](remodel.md#what-wyco-asks-about-built) says what ends that choice, and when new code has to wait because of it.
   * An agent's direct call goes by the same rule, as if the agent could read both: it may have read anything before.
   * **Labels go along.** What a unit gets from another one has the labels of everything that the other can read. So a view that uses a private program is private too, and two views side by side don't affect each other.
@@ -329,7 +332,7 @@ Release is final. Once an agent has a payload, wyco cannot recall it or govern w
   * **A background unit that runs for no view cannot ask.** Nobody is there to answer, so such a call fails and is recorded as denied, unless the user switched the question off. The approval screen says so beforehand, and so do the instructions for agents. Once it happened, the inbox and the list of units say so to the user, until they switch the question or the unit off, or an update replaces it. Agents aren't told (since 2026-12-31).
 * **One app at a time** changes a device. See [Control of a device](#control-of-a-device).
 * **No Declassification:** Users cannot clear a unit's `sensitive` or `untrusted` labels. From M8, a user decides whether what they enter themselves is private. That choice never clears a label inherited from a source.
-* **Inputs:** An agent may freely change the `input` of a view that can only read, private data included. If the view holds an `external`, `mutating` or `destructive` capability, or passes input to a unit that does, that always requires `per_invocation` approval showing the new values, so an injected agent cannot silently steer what is sent or changed.
+* **Inputs:** An agent may freely change the `input` of a view that can only read, private data included. If the view, or a unit that it passes input to, can do something that the agent may not do itself for good, that requires `per_invocation` approval showing the new values, so an injected agent cannot silently steer what is sent or changed.
 * **Purpose:** A human-readable reason shown at approval and recorded in the audit log. It is the agent's claim, not a security boundary.
 * **Iframe Isolation:** `sandbox="allow-scripts"` (no `allow-same-origin`, `allow-popups`, `allow-top-navigation`) + CSP `default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline'; img-src data: blob:; form-action 'none';` + dedicated `MessageChannel`.
 * **Keyboard:** Only a press or the Tab key moves the focus into a view. The sandbox does not ensure this, and neither does a modal dialog, so the shell does (F6 in [current-state.md](current-state.md)).
@@ -343,7 +346,7 @@ A source can say that only one app at a time may change what it controls. The pe
 * **Another run is refused** with `NOT_IN_CONTROL`, and the user is asked whether it may go on top: until it is done, for 1 hour, or always from this unit to that one. If not, it goes to the bottom, and has its turn after all others.
 * **A press by the user in a view** puts it on top without a question. The shell reports presses, so the code of a view can't make one up. An approved call counts as a press. Whatever the user decides later, with another press, an answer or a lock, outranks it.
 * **The user can drop runs from the stack:** all above one of them, or every one. They stay out until the user presses something there, or they start again.
-* **The user can lock the device** for some time or until they unlock it. Then no app gets it, and neither does an agent's call that `agent_access` allows without a question.
+* **The user can lock the device** for some time or until they unlock it. Then no app gets it, and neither does an agent's call that goes ahead without a question.
 * **Code can follow `inControl()`** from `@wyco/<source>` to hear whether it has the permit. That never asks for it. `takeControl()` sends the same and does ask, for code that wants to give the device back before its run ends. Neither is a capability, and so neither is part of an approval.
 
 This keeps apps out of each other's way. It is not a protection of private data: whether a call asks is decided as before. [remodel.md](remodel.md#control-of-a-device-built) has the details.
@@ -356,7 +359,7 @@ This keeps apps out of each other's way. It is not a protection of private data:
 
 ### Core Domain Types
 
-* **`CapabilityDescriptor`:** `id`, `server_id`, `description`, `shape` (`request | stream | fire`), `labels` (`sensitive | untrusted | external`), `effect` (`none | mutating | destructive`), `input_schema`, `output_schema`, `tiers` (`{ reduce } | { fields }`), `tier_order`, `attested`.
+* **`CapabilityDescriptor`:** `id`, `server_id`, `description`, `shape` (`request | stream | action`), `labels` (`sensitive | untrusted | external`), `asks_when?` (`never | tainted | always`, only with `action`), `input_schema`, `output_schema`, `tiers` (`{ reduce } | { fields }`), `tier_order`, `attested`.
 * **`UnitManifest`:** `purpose`, `runs` (`screen | background`), `uses` (by ID of a capability or another unit: `tier`, `start?`, `confirm?`, `max_calls_per_minute?`, `input_constraints?`), `input?` (a JSON Schema, only with `screen`), `output?` (`shape`, `schema`, only with `background`). The unit's ID is not part of it. **`UnitPlan`** is what an agent submits: `units`, a map from ID to manifest.
 * **`SignalSource`:** `capability_id`, `disclosure_tier_id`, `labels` (`("sensitive" | "untrusted")[]`).
 * **`Signal<T>`:** `value`, `sources: SignalSource[]`, `timestamp`.
@@ -429,7 +432,7 @@ Shared across Deno `stdin`/`stdout` NDJSON IPC, Trusted Shell ↔ Iframe `Messag
 | Path | Stack | Role |
 | --- | --- | --- |
 | `packages/core` | TS + Zod | Single source of truth for schemas (`wyco.json`, `Signal`, `CapabilityDescriptor`, `ApprovalRequest`, `DecisionRecord`, wire frames) |
-| `packages/sdk` | TS + Zod | `@wyco/sdk` (`createServer`, `request`, `stream`, `fire`, Zod → JSON Schema, stdio MCP + wyco metadata) |
+| `packages/sdk` | TS + Zod | `@wyco/sdk` (`createServer`, `request`, `stream`, `action`, Zod → JSON Schema, stdio MCP + wyco metadata) |
 | `apps/daemon` | **TS (Node + Hono)** | Registry (`wyco.yaml` stdio), fail-closed `FieldMask`/reducer projector, agent release policy + application DIFC gate, Environment codegen, TS typecheck + `esbuild`, Deno worker supervisor, audit log |
 | `apps/web-ui` | React / TS | **Trusted Shell** (boundary banner, approvals, release previews, provenance badges, `/view/json` inspector, error console, kill-switches) + strict-CSP sandboxed iframe host (`MessageChannel`) |
 | `apps/mcp-server` | TS | MCP front-end for external agent harnesses |
@@ -449,9 +452,9 @@ M1 and M2 record what was built, including the agent-session exposure model that
 
 ### Harness-First Ergonomics, Agent-Seeded Data & Cross-Agent Recall (M6)
 
-* **Agent-Seeded Data Views (`props_schema` + `props`):** `components.view` may declare an optional JSON Schema `props_schema` so agents can separate data from code (e.g., comparison tables, calculators, trip planners) and render pure zero-capability views (`capabilities: []`) inside the same strict-CSP iframe. Updating `props` on zero-capability views is frictionless; updating `props` on apps holding `sensitive`, `external`, `mutating`, or `destructive` capabilities requires approval showing the new values (§4) so prompt injections cannot silently steer privileged inputs. (Since 2026-12-30, `sensitive` alone doesn't ask, see §4.)
+* **Agent-Seeded Data Views (`props_schema` + `props`):** `components.view` may declare an optional JSON Schema `props_schema` so agents can separate data from code (e.g., comparison tables, calculators, trip planners) and render pure zero-capability views (`capabilities: []`) inside the same strict-CSP iframe. Updating `props` on zero-capability views is frictionless; updating `props` on apps that hold actions, or `sensitive` or `external` capabilities, requires approval showing the new values (§4) so prompt injections cannot silently steer privileged inputs. (Since 2026-12-30, `sensitive` alone doesn't ask, see §4.)
 * **Persistent App Store & Cross-Agent Recall (`~/.wyco/apps/<id>/`):** Approved manifests, source files (`watcher.ts`, `view.tsx`), agent-authored `props.json`, and `audit.jsonl` persist on disk across daemon restarts. `@wyco/mcp-server` exposes `wyco.list_apps`, `wyco.get_app` (static manifest/code/generated `.d.ts`/agent `props` only—never private runtime emissions or gated logs), and `wyco.open_app` so any agent harness can recall, focus, or iterate on existing apps.
-* **Auto-Exposed Read-Only Non-Sensitive Tools:** `@wyco/mcp-server` automatically surfaces governed capabilities with `effect === "none"` and neither a `sensitive` nor an `external` label directly in MCP `tools/list` (still routed through the daemon gate so results carry their labels and calls are audited), while keeping `sensitive`, `external`, `mutating`, and `destructive` capabilities behind `wyco.catalogue` → `wyco.plan_app` / explicit `wyco.invoke`.
+* **Auto-Exposed Read-Only Non-Sensitive Tools:** `@wyco/mcp-server` automatically surfaces governed capabilities that only read and have neither a `sensitive` nor an `external` label directly in MCP `tools/list` (still routed through the daemon gate so results carry their labels and calls are audited), while keeping actions and `sensitive` or `external` capabilities behind `wyco.catalogue` → `wyco.plan_app` / explicit `wyco.invoke`.
 * **Daemon Auto-Start:** When an external harness spawns `@wyco/mcp-server`, it probes the daemon's `/health` endpoint and auto-starts the local daemon if not already running.
 
 ### Consent Boundary & Agent Release Policy (M6.5)
@@ -505,7 +508,7 @@ M1 and M2 record what was built, including the agent-session exposure model that
     * If the request changes while it is open, the old version stays in view and can't be allowed. The user asks for the new one. The second half of a double click is ignored, since the button to allow may appear under the pointer.
     * What an agent or a source wrote stands in quotation marks, and can't close them.
     * A question about something the user just did in an application stays in its tile.
-* **Disclosure.** Approval lists each grant in plain language by its most consequential effect, with the fields its tier withholds blacked out. An update shows changed access first. Previews render every field, reveal invisible characters, and offer the exact JSON.
+* **Disclosure.** Approval lists each grant in plain language by the most consequential thing it can do, with the fields its tier withholds blacked out. An update shows changed access first. Previews render every field, reveal invisible characters, and offer the exact JSON.
 * **Sources.** Every source is an MCP server listed in `wyco.yaml`, with its own process. There is no second authoring format. A narrower view that a FieldMask cannot express, such as an unread count, is registered as its own capability with its own labels. A source that fails to start is reported in the shell and does not stop the daemon.
 * **Keys.** `wyco.yaml` lists the names of the keys a source needs under `secrets`, never their values. Values are kept in `<stateDir>/secrets.json`, readable only by the OS user and not encrypted, or taken from the daemon's environment. A source receives only the keys it lists and a short list of basic variables. The daemon replaces key values in source errors and logs. No route returns key values. Invariant 1 still applies: a process running as the same OS user can read the file.
 
@@ -604,14 +607,14 @@ servers:
 | One call that the user runs in the shell | The agent has not seen an answer, or the source is private | It is wyco's own reading of one answer. The user sees the field names before any agent does |
 
 * A tool that answers in prose has the type text. wyco does not guess a structure.
-* A shape grants nothing. Labels, effect and tiers never come from it.
+* A shape grants nothing. Labels, `asks_when` and tiers never come from it.
 * Fields that a shape does not mention are left out, also under `full`, until the shape is widened. An answer that does not fit fails the call: the user sees what differed, and the agent learns only that it did not fit.
 * A missing field always fits, and the generated types say that it can be missing. Only the type of what is there is checked. The trial below shows why.
 * A shape covers only fields that someone has seen. A guess about the others is what made answers fail in the trial.
 * A proposed shape belongs to the application that brought it. Others are offered it once a real answer has fitted.
 * One answer does not show everything, such as fields that are sometimes missing or a list that happened to be empty. Later answers can widen a learned shape, and the user sees any new field names first.
 * Names can be data too, as in an object with one entry for each address. The user can mark it as a list of entries, and the names are left out.
-* Only tools without effects are called to learn a shape. wyco never asks an agent to call a private tool for this.
+* Only tools that read are called to learn a shape. wyco never asks an agent to call a private tool for this.
 
 **What is there today.** Neither command exists. A server is written into `wyco.yaml` by hand, and its keys are saved one at a time with `pnpm secret`. On 2026-12-26 a stand-in for an ordinary third-party server was connected that way: no output schemas, few hints, and tools listed in pages. What it showed, with the fixes of the same day ticked:
 
@@ -681,15 +684,15 @@ servers:
 Too many questions teach people to click through them, or to go back to calling the tools directly. Two settings help. They affect direct agent calls only (§4), so applications keep their rules, and neither depends on M7.5.
 
 * [ ] **"Let agents read private data without asking".** One switch in the shell for all agents, off by default. For people whose agents run on local models, or who don't mind their provider seeing the data. Private results then reach the agent without a release.
-    * `external`, mutating and destructive calls still ask. A search changes nothing, but its input can carry private data out, whichever model wrote it.
+    * `external` calls still ask, and so do actions that don't say `never`. A search changes nothing, but its input can carry private data out, whichever model wrote it.
     * `agent_access: deny` still wins.
     * Only the user can change it, in the shell. No agent or application can change it or ask for it.
     * The shell shows that it is on. History records each read as allowed by this setting. Switching it off counts from the next call, and cannot take back what an agent has read.
     * The setup asks: "Does everything your agents read stay on this computer?" wyco cannot check the answer.
-* [ ] **"Don't ask again for this tool".** Offered with the question before an `external` or mutating call, never for a `destructive` one. The shell lists these choices and can undo them.
-    * It skips only that question. `allow_tiers` cannot be used for it as it is, because it also releases private results.
+* [x] **"Don't ask again for this tool"** (2027-01-01). It became the page "Agents", with a choice for each action (§4). It isn't offered with the question itself yet.
+    * It skips only that question. Private results still wait for a release.
     * It is kept apart from `wyco.yaml`, which wyco does not rewrite. `agent_access: deny` there still wins.
-    * It ends when the tool's labels, effect or input schema change.
+    * It ends when there is a new reason to ask.
 
 There is no "allow everything" mode. When an agent's own harness has stopped asking, wyco may be the only one left that does. A switch for each agent can come later, once wyco can reliably tell agents apart.
 
@@ -698,7 +701,7 @@ There is no "allow everything" mode. When an agent's own harness has stopped ask
 | Scenario | Required result |
 | --- | --- |
 | Reading without asking | With the switch on, a private read reaches the agent and is in History. A search, a change and a deletion still ask, and a denied tool stays denied. Switched off, the next private read waits for a release. |
-| Don't ask again | The next call of that tool runs, and its private result still waits for a release. Other tools still ask. If the tool becomes `destructive`, it asks again. |
+| Don't ask again | The next call of that tool runs, and its private result still waits for a release. Other tools still ask. If the tool says `always` from then on, it asks again. |
 | First application | Someone who did not write wyco connects two of their own servers and has an approved application open in the browser, with only the README to help. |
 | Connect | The agent's settings gain one entry, wyco, and no other entry changes. The shell says that the agent can still reach the server directly. |
 | Manage and back | After `wyco wrap` and `wyco unwrap`, the agent's settings are the same as before. A managed server that is also back in them is named in the shell. |
@@ -710,7 +713,7 @@ There is no "allow everything" mode. When an agent's own harness has stopped ask
 | Private mail | An application that reads mail and sends mail asks before each message it sends, without the user editing `wyco.yaml`. |
 | Steered change | An application that can read what others wrote asks before every change, also with `private: false`, and its program cannot make one. |
 | Stopped source | The shell says that it stopped. The next call starts it again, and other applications go on. |
-| Changed source | A source that adds a label or a stricter effect pauses the applications that use it (M7.5). |
+| Changed source | A source that adds a label or asks more often pauses the applications that use it (M7.5). |
 | Remembering | After a restart, a market desk still has the tickers its user added, and once marked not private it gets quotes without asking. A news watch goes on in the background and does not report the same story twice. |
 | Upgrade | A 0.9 folder opens with the same applications, props, saved data and history, and asks for no new approval. |
 | Daily use | A few weeks with real sources and no new way around an approval. |
@@ -820,7 +823,7 @@ Keep the existing discover → plan → author → verify → approve workflow. 
 
 An agent asks for access in a manifest. The daemon resolves what that access means into an immutable **Environment** for each component. The compiler, approval screen and gate use that same record. A source can change while every line of application code stays the same. The daemon must then know which builds, decisions and running sessions still hold.
 
-For example, changing the colours of a NAS dashboard makes a new revision with the same Environments. Changing the effect of its fan control can require a decision with no code change. Removing the watcher's access to private files can require a fresh view even when the view still builds and needs no new permission.
+For example, changing the colours of a NAS dashboard makes a new revision with the same Environments. Changing when its fan control asks can require a decision with no code change. Removing the watcher's access to private files can require a fresh view even when the view still builds and needs no new permission.
 
 #### 1. Keep the promises made today
 
@@ -860,7 +863,7 @@ The three smaller faults listed there are fixed too: a lost capability reported 
 * **Why not one grant for all.** `nas.fan.setTargetTemp` may be available to the view alone. That limits which code can act. A view can also call it on a timer. Require shell confirmation if each action needs consent.
 * **Why not a grant for each component.** The user approves an application, not its parts, and would read `nas.shares.list` twice.
 * **`used_by` cannot be empty,** so an application cannot ask for something that nothing uses. Naming a component that does not exist is an error.
-* **Widening.** Adding a component to `used_by` asks the user. Taking one away doesn't, also for a capability with an effect, and leaves the other component's session alone.
+* **Widening.** Adding a component to `used_by` asks the user. Taking one away doesn't, also for an action, and leaves the other component's session alone.
 * **`entry` and `runtime` are implied** by the names `view` and `watcher`, and may be left out.
 * **Existing manifests** are converted each time they are read. Saved files and their digests stay as they are, and the next revision is saved in the new form.
 * **An unused grant from the old form** is dropped when it is read. No component could call it, and an application that old has to be allowed again anyway (step 4).
@@ -875,12 +878,12 @@ The three smaller faults listed there are fixed too: a lost capability reported 
 * **What a call asks is saved with its reason,** `sensitive` or `untrusted`, and never with the name of a capability that only another component uses.
 * **A stream carries the labels of everything its program may read.**
 * **`declared` keeps what the source said** apart from what applies. A setting in `wyco.yaml` changes only the second, so the two kinds of change can be told apart.
-* **`assumed` keeps the labels and effect from before the user's settings,** where those changed something. Part of it can be wyco's guess about a tool that declares nothing, and a source can take a guess away without changing anything it declared.
+* **`assumed` keeps the labels, shape and `asks_when` from before the user's settings,** where those changed something. Part of it can be wyco's guess about a tool that declares nothing, and a source can take a guess away without changing anything it declared.
 * **Compared.** For ten combinations of apps and settings, the saved record means the same as what it was made from: the same types, passed-on values and input checks.
 * **At the start,** wyco prints each capability that is no longer as it was approved. A source that is offline is left out.
 * **The approval screen marks a question that changes** because of something else in the update. Adding a news feed makes the fan control ask every time, and the fan stood under "Access that stays the same".
 
-**An update adopts what the source says now,** so it asks if that changes what the user approved: another source or shape, another effect or label in either direction, a tier that shows more, or other input for a capability with an effect. Otherwise an agent that restyles an application would drop a protection for the user without a word.
+**An update adopts what the source says now,** so it asks if that changes what the user approved: another source or shape, another `asks_when` or label in either direction, a tier that shows more, or other input for an action. Otherwise an agent that restyles an application would drop a protection for the user without a word.
 
 **An application without a readable record doesn't run.** Its record was lost or damaged.
 
@@ -897,7 +900,7 @@ The three smaller faults listed there are fixed too: a lost capability reported 
 **An answer has to fit the record.** wyco compares the types in it with the approved schema, before the tier cuts it. If one doesn't fit, the application gets nothing of the answer. It hears that the call did run, so that it doesn't repeat an action, and the shell shows where the types differ, without the values.
 
 * **Only types.** Formats, limits and new fields aren't compared, and neither is anything where the schema gives a choice that can't be told apart by type. A full check would have refused correct answers of ordinary servers: 22 of 40 made-up cases. The aim is to stop another kind of answer, such as an error text in place of a list.
-* **Not for `exists`, `count` or a `fire`.** Nothing of the answer itself is passed on.
+* **Not for `exists`, `count` or an action without an output.** Nothing of the answer itself is passed on.
 * **An application is held to its own record.** If a source changes its types on purpose, its answers are held back until an update takes over the new ones. That update asks nothing if no more is shown.
 
 **A source that changes during a build** makes the result worthless: the user would approve the new meaning, with code made for the old one. When the build is done, wyco works out the Environments again. If they differ from the ones it built against, nothing is saved but the draft, and the agent is told to submit it again.
@@ -913,7 +916,7 @@ The three smaller faults listed there are fixed too: a lost capability reported 
 **What goes into an Environment**
 
 * The component role and interfaces it consumes or provides, including props, allowed streams, their producers and output schemas. Include the source labels that can reach a consumer through a stream.
-* For each capability, its configured source identity, capability ID, call shape, schemas, selected tier and actual projection, labels and effect. Preserve the origin of source declarations and user overrides separately. Exclude credentials.
+* For each capability, its configured source identity, capability ID, call shape, schemas, selected tier and actual projection, labels and `asks_when`. Preserve the origin of source declarations and user overrides separately. Exclude credentials.
 * The applicable input constraints, rate limits and confirmation rules. Resolve application-wide obligations before deriving component access. A view may have to confirm an external call because of a watcher even though it cannot call the watcher's source. Include the reason without exposing that source as a callable import.
 * From M8, document interfaces and access modes. Keep values, live provenance, counters, user privacy choices and pending decisions outside the shared record.
 
@@ -931,7 +934,7 @@ Use a versioned canonical encoding and hash its contents. Normalize sets and def
 
 **Example.** The user approves revision 1 with view Environment A and watcher B. Revision 2 restyles the view, reuses A and B, and replaces only the view session. Revision 3 removes a private input from B. Recompute the view's obligations too. If external calls would now ask less often, retire the old view before allowing calls under the new rules. The original decision still explains the retained grants.
 
-**The gate uses the approved Environment (done).** A call is cut down to the approved tier's fields, whatever the source now calls by that name. The approved labels and effect decide what it asks, so a source that stops calling something `sensitive` removes no protection. One that becomes stricter pauses the application (step 5). Input has to fit the approved schema and limits, and then what the source accepts now.
+**The gate uses the approved Environment (done).** A call is cut down to the approved tier's fields, whatever the source now calls by that name. The approved labels and `asks_when` decide what it asks, so a source that stops calling something `sensitive` removes no protection. One that becomes stricter pauses the application (step 5). Input has to fit the approved schema and limits, and then what the source accepts now.
 
 **The user's settings are not a source change (done).** What `wyco.yaml` says is the user's own word. It applies at the next start, in either direction, and pauses nothing. Today's settings are applied to what the source said at approval, which the record keeps, and never to what it says now. A source that changes at the same time therefore gains nothing from a settings edit.
 
@@ -942,8 +945,8 @@ Use a versioned canonical encoding and hash its contents. Normalize sets and def
 | The source changed | What happens |
 | --- | --- |
 | A description | Nothing |
-| A label removed, or a milder effect | Nothing. The approved meaning still applies |
-| A label added, a stricter effect, another shape, or another source for the same capability | **The application pauses** |
+| A label removed, an action that asks less often, or one that turns out to only read | Nothing. The approved meaning still applies |
+| A label added, an action that asks more often, another shape, or another source for the same capability | **The application pauses** |
 | A capability is gone, while its source is connected | **The application pauses.** It has to be revised |
 | A schema | Nothing. Input has to fit the approved schema and today's. An answer that no longer fits the approved one is held back (step 4) |
 | The fields of a tier, or the tier is gone | Nothing. The record holds what it showed, and that is what is shown |
@@ -1009,7 +1012,7 @@ The risk is often in a combination: reading private files is fine, and so is sen
 | The user's limits | With `pattern: ^/media/` in `wyco.yaml`, no manifest gets another path through. |
 | Background program | A program cannot call a capability that only the view uses, by declaration or by a forged request. |
 | Damaged record | An app whose record can't be read runs only if the source still says the same. Otherwise it waits for a new version and the user. |
-| Worse meaning | After a source connects and says that a capability is now `destructive`, every app that uses it is paused before its next call. Others are not. |
+| Worse meaning | After a source connects and says that a capability now always asks, every app that uses it is paused before its next call. Others are not. |
 | Redefined tier | A source adds a field to a tier with fields. Apps approved before do not receive it, and are not paused. |
 | Dropped label | A source stops calling a capability `sensitive`. External calls of an app that uses it still ask. |
 | Reworded | A source changes only a description. Nothing is paused or asked. |
@@ -1360,7 +1363,7 @@ A **copy** is a named set of an application's documents, including the agent's. 
 
 ## 8. Deferred Open Questions (Post-v1)
 
-1. **[OPEN]** `fire` idempotency / dedup tokens for destructive retries.
+1. **[OPEN]** Idempotency / dedup tokens for repeating an `action`.
 2. **[OPEN]** Federated annotation trust / cryptographic vouching (v1 defaults unattested brownfield servers to `untrusted` + `external`).
 3. **[OPEN]** Local Unix-socket `~/.wyco/daemon.sock` auto-join for externally launched host apps (v1 uses uniform `wyco.yaml` stdio spawning).
 4. **[OPEN]** Networked capability registry vs. local-only federation (v1 is local-only).

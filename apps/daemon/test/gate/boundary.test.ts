@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
+import type { AsksWhen } from "@wyco/core";
 import {
     ApprovalBroker,
     AuditLog,
@@ -29,7 +30,7 @@ function setup(opts: { stateDir?: string; now?: () => number } = {}) {
     const register = (
         id: string,
         labels: Array<"sensitive" | "untrusted" | "external">,
-        effect: "none" | "mutating" | "destructive",
+        asksWhen: AsksWhen | null,
         result: () => unknown,
     ) =>
         gate.registry.register(
@@ -37,9 +38,8 @@ function setup(opts: { stateDir?: string; now?: () => number } = {}) {
                 id,
                 server_id: "t",
                 description: "",
-                shape: "request",
                 labels,
-                effect,
+                ...(asksWhen ? { shape: "action", asks_when: asksWhen } : { shape: "request" }),
                 input_schema: { type: "object" },
                 output_schema: {},
                 tiers: { full: { reduce: "full" } },
@@ -52,14 +52,14 @@ function setup(opts: { stateDir?: string; now?: () => number } = {}) {
             },
         );
     let n = 0;
-    register("t.plain", [], "none", () => ({ ok: true }));
-    register("t.read", ["sensitive"], "none", () => ({ secret: `PRIVATE_${++n}` }));
-    register("t.broken", ["sensitive"], "none", () => {
+    register("t.plain", [], null, () => ({ ok: true }));
+    register("t.read", ["sensitive"], null, () => ({ secret: `PRIVATE_${++n}` }));
+    register("t.broken", ["sensitive"], null, () => {
         throw new Error("cannot open PRIVATE_PATH");
     });
-    register("t.send", ["external"], "mutating", () => ({ sent: true }));
-    register("t.lookup", ["sensitive", "external"], "none", () => ({ secret: "PRIVATE_LOOKUP" }));
-    register("t.wipe", [], "destructive", () => ({ ok: true }));
+    register("t.send", ["external"], "tainted", () => ({ sent: true }));
+    register("t.lookup", ["sensitive", "external"], null, () => ({ secret: "PRIVATE_LOOKUP" }));
+    register("t.wipe", [], "always", () => ({ ok: true }));
 
     const auth = new DaemonAuth({ now: opts.now });
     const app = createDaemonApp(gate, undefined, { auth });

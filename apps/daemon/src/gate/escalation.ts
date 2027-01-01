@@ -1,10 +1,13 @@
-import type { CapabilityLabel, JsonSchema, RevisionRef, UnitManifest } from "@wyco/core";
 import {
-    UNITS,
-    strictestEffect,
-    type CapabilityRegistry,
-    type FindCapability,
-} from "../sources/registry.js";
+    strictestAsksWhen,
+    type AsksWhen,
+    type CapabilityLabel,
+    type CapabilityShape,
+    type JsonSchema,
+    type RevisionRef,
+    type UnitManifest,
+} from "@wyco/core";
+import { UNITS, type CapabilityRegistry, type FindCapability } from "../sources/registry.js";
 import { canonicalJson, type AccessGrant } from "../units/revisions.js";
 import { approvedAccess, type ApprovedUse, type RecordedUnit } from "./access.js";
 import { maxConfirmation } from "./difc.js";
@@ -23,7 +26,36 @@ const LABEL_MEANING: Record<CapabilityLabel, string> = {
     external: "sending its input outside this computer",
 };
 
-type Meaning = Pick<ApprovedUse, "id" | "source" | "shape" | "effect" | "labels">;
+type Meaning = Pick<ApprovedUse, "id" | "source" | "shape" | "asks_when" | "labels">;
+
+const SHAPE_NAME: Record<CapabilityShape, string> = {
+    request: "a request",
+    stream: "a stream",
+    action: "an action",
+};
+
+const ASKS_WHEN: Record<AsksWhen, string> = {
+    never: "never",
+    tainted: "if text from outside could be behind it",
+    always: "every time",
+};
+
+function changedShape(id: string, before: CapabilityShape, after: CapabilityShape): string {
+    return `"${id}" is ${SHAPE_NAME[after]} now, and was ${SHAPE_NAME[before]}`;
+}
+
+function changedAsksWhen(id: string, before: AsksWhen, after: AsksWhen): string {
+    return `When "${id}" asks you: ${ASKS_WHEN[after]}. Before: ${ASKS_WHEN[before]}`;
+}
+
+/** Whether an action turned out to only read, which is less than what the user approved. */
+function isOnlyRead(before: Meaning, after: Meaning): boolean {
+    return before.shape === "action" && after.shape === "request";
+}
+
+function isStricter(a: AsksWhen, b: AsksWhen): boolean {
+    return a !== b && strictestAsksWhen(a, b) === a;
+}
 
 /** How a capability does something else, or more, than the user approved. */
 function graverMeaning(before: Meaning, after: Meaning): string[] {
@@ -33,11 +65,11 @@ function graverMeaning(before: Meaning, after: Meaning): string[] {
     if (before.source !== after.source) {
         reasons.push(`"${id}" comes from "${after.source}" now, and not from "${before.source}"`);
     }
-    if (before.shape !== after.shape) {
-        reasons.push(`"${id}" is a "${after.shape}" now, and was a "${before.shape}"`);
+    if (before.shape !== after.shape && !isOnlyRead(before, after)) {
+        reasons.push(changedShape(id, before.shape, after.shape));
     }
-    if (strictestEffect(before.effect, after.effect) !== before.effect) {
-        reasons.push(`The effect of "${id}" is "${after.effect}" now, and was "${before.effect}"`);
+    if (before.asks_when && after.asks_when && isStricter(after.asks_when, before.asks_when)) {
+        reasons.push(changedAsksWhen(id, before.asks_when, after.asks_when));
     }
     for (const label of after.labels.filter((l) => !before.labels.includes(l))) {
         reasons.push(`"${id}" now counts as ${LABEL_MEANING[label]}`);
@@ -53,11 +85,14 @@ function changedMeaning(before: ApprovedUse, after: ApprovedUse): string[] {
     const { id } = after;
     const reasons = graverMeaning(before, after);
 
-    if (strictestEffect(before.effect, after.effect) !== after.effect) {
-        reasons.push(`The effect of "${id}" is "${after.effect}" now, and was "${before.effect}"`);
+    if (isOnlyRead(before, after)) {
+        reasons.push(changedShape(id, before.shape, after.shape));
     }
-    // What a call that changes something can do is in its input
-    if (after.effect !== "none" && canonicalJson(before.input_schema) !== canonicalJson(after.input_schema)) {
+    if (before.asks_when && after.asks_when && isStricter(before.asks_when, after.asks_when)) {
+        reasons.push(changedAsksWhen(id, before.asks_when, after.asks_when));
+    }
+    // What an action can do is in its input
+    if (after.shape === "action" && canonicalJson(before.input_schema) !== canonicalJson(after.input_schema)) {
         reasons.push(`"${id}" takes other input now`);
     }
     // Of a unit, wyco knows by itself what it can read, from what the user approved
@@ -140,8 +175,8 @@ export function escalationReasons(before: ComparedUnit, after: ComparedUnit): st
         if (nextUse.start && !prevUse.start) {
             reasons.push(`Can start "${id}" now`);
         }
-        if (nextUse.effect !== "none" && canonicalJson(prevGrant) !== canonicalJson(nextGrant)) {
-            reasons.push(`Modified grant for ${nextUse.effect} capability "${id}"`);
+        if (nextUse.shape === "action" && canonicalJson(prevGrant) !== canonicalJson(nextGrant)) {
+            reasons.push(`Modified grant for the action "${id}"`);
         }
 
         const nextConfirm = nextGrant.confirm ?? "none";

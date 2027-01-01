@@ -1,7 +1,7 @@
 /*
  * --ask is reserved for wyco's own questions. Views can only paint inside their frame, so this
  * colour outside a frame always means wyco itself is asking. Do not use it for anything else.
- * --stopped is the same for units that wyco has stopped.
+ * --stopped is the same for units that wyco has stopped, and --unasked for what agents may do without asking.
  */
 :root {
     color-scheme: light dark;
@@ -18,6 +18,8 @@
     --ask-ink: #1c1700;
     --stopped: #b3261e;
     --stopped-ink: #ffffff;
+    --unasked: #c2410c;
+    --unasked-ink: #ffffff;
     --well: light-dark(#ffffff, #1e1e1f);
     --mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, monospace;
     font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -80,11 +82,13 @@ summary { cursor: pointer; }
 .rail .units li:has(.switch) button:not(.needs-you, .remove) { padding-inline-end: 76px; }
 .units .switch { position: absolute; inset-block-start: 50%; inset-inline-end: 36px; translate: 0 -50%; }
 .units .remove { position: absolute; inset-block-start: 50%; inset-inline-end: 3px; translate: 0 -50%; }
-.free-switching { margin-top: auto; padding: 0 10px; font-size: 14px; display: grid; gap: 8px; justify-items: start; }
-.free-switching .device-head { width: 100%; }
 .window-note { padding: 0 10px; color: var(--muted); font-size: 13px; }
 .window-note p { margin-top: 8px; }
+.window-note, .places { margin-top: auto; }
+.window-note + .places { margin-top: 0; }
 .places button { justify-content: space-between; }
+/* While agents may do harm without asking, also if the inbox is closed */
+.shell[data-risky="true"]::after { content: ""; position: fixed; inset: 0; border: 4px solid var(--unasked); pointer-events: none; z-index: 30; }
 
 .main { overflow-y: auto; padding: 12px 12px 40px; position: relative; scroll-padding: 12px; }
 .banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; background: var(--panel); color: var(--bad); padding: 10px 14px; border-radius: 10px; margin-bottom: 12px; }
@@ -204,6 +208,9 @@ summary { cursor: pointer; }
 .inbox-head { display: flex; align-items: center; justify-content: space-between; min-height: 30px; }
 .inbox-head h2 { font-size: 19px; letter-spacing: -0.01em; }
 .inbox-head .link { font-size: 13px; }
+.agent-warning { position: sticky; top: 0; z-index: 2; display: grid; gap: 4px; padding: 12px 14px; border-radius: 12px; background: var(--unasked); color: var(--unasked-ink); }
+.agent-warning .link { color: inherit; text-decoration: underline; text-underline-offset: 3px; }
+.agent-warning li { padding-inline-start: 10px; overflow-wrap: anywhere; }
 .device { display: grid; gap: 4px; padding: 10px 14px; border-radius: 12px; background: var(--ground); }
 .device-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .device-head .icon-button { margin-inline-end: -6px; }
@@ -252,7 +259,7 @@ summary { cursor: pointer; }
 .toast[data-level="alert"] strong { color: var(--bad); }
 @keyframes arrive { from { opacity: 0; translate: 0 8px; } }
 
-/* Sources and history */
+/* Agents, sources and history */
 .page { max-width: 860px; padding: 16px 12px; display: grid; gap: 14px; }
 .page > p { max-width: 62ch; }
 .page section { background: var(--panel); border-radius: 12px; padding: 18px; }
@@ -260,6 +267,10 @@ summary { cursor: pointer; }
 .capability { display: grid; gap: 8px; padding: 14px 0; border-top: 1px solid var(--line); }
 .capability:first-child { border-top: 0; }
 .capability:last-child { padding-bottom: 0; }
+.agent-action { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+li.agent-action { padding: 10px 0; border-top: 1px solid var(--line); }
+.agent-action label { white-space: nowrap; }
+.choice { font: inherit; font-size: 14px; color: var(--ink); background: var(--panel); min-height: 34px; padding: 0 8px; border: 1px solid var(--line); border-radius: 8px; flex: none; width: 220px; }
 .tiers { display: flex; flex-wrap: wrap; gap: 4px; }
 .tiers button { min-height: 30px; padding: 0 11px; border-radius: 7px; font-size: 14px; }
 .tiers button:hover { background: var(--hover); }
@@ -289,8 +300,8 @@ summary { cursor: pointer; }
     .rail ul { display: flex; margin: 0; }
     .rail li button:not(.link, .needs-you, .remove) { width: auto; }
     .rail .examples { white-space: nowrap; padding: 0; }
-    .free-switching { margin: 0; max-width: 260px; }
     .window-note { max-width: 260px; }
+    .agent-action { flex-wrap: wrap; gap: 6px 16px; }
     .main { flex: 1; padding: 8px 8px 32px; }
     .panel > h2, .panel-body, .panel-foot { padding-inline: 16px; }
     .tile[data-max] { height: calc(100dvh - 70px); }

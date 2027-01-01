@@ -1,15 +1,24 @@
 import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
 import { DaemonAuth, WycoGate, createDaemonApp } from "../../dist/exports.js";
-import { TEXT, install, program, submit, view, type Units } from "../helpers.ts";
+import { TEXT, install, offerAction, program, submit, view, type Units } from "../helpers.ts";
 
 const UNITS = {
-    game: program(),
-    focus: program({}, { output: undefined }),
+    game: program({ "home.alarm": {} }),
+    focus: program({ "home.alarm": {} }, { output: undefined }),
     board: view(),
     quote: program({}, { input: TEXT }),
     answer: program({}, { output: { shape: "request", schema: TEXT } }),
 };
+
+/** With actions of each kind. */
+const MODES = {
+    dim: program({ "home.light": {} }),
+    siren: program({ "home.light": {}, "home.alarm": {} }),
+    idle: program(),
+};
+
+const HOUR = 60 * 60_000;
 
 const settled = () => new Promise((resolve) => setTimeout(resolve, 20));
 
@@ -23,6 +32,8 @@ function setup(units: Units = UNITS) {
         switchOn: async (unitId, agentStart) => void switched.push(`${unitId} on, ${agentStart}`),
         switchOff: async (unitId) => void switched.push(`${unitId} off`),
     });
+    offerAction(gate, "home.light", "never");
+    offerAction(gate, "home.alarm", "tainted");
     install(gate, units);
 
     const as = (token: string) => async (method: string, route: string, body?: object) => {
@@ -38,9 +49,8 @@ function setup(units: Units = UNITS) {
     const decide = (requestId: string, decision: "approve" | "decline") =>
         user("POST", `/requests/${requestId}/decide`, { stage: "confirmation", decision });
     const collect = async (requestId: string) => (await agent("POST", `/requests/${requestId}/collect`, {})).status;
-    const letFreely = (minutes: number | null) => user("POST", "/agents/free-switching", { minutes });
-    const isFree = async () => (await user("GET", "/requests")).free_switching;
-    return { gate, switched, agent, user, wants, decide, collect, letFreely, isFree };
+    const choose = (ids: string[], choice: string) => user("POST", "/agents/choose", { ids, choice });
+    return { gate, switched, agent, user, wants, decide, collect, choose };
 }
 
 describe("An agent that switches a program", () => {
@@ -77,48 +87,43 @@ describe("An agent that switches a program", () => {
         assert.deepEqual([switched, await collect(id)], [[], "declined"]);
     });
 
-    it("needs no answer while the user lets agents do it", async (t: TestContext) => {
+    it("needs no answer for one that changes only what agents may change themselves", async () => {
+        const { switched, wants } = setup(MODES);
+        assert.equal((await wants("dim")).status, "ok");
+        assert.equal((await wants("idle")).status, "ok", "it changes nothing");
+        assert.equal((await wants("siren")).status, "awaiting_approval");
+        assert.equal((await wants("dim", false)).status, "awaiting_approval", "stopping one always asks");
+        assert.deepEqual(switched, ["dim on, unasked", "idle on, unasked"]);
+    });
+
+    it("needs none for what the user lets agents do, until that ends", async (t: TestContext) => {
         t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
-        const { gate, switched, wants, letFreely, isFree } = setup();
-        assert.equal(await isFree(), null);
-        await letFreely(15);
-        assert.deepEqual(await isFree(), { until: 1_000_000 + 15 * 60_000 });
-        const { http, status } = await wants("game");
-        assert.deepEqual([http, status, switched], [200, "ok", ["game on, unasked"]]);
-        assert.equal((await wants("game", false)).status, "ok");
-        assert.deepEqual([switched.at(-1), gate.approvals.list()], ["game off", []]);
+        const { gate, switched, wants, choose } = setup(MODES);
+        await choose(["start:siren"], "one_hour");
+        await choose(["stop:siren"], "allow");
+        assert.equal((await wants("siren")).status, "ok");
+        assert.equal((await wants("siren", false)).status, "ok");
+        assert.deepEqual([switched, gate.approvals.list()], [["siren on, unasked", "siren off"], []]);
         assert.equal(gate.audit.list().at(-1)!.details?.asked, false);
 
-        t.mock.timers.tick(15 * 60_000 - 1);
-        assert.equal((await wants("game")).status, "ok");
-        t.mock.timers.tick(1);
-        assert.equal((await wants("game")).status, "awaiting_approval");
-        assert.equal(await isFree(), null);
+        t.mock.timers.tick(HOUR);
+        assert.equal((await wants("siren")).status, "awaiting_approval");
+        assert.equal((await wants("siren", false)).status, "ok");
     });
 
-    it("needs none until wyco stops, or until the user ends that", async () => {
-        const { user, wants, letFreely, isFree } = setup();
-        await letFreely(null);
-        assert.deepEqual(await isFree(), { until: null });
-        assert.equal((await wants("focus")).status, "ok");
-        await user("DELETE", "/agents/free-switching");
-        assert.equal(await isFree(), null);
-        assert.equal((await wants("focus")).status, "awaiting_approval");
-        assert.equal(setup().gate.switching.freeSwitching, null, "it never outlasts wyco");
-    });
-
-    it("can't let itself do that", async () => {
-        const { agent, wants } = setup();
-        const answers = [await agent("POST", "/agents/free-switching", { minutes: 60 }), await agent("DELETE", "/agents/free-switching")];
-        assert.deepEqual(answers.map(({ code }) => code), ["SHELL_ONLY", "SHELL_ONLY"]);
-        assert.equal((await wants("game")).status, "awaiting_approval");
+    it("is refused if the user blocked it", async () => {
+        const { gate, switched, wants, choose } = setup(MODES);
+        await choose(["start:dim"], "block");
+        const { http, code, message } = await wants("dim");
+        assert.deepEqual([http, code, message], [400, "ACCESS_DENIED", 'The user keeps agents from starting "dim"']);
+        assert.deepEqual([switched, gate.approvals.list()], [[], []]);
+        assert.equal(gate.audit.list().at(-1)!.outcome, "denied");
     });
 
     it("hears why a unit has no switch", async () => {
-        const { gate, switched, wants, letFreely } = setup({ ...UNITS, stuck: program({ game: {} }) });
+        const { gate, switched, wants } = setup({ ...UNITS, stuck: program({ game: {} }) });
         submit(gate, { planned: program() });
         gate.removeUnit("game");
-        await letFreely(null);
         const says = async (unitId: string) => {
             const { http, code, message } = await wants(unitId);
             assert.deepEqual([http, code], [400, "NOT_SWITCHABLE"], unitId);
@@ -155,8 +160,8 @@ describe("An agent that switches a program", () => {
     });
 
     it("doesn't hear how it went if the user wasn't asked", async () => {
-        const { gate, wants, letFreely } = setup();
-        await letFreely(null);
+        const { gate, wants, choose } = setup();
+        await choose(["start:game", "stop:game"], "allow");
         const switchOff = () => Promise.reject(new Error("Still running"));
         gate.switching.switchWith({ switchOn: () => new Promise(() => {}), switchOff });
         assert.deepEqual([(await wants("game")).status, (await wants("game", false)).status], ["ok", "ok"]);
@@ -166,8 +171,8 @@ describe("An agent that switches a program", () => {
     });
 
     it("can only do it 20 times a minute without asking", async () => {
-        const { switched, wants, letFreely } = setup();
-        await letFreely(60);
+        const { switched, wants, choose } = setup();
+        await choose(["start:game"], "one_hour");
         for (let i = 0; i < 20; i++) {
             assert.equal((await wants("game")).status, "ok");
         }

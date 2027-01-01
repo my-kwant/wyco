@@ -10,6 +10,9 @@ import {
 } from "@wyco/core";
 import { z } from "zod";
 
+/** One of the reasons had another name until 2027. */
+const SavedReasonSchema = z.preprocess((reason) => (reason === "destructive" ? "always" : reason), AskReasonSchema);
+
 const SavedUnitSchema = z
     .object({
         id: z.string().regex(UNIT_ID),
@@ -20,7 +23,7 @@ const SavedUnitSchema = z
         /** What an agent or the user gave the unit. */
         input: z.record(z.unknown()),
         /** What the user no longer wants to be asked about. Missing if that is nothing. */
-        unasked: z.array(AskReasonSchema).optional(),
+        unasked: z.array(SavedReasonSchema).optional(),
         updatedAt: z.number().int().nonnegative(),
     })
     .strict();

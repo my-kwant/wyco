@@ -9,8 +9,8 @@ const OFFERS = {
     "bank.read": { labels: ["sensitive"] },
     "news.read": { labels: ["untrusted"] },
     "clock.read": {},
-    "home.light": { effect: "mutating" },
-    "home.wipe": { effect: "destructive" },
+    "home.light": { shape: "action", asks_when: "tainted" },
+    "home.wipe": { shape: "action", asks_when: "always" },
     "web.search": { labels: ["external"] },
 } satisfies Record<string, Partial<CapabilityDescriptor>>;
 
@@ -26,7 +26,6 @@ function setup() {
             description: id,
             shape: "request",
             labels: [],
-            effect: "none",
             input_schema: { type: "object", properties: {} },
             output_schema: {},
             tiers: { full: { reduce: "full" } },
@@ -160,7 +159,7 @@ describe("What the user is asked about in runs is up to the unit that they come 
         const { gate, use, asks, open } = setup();
         install(gate, UNITS);
         gate.setUnasked("board", ["sensitive"]);
-        gate.setUnasked("search", ["sensitive", "destructive"]);
+        gate.setUnasked("search", ["sensitive", "always"]);
         assert.deepEqual([unaskedOf(gate, "board"), unaskedOf(gate, "search")], [["sensitive"], []]);
 
         const table: Record<string, string[]> = {};
@@ -176,7 +175,7 @@ describe("What the user is asked about in runs is up to the unit that they come 
 
     it("until an update of the other unit changes what that is about", () => {
         const { gate } = setup();
-        const chosen: AskReason[] = ["sensitive", "destructive"];
+        const chosen: AskReason[] = ["sensitive", "always"];
         install(gate, UNITS);
         gate.setUnasked("board", chosen);
         submit(gate, { search: { ...UNITS.search, purpose: "Search better" } });
@@ -185,7 +184,7 @@ describe("What the user is asked about in runs is up to the unit that they come 
         // Private data could go somewhere else now
         const wider = taking({ "web.search": { max_calls_per_minute: 5 }, "home.wipe": {}, "home.light": {} });
         install(gate, { search: wider });
-        assert.deepEqual(unaskedOf(gate, "board"), ["destructive"]);
+        assert.deepEqual(unaskedOf(gate, "board"), ["always"]);
     });
 
     it("and new code for the other unit waits while something is switched off", () => {
@@ -207,16 +206,16 @@ describe("What the user is asked about in runs is up to the unit that they come 
         const { units } = (await res.json()) as { units: Array<{ id: string; access: Array<Record<string, unknown>> }> };
         const shownIn = (unitId: string, used: string) => {
             const { access } = units.find(({ id }) => id === unitId)!;
-            const { labels, effect, reasons, asks } = access.find(({ id }) => id === used)!;
-            return [labels, effect, reasons, asks];
+            const { labels, asks_when, reasons, asks } = access.find(({ id }) => id === used)!;
+            return [labels, asks_when, reasons, asks];
         };
         assert.deepEqual(shownIn("board", "search"), [
             ["external"],
-            "destructive",
-            ["destructive", "sensitive"],
+            "always",
+            ["always", "sensitive"],
             "typed_confirm",
         ]);
-        assert.deepEqual(shownIn("wall", "lamp"), [[], "mutating", ["confirm"], "per_invocation"]);
+        assert.deepEqual(shownIn("wall", "lamp"), [[], "tainted", ["confirm"], "per_invocation"]);
     });
 });
 

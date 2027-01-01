@@ -103,7 +103,6 @@ export class Home {
             server_id: id.split(".")[0],
             shape: "stream",
             labels: [],
-            effect: "none",
             input_schema: NOTHING,
             output_schema: { type: "null" },
             tiers: { full: { reduce: "full" } },
@@ -113,12 +112,12 @@ export class Home {
         });
         const offer = (descriptor: CapabilityDescriptor, invoker: CapabilityInvoker) => ({
             descriptor,
-            declared: { labels: descriptor.labels, effect: descriptor.effect },
+            declared: descriptor,
             invoker,
             device: this.control,
         });
         const change = (id: string, description: string, input_schema: JsonSchema) =>
-            offer(describe(id, { description, shape: "fire", effect: "mutating", input_schema }), async (input) =>
+            offer(describe(id, { description, shape: "action", asks_when: "never", input_schema }), async (input) =>
                 this.set(input as Partial<Look>),
             );
 

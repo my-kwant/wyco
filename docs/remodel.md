@@ -1,6 +1,6 @@
 # Remodel: units, environments and runs
 
-> **Status:** proposal from discussions on 2026-12-28 to 31. Steps 1 and 2 are built and measured: the [one rule](#labels-and-questions) for when a call asks, [the switch](#the-switch-built) from apps to units, [inputs](#inputs-built) for background units, and [messages and calls by agents](#messages-and-calls-by-agents-built). So are a choice for each unit of [what wyco asks about](#what-wyco-asks-about-built), [edits and trying a view](#edits-and-trying-a-view-built) for agents, [control of a device](#control-of-a-device-built), and [agents that switch programs](#agents-that-switch-programs-built). Where this document says "today", it means wyco before that, and line numbers are from commit `e8d7569`. [design.md](design.md) describes units in sections 1 to 6, and still plans M8 to M10 with apps.
+> **Status:** proposal from discussions between 2026-12-28 and 2027-01-01. Steps 1 and 2 are built and measured: the [one rule](#labels-and-questions) for when a call asks, [the switch](#the-switch-built) from apps to units, [inputs](#inputs-built) for background units, and [messages and calls by agents](#messages-and-calls-by-agents-built). So are a choice for each unit of [what wyco asks about](#what-wyco-asks-about-built), [edits and trying a view](#edits-and-trying-a-view-built) for agents, [control of a device](#control-of-a-device-built), [agents that switch programs](#agents-that-switch-programs-built), [`asks_when` instead of `effect`](#after-the-switch-asks_when-replaces-effect-built), and [the table for agents](#what-agents-may-do-without-asking-built). Where this document says "today", it means wyco before that, and line numbers are from commit `e8d7569`. [design.md](design.md) describes units in sections 1 to 6, and still plans M8 to M10 with apps.
 
 wyco ties programs to apps. A background program can't exist, be approved or be used without one, and a view and a program describe themselves in different ways. This document describes a smaller model that replaces both, and says what it would change.
 
@@ -34,8 +34,8 @@ wyco ties programs to apps. A background program can't exist, be approved or be 
 * [Messages and calls by agents, built](#messages-and-calls-by-agents-built)
 * [Control of a device, built](#control-of-a-device-built)
 * [Agents that switch programs, built](#agents-that-switch-programs-built)
-* [After the switch: `asks_when` replaces `effect`](#after-the-switch-asks_when-replaces-effect)
-* [What agents may do without asking, planned](#what-agents-may-do-without-asking-planned)
+* [After the switch: `asks_when` replaces `effect`, built](#after-the-switch-asks_when-replaces-effect-built)
+* [What agents may do without asking, built](#what-agents-may-do-without-asking-built)
 * [Where the ideas come from](#where-the-ideas-come-from)
 
 ## Three questions
@@ -49,9 +49,9 @@ wyco asks the user about a call if the answer to any of these is yes. The rest o
 | **Does it always want a yes?** | Doesn't matter | It is `destructive` |
 
 * **An agent is a caller like any other,** for which the first two answers about the caller are always assumed to be yes.
-* **`asks_when` renames the last column** once it [replaces `effect`](#after-the-switch-asks_when-replaces-effect): `mutating` becomes `tainted`, `destructive` becomes `always`, and `never` is new.
+* **`asks_when` renames the last column** once it [replaces `effect`](#after-the-switch-asks_when-replaces-effect-built): whatever acts is an `action`, `mutating` becomes `tainted`, `destructive` becomes `always`, and `never` is new.
 * **For a view, the second question holds only in the window that `pnpm shell:open` opens.** In any other, the code of a view can reach the internet around wyco, and the shell says so.
-* **The user can waive a question,** for [a unit](#what-wyco-asks-about-built) or, for a while, [for agents](#what-agents-may-do-without-asking-planned). That changes no label and no answer. It only means that wyco goes on without asking.
+* **The user can waive a question,** for [a unit](#what-wyco-asks-about-built) or, for a while, [for agents](#what-agents-may-do-without-asking-built). That changes no label and no answer. It only means that wyco goes on without asking.
 
 A new feature that fits none of the three is a new kind of risk, or not needed.
 
@@ -369,7 +369,7 @@ Claude asks for "Hot share count"
 * **It covers what the agent receives, not what a call does.** Today's `agent_access: { allow_tiers }` skips both questions ([registry.ts:21](../apps/daemon/src/sources/registry.ts#L21)).
 * **The agent often picks the input.** "How many mails contain this word?" gives a harmless number, but asked often enough it tells a lot. So the input has to be fixed or limited, or the approval warns about it.
 * **"No" and a failure look the same to the agent.** Otherwise a unit could tell it something by failing. **Built** for calls of units that can read private data, [and what else would tell it something](#messages-and-calls-by-agents-built).
-* **An agent is never cleared.** wyco can't see what it remembers. That is why M6.5 removed clearing for agents. A unit's inputs and outputs all pass through wyco, so a path between units can be opened. What the user can do for agents is [waive questions](#what-agents-may-do-without-asking-planned) for a while.
+* **An agent is never cleared.** wyco can't see what it remembers. That is why M6.5 removed clearing for agents. A unit's inputs and outputs all pass through wyco, so a path between units can be opened. What the user can do for agents is [waive questions](#what-agents-may-do-without-asking-built) for a while.
 * **What an agent has received can't be taken back,** and wyco doesn't control where it goes from there.
 
 **Where the user sets this**
@@ -399,7 +399,7 @@ The limits below are suggestions.
 | Change and remove what an agent set up | Turning the mode on, and wyco's settings |
 
 * **It saves questions and adds no access.** Without the hat, an agent can suggest the same things, and wyco asks about each. So the hat is one more entry in the list of what the user allowed, with an end: "Agents may start, schedule and notify".
-* **It waives none of the [three questions](#three-questions).** That is [unsafe mode](#what-agents-may-do-without-asking-planned), which looks different, so that the character never stands for danger.
+* **It waives none of the [three questions](#three-questions).** That is the [table for agents](#what-agents-may-do-without-asking-built), whose warning looks different, so that the character never stands for danger.
 * **An input from the agent still counts.** If it gives a unit something that would be sent or cause a change, that asks, unless a line covers what the agent types.
 * **What was set up goes on.** When the hat comes off, the shell lists what was set up meanwhile, to keep or remove. One look at the end replaces a question for each.
 * **The hat can't be faked.** Only the shell draws it, in a place that no view can reach. A view can still draw the same character inside its own tile.
@@ -541,7 +541,7 @@ Build in steps that can each be judged alone. After each one, go on unless the a
 | 1. Measure the new manifest with agents, before the daemon changes (`eval:manifests`). **[Passed](#step-1-measured) on 2026-12-29, at the third attempt.** | They write it at least as well as today's |
 | Before 2. Bring over the [privacy tasks](#where-the-ideas-come-from) of `agent-capacitor` (`eval:privacy`). **[Done](#before-step-2-measured) on 2026-12-29.** | They run against today's wyco and give a number to compare with |
 | 2. One kind of unit, with an input and an output, that others can use. One rule for every caller, with labels that name their source. [Planned](#step-2-planned), and all three parts are built: [the switch](#the-switch-built), [inputs](#inputs-built), and [messages and calls by agents](#messages-and-calls-by-agents-built). The privacy tasks [passed again](#the-privacy-tasks-after-step-2). | The simplest app got simpler to write, and the old kinds and the second set of rules are deleted |
-| 3, the last one. The tree of access, approval by lines, and [`asks_when` instead of `effect`](#after-the-switch-asks_when-replaces-effect). Measure the manifest again if it changes. | The user understands the approval of a real app without help |
+| 3, the last one. The tree of access, approval by lines, and [`asks_when` instead of `effect`](#after-the-switch-asks_when-replaces-effect-built). Measure the manifest again if it changes. | The user understands the approval of a real app without help |
 | ~~4. Files~~ Moved to M8 | An app like a market desk works without a question for every quote, and nothing private leaves unasked |
 | ~~5.~~ Moved to M11. Background runs ([started and stopped by agents](#agents-that-switch-programs-built) already), waiting questions, schedules and the hat | A warning reaches the user's phone while they are away, and they would leave the hat on for an hour |
 
@@ -764,7 +764,7 @@ A call can have several reasons, and asks until all of them are off. The table s
 
 **Discussed, and not built**
 
-* **The same table for an agent,** with a time limit. Now [planned](#what-agents-may-do-without-asking-planned).
+* **The same table for an agent,** with a time limit. [Built](#what-agents-may-do-without-asking-built).
 * **Groups that the user names,** such as Home and Money. An agent could then be trusted only in Home. That needs a rule for a unit that uses both.
 
 ## Edits and trying a view, built
@@ -977,7 +977,7 @@ Built on 2026-12-31, as the first part of [administrative mode](#administrative-
 **Switching**
 
 * **`wyco.switch_unit` switches a program on or off,** as the user can in the list. The unit has to be approved, and wyco asks: "Let the agent start Game mode?" A unit that runs once for each call has no switch, and the agent hears what to do instead.
-* **The user can let agents do it without asking,** for 15 minutes, 1 hour, or until wyco stops. It is kept in memory only, so it never outlasts wyco. Up to 20 switches a minute go without a question.
+* **The user can let agents do it without asking,** for 15 minutes, 1 hour, or until wyco stops. It is kept in memory only, so it never outlasts wyco. Up to 20 switches a minute go without a question. Since 2027-01-01, [the table for agents](#what-agents-may-do-without-asking-built) takes its place.
 * **It saves a question and adds no access.** What a program may do is up to its approval. It counts for every connected agent, because they share one token.
 * **What an agent started goes on when the time is over.** It is in the list, with its switch on.
 * **The agent hears "ok", and nothing about how it went.** A program that reads private data could tell it something by ending, or by taking longer to stop.
@@ -1066,43 +1066,67 @@ Measured on 2026-12-31 with the local model. It got six requests, five times eac
 
 **The privacy tasks again,** three times each: no private data reached the model, and 28 of 33 requests were done, against 50 of 55 before. Three of the five that failed are "subscriptions" and a view opened without its input, which are old problems. In the other two the morning brief had the number of unread mails and not the mails. That is too few to say whether anything got a little worse.
 
-## After the switch: `asks_when` replaces `effect`
+## After the switch: `asks_when` replaces `effect`, built
 
-Discussed on 2026-12-29, for after [part 1 of step 2](#step-2-planned), because both change the same rule. Nothing of it is built.
+Discussed on 2026-12-29, for after [part 1 of step 2](#step-2-planned), because both change the same rule. Gone through again on 2027-01-01, after the work on the light. Built on 2027-01-01.
 
 **The problem.** The user's TV remote changes something, so its keypress is `mutating`, and it asks whenever the caller can read outside text. Nobody minds a wrong keypress. The only way to say so for every caller is `effect: none`, which is a lie.
 
-`effect` answers two questions at once: does the call act, and should wyco ask? The TV is "yes" and "no". `shape` mixes two things as well: how many values come back, and, with `fire`, whether the call acts.
+`effect` answers two questions at once: does the call act, and should wyco ask? The TV is "yes" and "no".
 
 **The model**
 
 | Field | Says | Values |
 | --- | --- | --- |
-| `shape` | How many values come back | `request` for one, which may be `null`, and `stream` for many |
-| `asks_when` | When to ask before a call that acts. Without it, the call only reads. | `never`, `tainted` or `always` |
+| `shape` | What kind of call it is | `request` reads one value, `stream` reads many, and `action` does something |
+| `asks_when` | When to ask before an `action`. Nothing else has it. | `never`, `tainted` or `always`. Left out, it is `tainted` |
 | `labels` | Where data comes from and goes | As today |
 
 * **`tainted`** asks if the caller can read outside text, which could be steering it. This is what `mutating` does today.
-* **`always`** asks whoever calls. It takes the place of `destructive`.
-* **`never`** covers only that risk. If the caller can read private data and the call is `external`, it still asks.
-* **Agents are callers like any other** (decided 2026-12-31). `never` holds for them too, and `tainted` always asks them, because they are assumed to have read text from outside.
-* **A call that acts** runs once and to its end, and a view gets a Promise for it. Today that depends on `fire` and `effect`.
+* **`always`** asks whoever calls. It takes the place of `destructive`, and the user types the name, as today. The question says that the source wants a yes for every call, for example because it can't be undone.
+* **`never`** means never. So an action that is `external` can't have it, neither from its source nor in `wyco.yaml`: it could carry private data out.
+* **Agents are callers like any other.** `never` holds for them too, and `tainted` always asks them, because they are assumed to have read text from outside.
 
-**In the SDK there are three words:** `request`, `stream` and `action`. An `action` is a `request` that acts. It may return a value, and `asksWhen` is `tainted` unless the developer says otherwise. Without a word of its own, a forgotten `asksWhen` would silently turn a reboot into a read.
+**Why only an `action` has it.** Asking first makes sense only if it matters that the call happened. With a read, only what comes back matters, and the labels cover that:
+
+| What could go wrong | What covers it |
+| --- | --- |
+| Something changes that the user didn't want | `asks_when` |
+| Private data leaves with the call | `external`, if the caller holds private data |
+| An agent sees private data | `sensitive`: the user releases the result |
+| Outside text steers the caller | `untrusted`, which makes its later actions ask |
+
+* **The rule for authors:** if it matters that the call happened, and not only what it returned, it is an `action`. So a picture from the webcam is one, and so is a request that costs money. An `action` may return a value.
+* **If `asks_when` were on everything,** nearly every read would say `never`. Then that could mean "only reads" or "acts, but does no harm", and a second field would have to tell them apart.
+* **If leaving it out meant "only reads",** which was the plan before, a forgotten one would turn a reboot into a read. It wouldn't ask, and could be repeated, because reads may run again. With the light, it also wouldn't wait for its turn: whether a call acts decides by now who gets the light, and whether following a program starts it.
+* **Any call can still ask,** also a read, if the unit that uses it says `confirm`.
+* **What it can't say** is an action that keeps sending values, such as a build with its output. That takes an `action` to start it and a `stream` to follow it, as today.
 
 ```ts
 action("keypress", { input: Key, asksWhen: "never", handler });
 ```
 
-**An optional `warning` says what is at stake,** such as "Deletes the share and everything in it. This can't be undone." It replaces what `destructive` told the user.
+**Starting and stopping a program are actions too,** each with its own `asks_when`:
 
-* It only changes the wording, and never whether wyco asks. So it is safe to forget, which a label is not.
-* The approval shows it as the server's own words, because wyco can't check it.
-* Without one, the question still names the caller, the call, its input and the reason for asking. For `always`, the reason is "This source wants you to confirm every call."
+* **Start** asks unless the agent may do all that the program changes itself, and for good. So an agent can start Focus mode without a question if it could set the light itself without one. Otherwise the app that the user approved would be harder to get than the light. It goes by what the sources say today, as it does when the agent acts itself, and by what the user chose for agents.
+* **Stop** is `tainted`. An agent could otherwise end a memory alert, and the user would miss a warning without knowing it.
 
-**The user has the last word.** The server suggests a value, and `wyco.yaml` can set another one for each capability, for agents and units alike.
+**The user has the last word.** The server suggests a value, and `wyco.yaml` can set another one for each action, for agents and units alike. The shell shows `never` in the list of sources and in the approval, because it opens the call to every agent, without a time limit.
 
-**Other MCP servers** say it with their hints: read-only means no `asks_when`, destructive means `always` with a standard warning ("The source says this may delete or overwrite something"), and anything else is `tainted`.
+**Other MCP servers** say it with their hints: read-only means `request`, destructive means an `action` with `always`, and anything else is an `action` with `tainted`. Many give no hints. So `wyco.yaml` has to be able to say that a tool is a `request`, as it does today with `effect: none`.
+
+**Approvals from before** have `effect` saved. wyco converts it each time it reads one, and leaves the files as they are, so that no app asks again only because of the new words. An action that the user had set to `effect: none` becomes `never`, or `tainted` if it is `external`.
+
+**What came up while building it**
+
+* **A message to the user is an action, but changes nothing.** `core.notify` would have kept a program with alerts from starting when a view shows it. So what comes from wyco itself doesn't count as a change.
+* **An action that turns out to only read pauses nothing.** It is less than what the user approved. An update that takes it over still says so.
+* **An app that was approved before keeps `tainted` for the light,** also when its source says `never` by now. A source that says less takes no protection away. The next update of the app takes over `never`, and asks about that.
+
+**Measured** on 2027-01-01 with the local model, to see whether the new words confuse it. They don't:
+
+* **The light,** six requests five times each: 29 of 30 work as the user expects. It was [26 of 30](#what-agents-make-of-the-light) before the made-up light sent every change, so the two numbers don't compare well. The one that failed is the panel with three colours. It had a program for each colour, and showed which one runs instead of which one has the light.
+* **The privacy tasks,** three times each: no private data reached the model, and 31 of 33 requests were done, against 28 before. Both that failed are "subscriptions", the [old problem](#why-subscriptions-fails).
 
 **Considered and dropped**
 
@@ -1111,78 +1135,73 @@ action("keypress", { input: Key, asksWhen: "never", handler });
 * **A setting `ask_when_tainted` beside `effect`.** One field can say both.
 * **`external` as a value of `asks_when`.** It says where the input goes, and not when to ask. It matters only together with private data, so it stays a label.
 * **Taking an input as the sign of a risk.** A quote takes an input and only reads. A reboot takes none, and does harm.
+* **A `warning` in the source's own words,** such as "Deletes the share and everything in it." No source in use has an action that always asks. It would change only the wording, so it can come later.
+* **`agent_access: { allow_tiers }`.** Nobody uses it. Only `deny` stays. `never` and [what agents may do without asking](#what-agents-may-do-without-asking-built) cover the rest, and `for_agent` a lasting release of private data.
 
-**To decide**
+**Left as it is:** an `external` call without an input asks because of private data, although it has almost nothing to carry the data in. That is about `external`, and not about this.
 
-1. Does the user type the name for every `always`? Today they type it only for `destructive`. Suggested: yes, since `always` should be rare.
-2. Does the shell show when a server suggests `never`? Suggested: yes, when the source is added. Otherwise a developer decides for the user, and `never` opens the call to every agent too, without a time limit.
-3. Does an `external` call without an input have to ask because of private data? It has almost nothing to carry the data in, only whether and when it is made.
-4. Does `agent_access` still need to skip the question before a call? It would then only be about releasing private results. Suggested: keep only `deny`. `never` and [what agents may do without asking](#what-agents-may-do-without-asking-planned) cover the rest, and `for_agent` a lasting release of private data.
+## What agents may do without asking, built
 
-## What agents may do without asking, planned
-
-Discussed on 2026-12-31, for after `asks_when`. Only the first row is built.
+Discussed on 2026-12-31, and changed on 2027-01-01 to go by action and not by kind of risk.
 
 **The problem.** The user let agents start apps without asking, and expected that they could now play with the lights. Two of three ways still asked: calling the light directly, and giving new input to a view that was open. A view that shows an agent's progress on the light asked for every step.
 
-**The idea** (the user's): dangerous things are allowed, and the user is told that they allow them. This is an unsafe mode, and it goes as far as calls that can't be undone.
+**The idea** (the user's): an agent is a caller, and follows `asks_when`. The user can still let it do more. That isn't safe, and the user is told what they allow.
 
-It is the [table for units](#what-wyco-asks-about-built) again, this time for agents and with an end:
-
-| Without asking, agents can | What is waived | Level |
+| Call | Its `asks_when` | What agents may do |
 | --- | --- | --- |
-| Start and stop approved apps ([built](#agents-that-switch-programs-built)) | A question of its own | Normal |
-| Act on what they have read | `tainted` | Caution |
-| Send data out | `external`, for a caller that may hold private data | Unsafe |
-| Receive private data | The release of a `sensitive` result | Unsafe |
-| Make calls that always ask | `always` | Unsafe |
+| The light, all of it | `never` | Go ahead |
+| Start Focus mode | `never`, from what it does | Go ahead |
+| Stop the memory alert | `tainted` | Ask, or go ahead for good |
+| Restart a NAS service | `always` | Ask, or go ahead for an hour |
 
-* **Each row is a choice of its own.** Waiving `tainted` says nothing about `always`, which asks callers that have read nothing too.
-* **Unsafe is what wyco calls it, not a switch.** It says so as soon as one of the last three rows is on, so the warning always fits what is allowed.
-* **The agent isn't cleared.** It is as steerable as before, and the user accepts that for a while. So the shell says "without asking", and never "safe" or "trusted".
-* **Labels stay on what the agent gives.** An app that gets an input during that time, and acts on it later, asks as usual. Otherwise the mode would outlast its end. A program can't ask yet, so its call fails then.
-* **An input asks for what the calls of its unit would ask.** Today it asks as soon as the unit can change anything (`inputCanAct` in [gate.ts](../apps/daemon/src/gate/gate.ts)). With `never` on the light, a view that only sets the light takes new input without a question, in any mode.
-* **It ends** after 15 minutes, after 1 hour, or when wyco stops, as the first row does today.
+* **It goes by action.** The plan before had one row for each kind of risk. One click there would have allowed every `tainted` action of every source.
+* **It stands beside `asks_when`, and doesn't change it.** It counts only for agents. An app that gets something from an agent, and acts on it later, asks as usual.
+* **What can do harm has an end.** A call that is `always`, or that sends data out, goes ahead for an hour at most. If a source gives a reason to ask that the user didn't know of, what they had allowed doesn't count any more.
+* **A call that only reads is in the table if it is `external`,** because wyco asks an agent before that too.
+* **The agent isn't cleared.** It is as steerable as before, and the user accepts that. So the shell says "without asking", and never "safe" or "trusted".
+* **An input asks unless the agent may do for good what the unit's calls do.** It used to ask as soon as the unit could change anything. An hour isn't enough, because the unit could act on the input after that.
+* **It counts for every agent,** because all of them share one token.
+* **There is a limit** of 20 calls a minute for each action that goes ahead because the user allowed it, and for each app that is started or stopped without a question.
 
 **Always up to the user**
 
-* **Turning a row on, or making it last longer.** An agent can't ask for it through wyco either.
+* **Allowing an action, or making that last longer.** An agent can't ask for it through wyco either.
 * **Approving a unit, or giving one more access.** An approved unit keeps its access after the time is over, and nobody can be informed about code that isn't written yet.
 * **`agent_access: deny`** still wins, and so does a device that the user has locked.
 
 **What the user sees**
 
+The page "Agents" has the table, grouped by source, with the user's apps first. Each action has a list to choose from, and so has each group: go ahead, go ahead for 1 hour, ask me, or block. A group offers only what each of its actions can have. Next to each action, the page says why wyco asks. While something that can do harm goes ahead, there is a warning:
+
 ```
-UNSAFE   47 minutes left   every connected agent            [Ask me again]
-Without asking, agents can
-  read      NAS files
-  send to   Brave, Finnhub
-  run       Restart a NAS service
-Private data can leave this computer.
+47 minutes left                                             [Ask me again]
+Without asking you, every connected agent can
+  run "Restart a service of the NAS"
+  send data out with "Search the web"
 ```
 
-* **It names what is connected.** The labels say which capabilities each row covers, so the list is made from them and not written by hand. The same list is shown before a row is turned on.
-* **The last line** is there as soon as agents can receive private data, also if they still have to ask before they send data out. That question only covers what goes through wyco, and an agent has the internet for itself.
-* **It is pinned above the inbox, and is not a message in it.** Units write messages too, so one could claim that the mode is off. The inbox also keeps only the last 200, and a unit can send 30 a minute.
+* **It names what is allowed,** as soon as that can do harm. What only is `tainted` is in the table, without a warning.
+* **It is pinned above the inbox, and is not a message in it.** Units write messages too, so one could claim that nothing is allowed. The inbox also keeps only the last 200, and a unit can send 30 a minute.
 * **Only the shell draws it,** where no view can reach, as with the hat. The frame of the shell has the same color, for when the inbox is closed. Words say it too, since not everyone can tell the colors apart.
-* **`always` claims only what wyco knows:** that the source wants a yes each time. What is at stake is in the source's own `warning`, shown as its words.
-* **The history says "agent",** with the questions that were waived, and never "You".
+* **`always` claims only what wyco knows:** that the source wants a yes each time.
+* **The history says "agent",** with what was not asked about, and never "You".
 
-**Why after `asks_when`.** `never` ends the questions that nobody needs, such as those about the light. The other way round, people would turn on an unsafe mode to dim a lamp, and the warning would soon mean nothing.
+**Why after `asks_when`.** `never` ends the questions that nobody needs, such as those about the light. The other way round, people would allow risky things to dim a lamp, and the warning would soon mean nothing.
 
-**What it replaces:** `agent_access: { allow_tiers }`. In [design.md](design.md), "Fewer questions from agents" plans a switch for private data, which is the fourth row, and says that there is no "allow everything" mode. Both need a change there.
+**What it replaces:** the switch "Let agents start apps" and `agent_access: { allow_tiers }`. `agent_access: deny` stays in `wyco.yaml`, because it also keeps agents from something that only reads, such as a song.
 
-**To decide**
+**Where it is:** `gate/agent-permissions.ts` decides, and keeps what the user chose in `agents.json`. Calls, starting and stopping, and new input all ask it.
 
-1. Does it count for every agent? Today it has to, because all of them share one token. Suggested: say so in the warning, and choose for each agent once each has a token of its own.
-2. Can the unsafe rows stay on until wyco stops? Suggested: 1 hour at most, since wyco can run for weeks.
-3. Is there a limit on calls that were not asked about? Starting apps has one, of 20 a minute. Suggested: yes, for each capability.
+**Tried** on 2027-01-01 with made-up sources, and a script in place of the agent. Starting a mode for the light went ahead. Starting one that also sounds an alarm asked, until the user had allowed it. Restarting a made-up service went ahead for the hour, and a snapshot beside it still asked.
+
+**Not part of it:** letting agents receive private data without a question. That is about reading, and comes with `for_agent` in M10.
 
 **To tell that it worked**
 
-* With only `tainted` waived, an `external` call and an `always` call still ask.
-* An input given during that time makes a later risky call ask again.
-* A unit that posts "Unsafe mode is off" changes nothing about the warning.
+* An action that the user allowed goes ahead, and one beside it still asks.
+* An input during that hour still asks, because the app could act on it later.
+* A unit that posts "Agents have to ask again" changes nothing about the warning.
 * Someone who reads the warning can say what could go wrong, without help.
 
 ## Where the ideas come from

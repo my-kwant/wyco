@@ -1,4 +1,4 @@
-import { createServer, request, stream } from "@wyco/sdk";
+import { action, createServer, request, stream } from "@wyco/sdk";
 import { z } from "zod";
 
 /** A made-up NAS, for tests that need a real source with private data. */
@@ -62,7 +62,6 @@ nas.register(
     request("shares.list", {
         description: "List NAS shares and capacity metrics",
         labels: ["sensitive"],
-        effect: "none",
         output: z.array(
             z.object({
                 name: z.string().describe("Share name"),
@@ -85,7 +84,6 @@ nas.register(
     request("files.read", {
         description: "Read a text file stored on the NAS",
         labels: ["sensitive"],
-        effect: "none",
         input: z.object({
             path: z.string().min(1).describe("Absolute path of the file to read"),
         }),
@@ -129,10 +127,10 @@ nas.register(
 );
 
 nas.register(
-    request("service.restart", {
+    action("service.restart", {
         description: "Restart a running NAS daemon service",
         labels: [],
-        effect: "destructive",
+        asksWhen: "always",
         input: z.object({
             name: z
                 .enum(["smb", "nfs", "plex", "docker"])
@@ -152,10 +150,10 @@ nas.register(
 );
 
 nas.register(
-    request("fan.setTargetTemp", {
+    action("fan.setTargetTemp", {
         description: "Set the NAS fan controller target temperature",
         labels: [],
-        effect: "mutating",
+        asksWhen: "tainted",
         input: z.object({
             targetTempC: z
                 .number()

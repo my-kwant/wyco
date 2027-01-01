@@ -45,7 +45,8 @@ const CAPABILITIES: Record<string, Partial<CapabilityDescriptor>> = {
         tier_order: ["count", "names", "full"],
     },
     "nas.fan": {
-        effect: "mutating",
+        shape: "action",
+        asks_when: "tainted",
         input_schema: {
             type: "object",
             description: "What to set",
@@ -79,7 +80,6 @@ function registryOf(capabilities: Capabilities = CAPABILITIES, yaml = ""): Capab
                 description: `About ${id}`,
                 shape: "request",
                 labels: [],
-                effect: "none",
                 input_schema: { type: "object", properties: {} },
                 output_schema: {},
                 tiers: { full: { reduce: "full" } },
@@ -126,8 +126,8 @@ describe("What an Environment holds (M7.5)", () => {
     it("says what another unit returns, with the labels of all that one may read, and not what it uses", () => {
         const watch = program({ "nas.shares": {}, "news.latest": {} });
         const { board } = together({ board: view({ watch: {} }), watch });
-        const { source, shape, effect, labels, output_schema } = useOf(board!, "watch");
-        assert.deepEqual([source, shape, effect], ["units", "stream", "none"]);
+        const { source, shape, asks_when, labels, output_schema } = useOf(board!, "watch");
+        assert.deepEqual([source, shape, asks_when], ["units", "stream", undefined]);
         assert.deepEqual(labels, ["sensitive", "untrusted"]);
         assert.deepEqual(output_schema, TEXT);
         assert.doesNotMatch(JSON.stringify(board), /nas|news/);
@@ -172,11 +172,11 @@ describe("What an Environment holds (M7.5)", () => {
       shares: { labels: [], tiers: { names: { fields: ["name"] } }, input_constraints: { maxProperties: 0 } }
 `;
         const environment = environmentOf(view(USES), registryOf(CAPABILITIES, yaml));
-        const { labels, effect, shows, declared, input_limits } = useOf(environment, "nas.shares");
-        assert.deepEqual([labels, effect, shows], [[], "none", { fields: ["name"] }]);
+        const { labels, shape, shows, declared, input_limits } = useOf(environment, "nas.shares");
+        assert.deepEqual([labels, shape, shows], [[], "request", { fields: ["name"] }]);
         assert.deepEqual(declared, {
             labels: ["sensitive"],
-            effect: "none",
+            shape: "request",
             shows: { fields: ["name", "owner.name"] },
         });
         assert.deepEqual(input_limits, { user: { maxProperties: 0 } });
@@ -233,8 +233,8 @@ describe("When two Environments are the same (M7.5)", () => {
         const fan = CAPABILITIES["nas.fan"].input_schema as { properties: object };
         const sources: Record<string, Capabilities> = {
             label: withChange("nas.fan", { labels: ["external"] }),
-            effect: withChange("nas.fan", { effect: "destructive" }),
-            shape: withChange("nas.fan", { shape: "fire" }),
+            asks_when: withChange("nas.fan", { asks_when: "always" }),
+            shape: withChange("nas.fan", { shape: "request", asks_when: undefined }),
             input: withChange("nas.fan", { input_schema: { ...fan, properties: {} } }),
             output: withChange("nas.fan", { output_schema: { type: "string" } }),
             tier: withChange("nas.shares", {
@@ -307,7 +307,7 @@ describe("What is saved, and what a source says (M7.5)", () => {
     command: ["nas"]
     defaults: { labels: ["untrusted"] }
     overrides:
-      fan: { effect: destructive, input_constraints: { properties: { targetC: { minimum: 40 } } } }
+      fan: { asks_when: always, input_constraints: { properties: { targetC: { minimum: 40 } } } }
   web: { command: ["web"], private: true }
 `,
     };
@@ -411,7 +411,7 @@ describe("Saving Environments with an update (M7.5)", () => {
         const { stateDir, folder, add } = setup(t);
         const file = path.join(folder, `${add("board", view(USES))}.json`);
         const damage: Record<string, () => void> = {
-            changed: () => fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace('"mutating"', '"none"')),
+            changed: () => fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace('"tainted"', '"never"')),
             lost: () => fs.rmSync(file),
         };
         // Not what was approved, so it can't be worked out again
@@ -497,14 +497,18 @@ describe("Calls go by what was approved (M7.5)", () => {
         assert.equal(await unlabelled.call("web.search"), "per_invocation", "it only waits");
 
         const grants = { "nas.fan": {}, "news.latest": {} };
-        const harmless = after(t, withChange("nas.fan", { effect: "none" }), undefined, grants);
+        const harmless = after(t, withChange("nas.fan", { asks_when: "never" }), undefined, grants);
         assert.equal(await harmless.call("nas.fan", { targetC: 50 }), "per_invocation");
-        assert.deepEqual(harmless.reasons(), ['The effect of "nas.fan" is "none" now, and was "mutating"']);
+        assert.deepEqual(harmless.reasons(), [
+            'When "nas.fan" asks you: never. Before: if text from outside could be behind it',
+        ]);
     });
 
     it("asks before an update takes over what the source has become stricter about", (t) => {
-        const destructive = after(t, withChange("nas.fan", { effect: "destructive" }));
-        assert.deepEqual(destructive.reasons(), ['The effect of "nas.fan" is "destructive" now, and was "mutating"']);
+        const stricter = after(t, withChange("nas.fan", { shape: "action", asks_when: "always" }));
+        assert.deepEqual(stricter.reasons(), [
+            'When "nas.fan" asks you: every time. Before: if text from outside could be behind it',
+        ]);
 
         const labels = { "nas.shares": { tier: "names" }, "nas.metrics": {} };
         const sends = after(t, withChange("nas.metrics", { labels: ["external"] }), undefined, labels);
@@ -516,7 +520,7 @@ describe("Calls go by what was approved (M7.5)", () => {
         t.after(() => fs.rmSync(stateDir, { recursive: true, force: true }));
         const start = (tool: Omit<Parameters<typeof mcpToolToDescriptor>[1], "name">) => {
             const gate = new WycoGate({ store: new DiskUnitStore(stateDir) });
-            // Neither tool declares a label or an effect, so what they declare is the same
+            // Neither tool declares a label or what it does, so what they declare is the same
             gate.registry.register(mcpToolToDescriptor("mail", { name: "find", ...tool }), async () => "ok", { labels: [] });
             gate.hydrateFromStore();
             return gate;
@@ -580,7 +584,7 @@ describe("Calls go by what was approved (M7.5)", () => {
             const both = after(
                 t,
                 withChange("nas.shares", { labels: [], ...tiers(["name", "owner"]) }),
-                nas("defaults: { effect: none }"),
+                nas("defaults: { shape: request }"),
             );
             assert.equal(await both.call("web.search"), "per_invocation");
             assert.deepEqual(await both.call("nas.shares"), SHOWN);
@@ -597,7 +601,7 @@ describe("Calls go by what was approved (M7.5)", () => {
 
     it("asks before an update uses a capability that works in another way, or has another source", (t) => {
         const stream = after(t, withChange("nas.shares", { shape: "stream" }));
-        assert.deepEqual(stream.reasons(), ['"nas.shares" is a "stream" now, and was a "request"']);
+        assert.deepEqual(stream.reasons(), ['"nas.shares" is a stream now, and was a request']);
 
         const other = after(t, withChange("nas.shares", { server_id: "other" }));
         assert.match(other.reasons().join(), /comes from "other" now, and not from "nas"/);
@@ -636,7 +640,7 @@ describe("Calls go by what was approved (M7.5)", () => {
 
         const unchanged = digest({ "nas.fan": { description: "New words" } });
         assert.equal(unchanged.now, unchanged.before);
-        const { before, now, gate } = digest({ "nas.fan": { effect: "destructive" } });
+        const { before, now, gate } = digest({ "nas.fan": { shape: "action", asks_when: "always" } });
         assert.notEqual(now, before);
         assert.throws(() => gate.approveUnit("board", before), /changed since it was displayed/);
     });

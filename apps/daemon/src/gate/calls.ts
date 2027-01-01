@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
-    isAction,
+    returnsNothing,
     type ApprovalStatus,
     type AskReason,
     type CallerChannel,
@@ -46,11 +46,11 @@ import { SessionRegistry } from "../units/sessions.js";
 import type { RunnableRevision, SlotProvider } from "../units/slots.js";
 import {
     UNITS,
-    strictestEffect,
     type CapabilityInvoker,
     type CapabilityRegistry,
 } from "../sources/registry.js";
 import { accessInForce, callsOf, onlyPerCall, readableBy } from "./access.js";
+import { MAX_UNASKED_PER_MINUTE, type AgentPermissions } from "./agent-permissions.js";
 import type { ApprovalBroker, DecidedRequest } from "./approvals.js";
 import type { AuditLog, RecordDecisionInput } from "./audit.js";
 import { BlockedCalls } from "./blocked.js";
@@ -148,7 +148,10 @@ type CallEntry = Omit<RecordDecisionInput, "outcome">;
 interface Call {
     entry: CallEntry;
     /** What the caller may receive. */
-    use: Pick<CapabilityUse, "id" | "shape" | "labels" | "effect" | "tier" | "shows" | "max_calls_per_minute">;
+    use: Pick<
+        CapabilityUse,
+        "id" | "shape" | "labels" | "tier" | "shows" | "output_schema" | "max_calls_per_minute"
+    >;
     invoker?: CapabilityInvoker;
     /** The session that makes it. An agent has none. */
     caller?: Caller;
@@ -233,10 +236,10 @@ function whyNotCallable(unitId: string, { active, slot }: CallingUnit): string {
 
 /** What a call changes, and not only reads from. */
 function deviceChangedBy(
-    use: Pick<CapabilityUse, "shape" | "effect">,
+    use: Pick<CapabilityUse, "shape">,
     device: DeviceControl | undefined,
 ): DeviceControl | undefined {
-    return isAction(use) ? device : undefined;
+    return use.shape === "action" ? device : undefined;
 }
 
 function taintOf(labels: readonly CapabilityLabel[]): TaintLabel[] {
@@ -279,6 +282,7 @@ export class CallGate {
         private readonly approvals: ApprovalBroker,
         private readonly validator: SchemaValidator,
         private readonly audit: AuditLog,
+        private readonly agents: AgentPermissions,
     ) {}
 
     /**
@@ -402,7 +406,7 @@ export class CallGate {
             nowMs,
         });
 
-        if (started.status === "ok" && !isAction(use)) {
+        if (started.status === "ok" && use.shape !== "action") {
             const signal$ = started.signal$.pipe(takeUntil(aborted(caller.ended)));
             // One that runs only for this call is a part of the caller anyway
             const runsProgram = reg.program && !onlyReads;
@@ -586,7 +590,7 @@ export class CallGate {
                 : error("CAPABILITY_NOT_FOUND", `Capability "${capabilityId}" is not registered`);
         }
 
-        const { descriptor, agentAccess, inputConstraints, device, onlyForUnits, program } = reg;
+        const { descriptor, isDeniedToAgents, inputConstraints, device, onlyForUnits, program } = reg;
         const tier = params.tier ?? onlyTier(descriptor);
         if (tier === undefined) {
             return error("INVALID_TIER", askForTier(descriptor));
@@ -608,15 +612,17 @@ export class CallGate {
         if (onlyForUnits) {
             return refuse("ONLY_FOR_UNITS", `Only a unit can use "${capabilityId}", from its code`);
         }
-        if (agentAccess === "deny") {
+        if (isDeniedToAgents) {
             return refuse("ACCESS_DENIED", "The user has not made this capability available to agents");
         }
         // An agent starts such a program with a switch of its own, and only reads it here
         const onlyReads = program?.canChange ?? false;
         const runs = isUnit && !onlyReads;
-        const reach = runs ? this.reachOf(unit!.active!) : descriptor;
-        if (channel === "view_only" && reach.effect !== "none") {
-            return refuse("VIEW_ONLY_HAS_EFFECT", "view_only is limited to capabilities with no side effects");
+        const action = runs ? this.agents.run(capabilityId, unit!.active!) : this.agents.capability(capabilityId)!;
+        const { reach, reasons } = action;
+        const { rule } = this.agents.of(action);
+        if (channel === "view_only" && reach.asks_when !== undefined) {
+            return refuse("VIEW_ONLY_READS", "view_only is only for capabilities that read");
         }
         const asking = runs && this.asksDuringRun(unit!);
         if (asking) {
@@ -624,13 +630,21 @@ export class CallGate {
             return refuse("UNIT_ASKS", message);
         }
 
-        // Settings never relax a destructive call
-        const isPreapproved = agentAccess?.allow_tiers.includes(tier) ?? false;
+        if (rule === "block") {
+            return refuse("ACCESS_DENIED", `The user keeps agents from using "${capabilityId}"`);
+        }
         const isPrivate = descriptor.labels.includes("sensitive");
-        const isHeld = channel === "agent" && isPrivate && !isPreapproved;
+        const isHeld = channel === "agent" && isPrivate;
+        // It would ask, but the user let agents do it, so there is a limit
+        const isWaived = rule === "allow" && reasons.length > 0;
         return {
             entry: isHeld ? { ...entry, details: { ...entry.details, held: true } } : entry,
-            use: { ...descriptor, tier, shows: descriptor.tiers[tier] },
+            use: {
+                ...descriptor,
+                tier,
+                shows: descriptor.tiers[tier],
+                max_calls_per_minute: isWaived ? MAX_UNASKED_PER_MINUTE : undefined,
+            },
             invoker: onlyReads ? program?.read && whileRunning(capabilityId, program.read) : reg.invoker,
             input,
             checkInput: () => this.validator.validateInput(descriptor.input_schema, input, inputConstraints),
@@ -638,22 +652,14 @@ export class CallGate {
             holds: AGENT_HOLDS,
             device: deviceChangedBy(descriptor, device),
             press: null,
-            unasked: isPreapproved ? ["sensitive", "untrusted"] : [],
+            wanted: rule === "ask" ? "per_invocation" : undefined,
+            unasked: isWaived ? reasons : [],
             isAllowed,
             channel,
             purpose,
             actorId,
             isHeld,
             isSecretive: isUnit && isPrivate,
-        };
-    }
-
-    /** What a call of a unit can do in all: itself, and in the units that it starts. */
-    private reachOf(unit: RunnableRevision): Askable {
-        const uses = callsOf(unit, this.registry, (id) => this.units.getUnit(id)?.active ?? undefined);
-        return {
-            labels: [...new Set(uses.flatMap(({ use }) => use.labels))],
-            effect: uses.map(({ use }) => use.effect).reduce(strictestEffect, "none"),
         };
     }
 
@@ -689,7 +695,7 @@ export class CallGate {
         // After the question, so that asking doesn't use any of it up
         if (use.max_calls_per_minute !== undefined) {
             const { allowed, retryAfterMs } = this.rateLimiter.checkAndConsume(
-                `${entry.actor_id}:${entry.trace?.installation_id}:${use.id}`,
+                `${entry.actor === "unit" ? entry.actor_id : "agents"}:${entry.trace?.installation_id}:${use.id}`,
                 use.max_calls_per_minute,
                 call.nowMs,
             );
@@ -773,11 +779,12 @@ export class CallGate {
      */
     private checkAnswer(
         slot: SlotProvider,
-        { id, shape, shows, output_schema: approved }: CapabilityUse,
+        use: CapabilityUse,
         raw: unknown,
     ): void {
+        const { id, shows, output_schema: approved } = use;
         // Then nothing of the answer itself is passed on
-        if (shape === "fire" || ("reduce" in shows && shows.reduce !== "full")) {
+        if (returnsNothing(use) || ("reduce" in shows && shows.reduce !== "full")) {
             return;
         }
 
@@ -809,12 +816,12 @@ export class CallGate {
                 device?.responded();
             }),
             map((raw) => ({
-                value: use.shape === "fire" ? null : projectValue(raw, use.shows),
+                value: returnsNothing(use) ? null : projectValue(raw, use.shows),
                 sources,
                 timestamp: Date.now(),
             })),
         );
-        return isAction(use) ? onceToTheEnd(signal$) : signal$;
+        return use.shape === "action" ? onceToTheEnd(signal$) : signal$;
     }
 
     /** Where values come from. Those of a unit come from all that it can read itself. */
@@ -872,7 +879,7 @@ export class CallGate {
     ): Promise<AgentCallOutcome> {
         let signal: Signal<unknown>;
         try {
-            const value$ = isAction(use) ? signal$ : signal$.pipe(latestWithin(AGENT_PATIENCE_MS));
+            const value$ = use.shape === "action" ? signal$ : signal$.pipe(latestWithin(AGENT_PATIENCE_MS));
             signal = await firstValueFrom(value$.pipe(throwIfEmpty(() => new Error("It ended without a value"))));
             if (isHeld && Buffer.byteLength(JSON.stringify(signal)) > MAX_RELEASE_BYTES) {
                 throw new Error(

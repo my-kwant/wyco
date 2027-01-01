@@ -2,6 +2,7 @@ import type { BoundaryAttestation, CapabilityDescriptor } from "@wyco/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
     NotPairedError,
+    fetchAgentRules,
     fetchCatalogue,
     fetchDevices,
     fetchNotifications,
@@ -10,6 +11,7 @@ import {
     fetchUnits,
     fetchViewJson,
     isPageOutdated,
+    type AgentRules,
     type DeviceStatus,
     type PendingRequests,
     type SourceStatus,
@@ -19,7 +21,8 @@ import {
 } from "./api.js";
 import { pageConnection } from "./pageConnection.js";
 
-const NO_REQUESTS: PendingRequests = { requests: [], errors: [], agent_access: {}, free_switching: null };
+const NO_REQUESTS: PendingRequests = { requests: [], errors: [] };
+const NO_RULES: AgentRules = { actions: [], denied: [] };
 
 export interface DaemonEvents {
     onOpenUnit: (unitId: string, input: Record<string, unknown>) => void;
@@ -34,6 +37,7 @@ export function useDaemon(onUnpaired: () => void, events: DaemonEvents) {
     const [devices, setDevices] = useState<DeviceStatus[]>([]);
     const [units, setUnits] = useState<UnitSummary[] | null>(null);
     const [pending, setPending] = useState<PendingRequests>(NO_REQUESTS);
+    const [agentRules, setAgentRules] = useState<AgentRules>(NO_RULES);
     const [results, setResults] = useState<ViewJsonEntry[]>([]);
     const [messages, setMessages] = useState<UnitNotification[]>([]);
     const [offline, setOffline] = useState(false);
@@ -61,11 +65,12 @@ export function useDaemon(onUnpaired: () => void, events: DaemonEvents) {
     const refresh = useCallback(
         () =>
             guard(async () => {
-                const [nextUnits, nextPending, nextSources, nextDevices] = await Promise.all([
+                const [nextUnits, nextPending, nextSources, nextDevices, nextRules] = await Promise.all([
                     fetchUnits(),
                     fetchRequests(),
                     fetchSources(),
                     fetchDevices(),
+                    fetchAgentRules(),
                 ]);
                 setUnits(nextUnits);
                 // What a removed unit said goes with it: another unit may get its ID later
@@ -76,6 +81,7 @@ export function useDaemon(onUnpaired: () => void, events: DaemonEvents) {
                 setPending(nextPending);
                 setSources(nextSources);
                 setDevices(nextDevices);
+                setAgentRules(nextRules);
             }),
         [guard],
     );
@@ -108,6 +114,7 @@ export function useDaemon(onUnpaired: () => void, events: DaemonEvents) {
                 setResults((prev) => (prev.some((p) => p.id === e.id) ? prev : [...prev, e].slice(-100))),
             requests: () => void refresh(),
             units: () => void refresh(),
+            agents: () => void refresh(),
             devices: () => void refresh(),
             // A source was started again, and describes something differently
             catalogue: () => void loadAll(),
@@ -133,6 +140,7 @@ export function useDaemon(onUnpaired: () => void, events: DaemonEvents) {
         devices,
         units,
         pending,
+        agentRules,
         results,
         notifications,
         offline,

@@ -9,7 +9,8 @@
         "moduleResolution": "Bundler",
         "jsx": "react-jsx",
         "declaration": false,
-        "noEmit": true
+        "noEmit": true,
+        "allowImportingTsExtensions": true
     },
     "include": ["src"]
 }

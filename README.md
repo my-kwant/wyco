@@ -95,7 +95,7 @@ wyco/
 └── packages/
     ├── core/             # @wyco/core — Canonical Zod contracts, Signal<T>, manifests, wire frames
     ├── evals/            # @wyco/evals — Local/remote LLM authoring benchmark suite
-    └── sdk/              # @wyco/sdk — Writing sources with request, stream, fire and control
+    └── sdk/              # @wyco/sdk — Writing sources with request, stream, action and control
 ```
 
 All packages are ESM (`"type": "module"`), compiled with `tsc` to `dist/`, and currently `private: true`.
@@ -248,7 +248,7 @@ The agent runs as you here, so it could read wyco's keys. See [Two Machines](#re
 
 ## Adding a Source
 
-Every source is an MCP server listed in `wyco.yaml`. `@wyco/sdk` adds labels, effects and disclosure tiers:
+Every source is an MCP server listed in `wyco.yaml`. `@wyco/sdk` adds labels, disclosure tiers, and when an action asks you:
 
 ```ts
 import { createServer, request } from '@wyco/sdk'
@@ -275,9 +275,28 @@ What a handler may return follows from the function you use:
 | --- | --- | --- |
 | `request` | `async (ctx, arg) => value` | One answer |
 | `stream` | `async function* (ctx, arg) { yield value }` | Values over time |
-| `fire` | `async (ctx, arg) => {}` | An action with nothing to return |
+| `action` | `async (ctx, arg) => {}` | Doing something. With an `output`, it also returns a value |
 
-`arg` has the type of `input`, which you can leave out. Pass `ctx.signal` to anything slow, so that it stops when nobody waits for it any more. `fire` must state its `effect`; an action that returns something is a `request` with an `effect`.
+`arg` has the type of `input`, which you can leave out. Pass `ctx.signal` to anything slow, so that it stops when nobody waits for it any more.
+
+If it matters that a call happened, and not only what it returned, it is an `action`. Its `asksWhen` says when wyco asks you before it:
+
+| `asksWhen` | wyco asks | For |
+| --- | --- | --- |
+| `'never'` | Not by itself | What nobody would mind, such as the color of a light. Not for an action that is `external`. |
+| `'tainted'`, or left out | If text from outside could be behind the call | Most actions |
+| `'always'` | Each time, and you type its name | What can't be undone, such as deleting a share |
+
+```ts
+light.register(
+  action('color', {
+    description: 'Turn the light on in one color',
+    input: z.object({ color: z.string() }),
+    asksWhen: 'never',
+    handler: async (ctx, { color }) => setColor(color),
+  })
+)
+```
 
 **For something that only one app should change at a time,** such as a light, also register `control`. It names the device, and says how to save and restore it:
 
@@ -294,7 +313,7 @@ light.register(
 
 The first app that changes the light then has it, wyco asks you before another one gets it, and the light goes back to how it was once an app is done. Offer how it is set as a `stream` too, so that an app hears it when another one changes it. Sources that others made can't do this yet.
 
-Labels are yours to get right: `sensitive` for private output, `external` if the input leaves this computer, `untrusted` if others wrote the output, and `effect` for anything that changes something. A source that checks what it gets and lets only numbers and times through, as the weather example does, doesn't need `untrusted`. An unlabelled capability is treated as harmless. For a narrower view that tiers can't express, register a second capability.
+Labels are yours to get right: `sensitive` for private output, `external` if the input leaves this computer, and `untrusted` if others wrote the output. A source that checks what it gets and lets only numbers and times through, as the weather example does, doesn't need `untrusted`. A `request` without labels never asks, so don't use one for something that acts. For a narrower view that tiers can't express, register a second capability.
 
 Third-party MCP servers work too, and default to `sensitive`, `untrusted` and `external`. Say in `wyco.yaml` whether each one returns private data (see [Who Can Do What](#who-can-do-what)). `examples/servers/` has four sources made with `@wyco/sdk`. For your own, write a `wyco.yaml` in a folder outside this one, and start wyco with `WYCO_CONFIG=/path/to/wyco.yaml pnpm --filter @wyco/daemon start`. The commands in it run in its folder.
 
@@ -356,7 +375,7 @@ An app is made of **units**. Each is one piece of code with a manifest that list
 - **Messages to your inbox** need `core.notify` in a unit's list, like any other access.
 - **One app at a time changes the light,** or anything else whose source says so. If another one wants to, wyco asks you, and you can lend it the light until it's done, for an hour, or always. What you press in a view goes first. The inbox lists the apps that use the light in their order, and lets you drop some or all of them. With the lock next to it, no app changes the light for 1 hour, 3 hours, or until you unlock it.
 - **An agent can call a unit too,** if it gives an answer. If the unit can read private data, you see the answer first, and the agent doesn't even hear whether the call worked.
-- **An agent can switch a background unit on and off,** with `wyco.switch_unit`. So you can ask for a mode, such as one that shows the load of your computer on the light while you play. wyco asks you each time, unless you choose "Let agents start apps" at the bottom left of the shell: for 15 minutes, 1 hour, or until wyco stops. That saves only this question, and all else still asks.
+- **An agent can switch a background unit on and off,** with `wyco.switch_unit`. So you can ask for a mode, such as one that shows the load of your computer on the light while you play. An agent can start a mode without asking if it could do all that the mode does without asking, such as setting the light. Otherwise wyco asks you, and it always asks before an agent stops something. You can change both on the page [Agents](#what-agents-may-do-without-asking).
 - Units that need each other are approved with one click. If something a unit uses changes or is removed, the unit pauses.
 
 Agents are told what a unit can be, and where it appears, when they connect. Once a plan is accepted, `wyco.plan_units` answers with a `guide` that has each rule once and says which units it is for, and `wyco.get_unit` sends the rules for an existing one. The rules for views are in [`packages/core/src/view.ts`](packages/core/src/view.ts), and everything else is in [`apps/mcp-server/src/guidance.ts`](apps/mcp-server/src/guidance.ts).
@@ -391,19 +410,32 @@ Then open `http://localhost:5173/` with the `#pair=…` part of the printed link
 ## Who Can Do What
 
 - **Trusted Shell** (your paired browser): approves apps, confirms calls, releases results, and reads runtime data.
-- **Agents** (`~/.wyco/agent-token`, read automatically by the MCP server): read schemas, build apps and request calls. They are told the names of your connected sources as soon as they connect, so choose names in `wyco.yaml` that say what a source is for. Sensitive results, external calls and side effects wait for you.
+- **Agents** (`~/.wyco/agent-token`, read automatically by the MCP server): read schemas, build apps and request calls. They are told the names of your connected sources as soon as they connect, so choose names in `wyco.yaml` that say what a source is for. Sensitive results, external calls and most actions wait for you.
 
-For each unit, you can switch off what wyco asks about, such as changes that text from outside could be behind. The switches are in the approval and next to the unit's access. With the questions about private data or destructive calls off, new code for the unit waits for you instead.
+For each unit, you can switch off what wyco asks about, such as changes that text from outside could be behind. The switches are in the approval and next to the unit's access. With the questions about private data or about actions that always ask off, new code for the unit waits for you instead.
 
-To change the default for an agent's own calls to a tool, set `agent_access` in `wyco.yaml`:
+### What agents may do without asking
+
+The page **Agents** in the shell lists every action that an agent can take, by source, with starting and stopping your apps at the top. For each one, or for a whole source at once, you choose:
+
+- **Go ahead:** agents do it without asking, for good.
+- **Go ahead for 1 hour:** the same, and then wyco asks again. For what always asks or sends data out, this is the most that you can choose.
+- **Ask me:** wyco asks each time.
+- **Block:** agents can't do it.
+
+Until you choose something, each action says itself whether it asks. While agents may do something for an hour that always asks or sends data out, the shell has a red frame, and the top of the inbox says what it is, with a button to end it.
+
+Your choices count for every agent that is connected, and only for what agents do themselves. An app that acts on something it got from an agent asks as before. An agent never gets private data without you, and can't change these choices.
+
+To keep agents from a tool that only reads, set `agent_access` in `wyco.yaml`:
 
 ```yaml
 overrides:
-  list_issues:
-    agent_access: { allow_tiers: ['full'] } # no prompt or preview
-  delete_repo:
+  song:
     agent_access: deny
 ```
+
+### Sources that others made
 
 For a whole source, say whether it returns private data:
 
@@ -418,16 +450,19 @@ An app that can read private data asks you before every call that leaves this co
 
 Until you answer, a third-party source counts as private. `private: false` stops the first kind of question, so use it only for sources with nothing private in them. Changes still ask.
 
-Many servers don't say which of their tools only read, and then every tool counts as a change. Say it for the ones you know:
+Many servers don't say which of their tools only read, and then every tool counts as an action. Say it for the ones you know:
 
 ```yaml
 overrides:
   search_mail:
-    effect: none
+    shape: request # it only reads
     labels: ['sensitive', 'untrusted'] # without 'external', a search doesn't ask
+  turn_on_lamp:
+    asks_when: never # or tainted, or always
+    labels: []
 ```
 
-`defaults` next to `overrides` adds `labels` to all tools of a source, or sets their `effect`. Neither can make a tool look safer than its source says it is. To remove a label that wyco guessed, such as `external` for a server that stays on this computer, set `labels` for that tool in `overrides`.
+`defaults` next to `overrides` adds `labels` to all tools of a source, or sets their `shape` and `asks_when`. None of these can make a tool look safer than its source says it is. To remove a label that wyco guessed, such as `external` for a server that stays on this computer, set `labels` for that tool in `overrides`.
 
 An agent with shell access running as your OS user may still be able to read wyco's files and credentials. The next section avoids that.
 

@@ -113,7 +113,7 @@ function Grant({
             )}
             {starting && <p>{starting}</p>}
             {/* What an action reports back only matters when it is private */}
-            {(!cap || cap.effect === "none" || cap.start || cap.labels.includes("sensitive")) && (
+            {(cap?.shape !== "action" || cap.labels.includes("sensitive")) && (
                 <Fields cap={cap} tier={grant.tier} />
             )}
             <p className="faint">

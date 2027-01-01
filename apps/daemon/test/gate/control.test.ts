@@ -1697,7 +1697,7 @@ describe("Agents and the light", () => {
 
     it("don't change it otherwise while an app has it or the user has locked it", async () => {
         const { gate, start, control, color } = setup();
-        gate.registry.get("lighting.color")!.agentAccess = { allow_tiers: ["full"] };
+        assert.deepEqual(gate.agents.choose(["lighting.color"], "allow"), []);
         assert.equal((await call(gate, "lighting.color")).status, "ok");
         assert.equal(color(), "green");
         control.lock(null);

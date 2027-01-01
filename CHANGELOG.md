@@ -23,6 +23,21 @@ M8 was added to 1.0 on 2026-12-27, after using the first apps that agents built 
 
 M7 comes first because the rest depend on it. An application can only be trusted with private data (M8) if an agent cannot quietly replace the code that reads it, and a template can only be reused (M9) if there is one known version to share.
 
+## Remodel: an action says when it asks, and you choose what agents may do (2027-01-01)
+
+A wrong button on the TV remote annoys nobody, but wyco treated it like any other change and asked. The only way around that was to say that the button changes nothing, which isn't true. Now whether something acts and when it asks are two things.
+
+- **A source says it for each action:** `never`, `tainted` or `always`. `tainted` asks if text from outside could be behind the call, and counts if a source says nothing. The light and the TV say `never`.
+- **Agents start a mode without a question** if they could do all that the mode does without one. So "go into game mode" just works for a light. A mode that also sounds an alarm still asks, and so does stopping an app.
+- **There is a page "Agents" in the shell.** It lists every action that an agent can take. For each one, or for a whole source, you choose: go ahead, go ahead for 1 hour, ask me, or block. It takes the place of "Let agents start apps".
+- **What can do harm has an end.** What always asks or sends data out goes ahead for an hour at most. Until then the shell has a red frame, and the top of the inbox says what agents can do, with a button to end it.
+- **Your choices only count for agents.** Apps ask as before, and no agent gets private data without you.
+- **An agent can give new input to an app without a question** if the app does only what the agent may do itself. A panel that shows its progress on the light no longer asks at every step.
+
+**What you may notice:** nothing you approved asks again because of this. Apps from before keep asking about the light where they did, until their next update.
+
+**To update a source:** replace `fire` with `action`. Instead of `effect: "mutating"`, write nothing, or `asksWhen: "never"` if a mistake would annoy nobody. Instead of `effect: "destructive"`, write `asksWhen: "always"`. A `request` with an effect is an `action` with an `output`. In `wyco.yaml`, `effect: none` is now `shape: request`, and the others are `asks_when`. `agent_access` can only be `deny`. wyco says so when it starts, and names the place.
+
 ## Agents are told less, and more clearly, about the light (2026-12-31)
 
 What agents have to know had piled up around the light: modes, whose turn it is, and what happens when another app takes over. No evaluation covered that, so nobody knew how much of it they understood.

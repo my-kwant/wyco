@@ -6,7 +6,6 @@ import {
     type ApprovalStage,
     type ApprovalStatus,
     type AskReason,
-    type CapabilityEffect,
     type CapabilityLabel,
     type ConfirmationMode,
     type DecisionRecord,
@@ -55,6 +54,7 @@ import {
     type RecordedUnit,
     type UnitCall,
 } from "./access.js";
+import { AgentPermissions } from "./agent-permissions.js";
 import { AgentSwitching } from "./agent-switching.js";
 import { ApprovalBroker, ApprovalError } from "./approvals.js";
 import { AuditLog, POLICY, USER } from "./audit.js";
@@ -182,7 +182,7 @@ export interface InputAppliedEvent {
 /** Why new code waits for the user once they are no longer asked before each of these calls. */
 const NEW_CODE_REASONS: ReadonlyArray<readonly [AskReason, string]> = [
     ["sensitive", "New code, and you aren't asked before private data is sent out"],
-    ["destructive", "New code, and you aren't asked before it does something that may not be undoable"],
+    ["always", "New code, and you aren't asked before something that always asks"],
 ];
 
 export interface WycoGateOptions {
@@ -192,6 +192,8 @@ export interface WycoGateOptions {
     audit?: AuditLog;
     store?: DiskUnitStore;
     deviceChoices?: DeviceChoices;
+    /** Where to keep what the user decides about agents. Without it, that is gone after a restart. */
+    agentChoicesFile?: string;
 }
 
 /** What runs the units in the background for those that use them. */
@@ -200,11 +202,6 @@ export interface UnitRunner {
     run(unitId: string, input: unknown, caller?: Caller): Observable<unknown>;
     /** What a program sends while it runs for others, and null while it doesn't. Never starts it. */
     read(unitId: string): Observable<unknown>;
-}
-
-/** Whether an input could leave through this, or change something. */
-function canAct(use: { labels: readonly CapabilityLabel[]; effect: CapabilityEffect }): boolean {
-    return use.labels.includes("external") || use.effect !== "none";
 }
 
 /** A unit as agents plan it, or null if it uses something that is not available. */
@@ -246,6 +243,8 @@ export class WycoGate {
     readonly audit: AuditLog;
     /** What every call by a unit or an agent goes through. */
     readonly calls: CallGate;
+    /** What agents may do without asking the user. */
+    readonly agents: AgentPermissions;
     /** Agents switching programs on and off. */
     readonly switching: AgentSwitching;
     /** What units tell the user. */
@@ -315,8 +314,9 @@ export class WycoGate {
         this.deviceChoices = opts.deviceChoices ?? new DeviceChoices();
         this.revisions = opts.store && new RevisionStore(opts.store.rootDir);
         this.environments = opts.store && new EnvironmentStore(opts.store.rootDir);
-        this.calls = new CallGate(this, this.registry, this.approvals, this.validator, this.audit);
-        this.switching = new AgentSwitching(this, this.approvals, this.audit);
+        this.agents = new AgentPermissions(this, this.registry, opts.agentChoicesFile);
+        this.calls = new CallGate(this, this.registry, this.approvals, this.validator, this.audit, this.agents);
+        this.switching = new AgentSwitching(this, this.approvals, this.audit, this.agents);
         this.registry.connect(CORE, [this.inbox.offered]);
         this.registry.connect(UNITS, []);
         this.registry.changes$.subscribe((changed) => this.followSources(changed));
@@ -650,7 +650,7 @@ export class WycoGate {
             return check.error;
         }
 
-        if (by.actor !== "user" && this.inputCanAct(check.record)) {
+        if (by.actor !== "user" && this.inputAsks(check.record)) {
             const request_id = this.approvals.create({
                 kind: "input",
                 status: "awaiting_confirmation",
@@ -705,7 +705,7 @@ export class WycoGate {
             last_update_declined: record.declined !== null,
             /** What its sources say now that the user never agreed to. It is paused if there is any. */
             paused_by: record.slot.pausedBy,
-            input_asks: this.inputCanAct(record),
+            input_asks: this.inputAsks(record),
             manifest: structuredClone(manifest),
             source: refused ?? source,
             ...(refused === undefined ? {} : { refused: true, accepted_source: source ?? null }),
@@ -866,6 +866,7 @@ export class WycoGate {
         this.approvals.withdraw(({ kind, target }) => kind === "input" && target === unitId);
         this.calls.forgetErrorsOf(unitId);
         this.deviceChoices.forget(unitId);
+        this.agents.forget(unitId);
         this.resolveDrafts();
         this.offerUnits();
 
@@ -1043,7 +1044,7 @@ export class WycoGate {
             return {
                 active,
                 waiting: proposed && this.runnableOrNull(proposed),
-                declined: latest?.status === "declined" ? latest.environment : null,
+                declined: latest?.status === "declined" ? this.todaysId(latest) : null,
             };
         } catch (err) {
             if (!(err instanceof RevisionError)) {
@@ -1081,7 +1082,7 @@ export class WycoGate {
     }
 
     /** What a revision was saved with, or why that is not known. */
-    private savedAccess({ environment }: Revision): Environment | RevisionError {
+    private savedAccess({ environment }: Pick<Revision, "environment">): Environment | RevisionError {
         try {
             // A saved revision comes from a store, and then there is one for these too
             return this.environments!.get(environment);
@@ -1091,6 +1092,12 @@ export class WycoGate {
             }
             throw err;
         }
+    }
+
+    /** The ID that a saved environment has in the format of today. */
+    private todaysId(revision: Pick<Revision, "environment">): string {
+        const access = this.savedAccess(revision);
+        return access instanceof RevisionError ? revision.environment : environmentId(access);
     }
 
     /** Works out the reasons each time, so a restart cannot hide one from the user. */
@@ -1161,10 +1168,11 @@ export class WycoGate {
     }
 
     /**
-     * Whether what an agent gives a unit could leave or change something, by the version that runs or by
-     * one that is proposed. So planning one that uses nothing doesn't open the one that still runs.
+     * Whether a unit could do something with what an agent gives it that the agent may not do itself. It
+     * goes by the version that runs, and by one that is proposed. So planning one that uses nothing doesn't
+     * open the one that still runs.
      */
-    private inputCanAct(record: UnitRecord): boolean {
+    private inputAsks(record: UnitRecord): boolean {
         const { active, waiting } = record;
         const planned = plannedVersion(record);
         const calls = [
@@ -1173,7 +1181,7 @@ export class WycoGate {
             ...(planned ? callsOf(planned, this.registry, onlyPerCall(this.planned)) : []),
         ];
         // Nothing is known about a plan that uses something which is not connected
-        return !planned || calls.some(({ use }) => canAct(use));
+        return !planned || !this.agents.mayDoAll(calls.map(({ use }) => use));
     }
 
     /**

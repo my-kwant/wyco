@@ -30,10 +30,10 @@ export class Inbox {
             id: `${CORE}.notify`,
             server_id: CORE,
             description: `Put a message in the user's inbox. At most ${MAX_PER_MINUTE} a minute, and more are dropped.`,
-            shape: "fire",
+            shape: "action",
             labels: [],
             // It stays on this computer, and the user reads it anyway
-            effect: "none",
+            asks_when: "never",
             input_schema: {
                 type: "object",
                 properties: { level: { type: "string", enum: ["info", "warn", "alert"] }, message: { type: "string" } },
@@ -45,7 +45,7 @@ export class Inbox {
             tier_order: ["full"],
             attested: true,
         },
-        declared: { labels: [], effect: "none" },
+        declared: { labels: [], shape: "action", asks_when: "never" },
         onlyForUnits: true,
         invoker: async (input, caller) => {
             if (caller) {

@@ -54,18 +54,10 @@ export async function pairShell(code: string): Promise<boolean> {
     return res.ok;
 }
 
-/** For how long agents may start and stop approved apps without asking. Null for until wyco stops. */
-export interface FreeSwitching {
-    until: number | null;
-}
-
 export interface PendingRequests {
     requests: ApprovalRequest[];
     /** Without an `unit_id` for calls by agents. */
     errors: Array<{ unit_id?: string; capability_id: string; message: string; at: number }>;
-    agent_access: Record<string, "deny" | { allow_tiers: string[] }>;
-    /** Null while wyco asks each time. */
-    free_switching: FreeSwitching | null;
 }
 
 export const fetchRequests = () => getJson<PendingRequests>("/requests");
@@ -113,7 +105,7 @@ export interface AccessOrigin {
 
 /** What wyco enforces for one capability of a unit, whatever its source says by now. */
 export interface UnitAccess
-    extends Pick<CapabilityDescriptor, "id" | "shape" | "labels" | "effect" | "output_schema"> {
+    extends Pick<CapabilityDescriptor, "id" | "shape" | "labels" | "asks_when" | "output_schema"> {
     tier: string;
     /** Whether it may start this program. Missing for anything that following starts, or that is no program. */
     start?: boolean;
@@ -364,12 +356,32 @@ async function mustWork(sent: Promise<Response>): Promise<void> {
     }
 }
 
-/** Without `minutes`, until wyco stops. */
-export const startFreeSwitching = (minutes: number | null) =>
-    mustWork(postJson("/agents/free-switching", { minutes }));
+export type AgentChoice = "allow" | "one_hour" | "ask" | "block";
 
-export const endFreeSwitching = () =>
-    mustWork(fetch(`${DAEMON_URL}/agents/free-switching`, { method: "DELETE" }));
+/** Something that agents can do, and whether they may without asking. */
+export interface AgentAction {
+    /** The ID of what they call, or `start:<unit>` or `stop:<unit>`. */
+    id: string;
+    source: string;
+    /** Why wyco asks before it, as long as the user chooses nothing else. */
+    reasons: AskReason[];
+    /** What the user can choose. Nothing if `wyco.yaml` decides. */
+    choices: AgentChoice[];
+    rule: "allow" | "ask" | "block";
+    /** When it asks again, if it does. */
+    until: number | null;
+}
+
+export interface AgentRules {
+    actions: AgentAction[];
+    /** The capabilities that `wyco.yaml` keeps agents from. */
+    denied: string[];
+}
+
+export const fetchAgentRules = () => getJson<AgentRules>("/agents");
+
+export const chooseForAgents = (ids: string[], choice: AgentChoice) =>
+    mustWork(postJson("/agents/choose", { ids, choice }));
 
 const changeDevice = (source: string, action: string, body: object) =>
     mustWork(postJson(`/devices/${encodeURIComponent(source)}/${action}`, body));

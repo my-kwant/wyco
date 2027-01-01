@@ -5,19 +5,19 @@ export const DECLARATIONS = `
 declare module "@wyco/lighting" {
     import type { Observable } from "rxjs";
     export type Scene = "aurora" | "sunset" | "fireplace" | "rainbow" | "reading" | "focus";
-    /** @shape fire @effect mutating */
+    /** @shape action @asks_when tainted */
     export function scene(input: { name: Scene; brightness?: number }): Promise<void>;
-    /** @shape fire @effect mutating */
+    /** @shape action @asks_when tainted */
     export function power(input: { on: boolean }): Promise<void>;
-    /** @shape fire @effect mutating */
+    /** @shape action @asks_when tainted */
     export function brightness(input: { percent: number }): Promise<void>;
-    /** @shape stream @effect none */
+    /** @shape stream */
     export function state(input?: Record<string, never>): Observable<{ on: boolean; brightness: number; running: string | null }>;
 }
 
 declare module "@wyco/host" {
     import type { Observable } from "rxjs";
-    /** @shape stream @effect none */
+    /** @shape stream */
     export function telemetry(input?: Record<string, never>): Observable<{ cpuTempC: number; memoryPct: number }>;
 }
 `.trim();

@@ -1,6 +1,6 @@
-import fs from "node:fs";
 import { Subject } from "rxjs";
 import { z } from "zod";
+import { SavedFile } from "./saved-file.js";
 
 const LockSchema = z.object({
     /** Null for until the user unlocks it. */
@@ -19,8 +19,6 @@ const ChoicesSchema = z.object({
 });
 type Choices = z.infer<typeof ChoicesSchema>;
 
-const ChoicesFileSchema = z.record(ChoicesSchema);
-
 const NONE: Choices = { locked: null, priorities: [] };
 
 function isSame(a: Priority, b: Priority): boolean {
@@ -31,18 +29,12 @@ function isSame(a: Priority, b: Priority): boolean {
 export class DeviceChoices {
     /** Emits after each change. */
     readonly changes$ = new Subject<void>();
-    private choices: Record<string, Choices> = {};
+    private readonly file: SavedFile<Record<string, Choices>>;
+    private choices: Record<string, Choices>;
 
-    constructor(private readonly file?: string) {
-        if (!file || !fs.existsSync(file)) {
-            return;
-        }
-        try {
-            this.choices = ChoicesFileSchema.parse(JSON.parse(fs.readFileSync(file, "utf8")));
-        } catch (err) {
-            const reason = err instanceof Error ? err.message : String(err);
-            console.error(`wyco: ${file} can't be read, so what you decided about devices is lost: ${reason}`);
-        }
+    constructor(file?: string) {
+        this.file = new SavedFile(file, z.record(ChoicesSchema), "what you decided about devices");
+        this.choices = this.file.read() ?? {};
     }
 
     of(source: string): Readonly<Choices> {
@@ -87,11 +79,7 @@ export class DeviceChoices {
             return;
         }
         this.choices = next;
-        if (this.file) {
-            const draft = `${this.file}.tmp`;
-            fs.writeFileSync(draft, `${JSON.stringify(next, null, 2)}\n`, "utf8");
-            fs.renameSync(draft, this.file);
-        }
+        this.file.write(next);
         this.changes$.next();
     }
 }

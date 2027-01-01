@@ -72,7 +72,6 @@ describe("Code that was refused", () => {
                 description: "Read it",
                 shape: "request",
                 labels: ["sensitive"],
-                effect: "none",
                 input_schema: { type: "object", properties: {} },
                 output_schema: TEXT,
                 tiers: { full: { reduce: "full" } },

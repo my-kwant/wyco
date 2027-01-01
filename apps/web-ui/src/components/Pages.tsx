@@ -1,26 +1,14 @@
 import type { BoundaryAttestation, CapabilityDescriptor, DecisionRecord } from "@wyco/core";
 import { unitTitle } from "@wyco/core/shell";
 import { useEffect, useState } from "react";
-import { fetchAudit, type PendingRequests, type SourceStatus, type UnitSummary } from "../api.js";
+import { fetchAudit, type SourceStatus, type UnitSummary } from "../api.js";
 import { REACH_TITLE, factsOf, reachOf, whoDecided } from "../describe.js";
 import { Fields } from "./Disclosure.js";
 import { Time } from "./Icon.js";
 import { Updates } from "./Updates.js";
 
-function CapabilityRow({
-    cap,
-    access,
-}: {
-    cap: CapabilityDescriptor;
-    access: PendingRequests["agent_access"][string] | undefined;
-}) {
+function CapabilityRow({ cap, isDenied }: { cap: CapabilityDescriptor; isDenied: boolean }) {
     const [tier, setTier] = useState(cap.tier_order.at(-1) ?? "full");
-    const agents =
-        access === "deny"
-            ? "Agents can't use it directly"
-            : access
-              ? `Agents get “${access.allow_tiers.join("”, “")}” without asking you`
-              : null;
     return (
         <li className="capability">
             <strong>{cap.description || cap.id}</strong>
@@ -33,9 +21,9 @@ function CapabilityRow({
                     ))}
                 </div>
             )}
-            {(cap.effect === "none" || cap.labels.includes("sensitive")) && <Fields cap={cap} tier={tier} />}
+            {(cap.shape !== "action" || cap.labels.includes("sensitive")) && <Fields cap={cap} tier={tier} />}
             <p className="faint">
-                {[REACH_TITLE[reachOf(cap)], ...factsOf(cap), ...(agents ? [agents] : [])].join(". ")}.{" "}
+                {[REACH_TITLE[reachOf(cap)], ...factsOf(cap), ...(isDenied ? ["Agents can't use it directly"] : [])].join(". ")}.{" "}
                 <code>{cap.id}</code>
             </p>
         </li>
@@ -45,12 +33,13 @@ function CapabilityRow({
 export function SourcesPage({
     sources,
     caps,
-    access,
+    denied,
     attestation,
 }: {
     sources: SourceStatus[];
     caps: ReadonlyMap<string, CapabilityDescriptor>;
-    access: PendingRequests["agent_access"];
+    /** The IDs of those that the user keeps agents from. */
+    denied: readonly string[];
     attestation: BoundaryAttestation | null;
 }) {
     const all = [...caps.values()];
@@ -92,7 +81,7 @@ export function SourcesPage({
                             {all
                                 .filter((c) => c.server_id === id)
                                 .map((c) => (
-                                    <CapabilityRow key={c.id} cap={c} access={access[c.id]} />
+                                    <CapabilityRow key={c.id} cap={c} isDenied={denied.includes(c.id)} />
                                 ))}
                         </ul>
                     </section>

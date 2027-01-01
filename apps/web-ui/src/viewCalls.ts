@@ -37,7 +37,7 @@ export interface ViewCallsOptions {
     presses: Pick<ViewPresses, "recent" | "recentOrLate" | "afterEach">;
     once: SendCall<CapabilityCall>;
     stream: SendCall<CapabilityCall>;
-    capabilityOf: (id: string) => Pick<CapabilityDescriptor, "shape" | "effect"> | undefined;
+    capabilityOf: (id: string) => Callable | undefined;
     /** Asks the user. */
     confirm: (
         capabilityId: string,
@@ -73,8 +73,11 @@ const OUTCOME_UNKNOWN: CallResult = {
 
 const RETRY_MS = 3000;
 
+/** What decides how a call is made. */
+type Callable = Pick<CapabilityDescriptor, "shape" | "asks_when">;
+
 /** What wyco answers itself is no capability of any source. The view only follows it. */
-const ANSWERED_BY_WYCO = { shape: "stream", effect: "none" } as const;
+const ANSWERED_BY_WYCO: Callable = { shape: "stream" };
 
 /** Makes the calls of one open view, and answers it whatever goes wrong. */
 export class ViewCalls {
@@ -93,7 +96,8 @@ export class ViewCalls {
         const { once, stream, capabilityOf, confirm, send, presses } = this.options;
         const cap = capabilityOf(capabilityId) ?? (isAnsweredByWyco(capabilityId) ? ANSWERED_BY_WYCO : undefined);
         const isStream = cap?.shape === "stream";
-        const isRead = cap?.effect === "none" && cap.shape !== "fire";
+        // A unit that reads for the view can act in its run, and then has this too
+        const isRead = cap !== undefined && cap.asks_when === undefined;
         let confirmationId: string | undefined;
 
         const attempt: Attempt = async (sessionId, onData, abort) => {

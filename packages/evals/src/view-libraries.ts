@@ -46,7 +46,6 @@ function capability(id: string, shape: "request" | "stream", output: JsonSchema)
         description: id,
         shape,
         labels: ["sensitive"],
-        effect: "none",
         input_schema: { type: "object", properties: {} },
         output_schema: output,
         tiers: { full: { reduce: "full" } },

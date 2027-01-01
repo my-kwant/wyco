@@ -1,14 +1,16 @@
 import { isDeepStrictEqual } from "node:util";
 import {
+    AsksWhenSchema,
     CapabilityDescriptorSchema,
-    CapabilityEffectSchema,
     CapabilityLabelSchema,
     DisclosureTierSpecSchema,
     JsonSchemaSchema,
+    strictestAsksWhen,
+    type AsksWhen,
     type BoundaryAttestation,
     type CapabilityDescriptor,
-    type CapabilityEffect,
     type CapabilityLabel,
+    type CapabilityShape,
     type JsonSchema,
 } from "@wyco/core";
 import { Subject, type Observable } from "rxjs";
@@ -19,19 +21,28 @@ import { placeTiers } from "../gate/tiers.js";
 import type { Caller } from "../units/caller.js";
 import { SECRET_NAME } from "./secrets.js";
 
-/**
- * User-set access for direct agent calls. `allow_tiers` skips the input confirmation and the
- * release preview for those tiers. `destructive` capabilities cannot be allowed.
- */
-const AgentAccessSchema = z.union([
-    z.literal("deny"),
-    z.object({ allow_tiers: z.array(z.string().min(1)).min(1) }).strict(),
-]);
-export type AgentAccess = z.infer<typeof AgentAccessSchema>;
+/** Keeps agents from calling a tool themselves. The shell has the choices that let them do more. */
+const AgentAccessSchema = z.literal("deny", {
+    errorMap: () => ({
+        message: 'can only be "deny". What agents may do without asking is on the page "Agents" of the shell',
+    }),
+});
+
+/** Whether a tool reads or acts, and when it asks. For one whose source doesn't say so, or says it wrong. */
+const BEHAVIOUR_SETTINGS = {
+    shape: z.enum(["request", "action"]).optional(),
+    asks_when: AsksWhenSchema.optional(),
+    /** The name of both until 2027. */
+    effect: z
+        .undefined({
+            invalid_type_error: "is now asks_when: never, tainted or always. For a tool that only reads, set shape: request",
+        })
+        .optional(),
+};
 
 const ToolOverrideSchema = z
     .object({
-        effect: CapabilityEffectSchema.optional(),
+        ...BEHAVIOUR_SETTINGS,
         labels: z.array(CapabilityLabelSchema).optional(),
         tiers: z.record(z.string().min(1), DisclosureTierSpecSchema).optional(),
         tier_order: z.array(z.string().min(1)).optional(),
@@ -39,6 +50,8 @@ const ToolOverrideSchema = z
         agent_access: AgentAccessSchema.optional(),
     })
     .strict();
+
+type ToolOverride = z.infer<typeof ToolOverrideSchema>;
 
 const ServerConfigSchema = z
     .object({
@@ -54,7 +67,7 @@ const ServerConfigSchema = z
         defaults: z
             .object({
                 labels: z.array(CapabilityLabelSchema).optional(),
-                effect: CapabilityEffectSchema.optional(),
+                ...BEHAVIOUR_SETTINGS,
             })
             .strict()
             .optional(),
@@ -112,7 +125,8 @@ export interface RegisteredCapability extends CapabilityTraits {
     /** Without either. */
     declared: Declared & Pick<CapabilityDescriptor, "tiers">;
     inputConstraints?: JsonSchema;
-    agentAccess?: AgentAccess;
+    /** The user keeps agents from calling it themselves. */
+    isDeniedToAgents: boolean;
     invoker?: CapabilityInvoker;
 }
 
@@ -138,14 +152,11 @@ export function parseWycoYaml(yamlText: string): WycoYamlConfig {
     return WycoYamlSchema.parse(raw);
 }
 
-/** What a source itself says about a capability. The rest of its descriptor is wyco's guess. */
-export interface Declared {
-    labels: readonly CapabilityLabel[];
-    effect?: CapabilityEffect;
-}
-
 /** What a source says, with wyco's guesses where it says nothing. */
-export type Assumed = Pick<CapabilityDescriptor, "labels" | "effect">;
+export type Assumed = Pick<CapabilityDescriptor, "labels" | "shape" | "asks_when">;
+
+/** What a source itself says about a capability. The rest of its descriptor is wyco's guess. */
+export type Declared = Pick<Assumed, "labels"> & Partial<Assumed>;
 
 /** For tools whose source says nothing about what they return, or where their input goes. */
 export const CAUTIOUS_LABELS: readonly CapabilityLabel[] = ["sensitive", "untrusted", "external"];
@@ -155,7 +166,8 @@ function assume(descriptor: CapabilityDescriptor, declared: Declared): Assumed {
     const guessed = isUnlabelled ? CAUTIOUS_LABELS : descriptor.labels;
     return {
         labels: [...new Set([...declared.labels, ...guessed])],
-        effect: strictestEffect(declared.effect ?? "none", descriptor.effect),
+        shape: descriptor.shape,
+        ...(descriptor.asks_when ? { asks_when: descriptor.asks_when } : {}),
     };
 }
 
@@ -177,9 +189,53 @@ function labelsFor(
     return [...labels];
 }
 
-export function strictestEffect(a: CapabilityEffect, b: CapabilityEffect): CapabilityEffect {
-    const order = CapabilityEffectSchema.options;
-    return order.indexOf(a) > order.indexOf(b) ? a : b;
+/** Whether a tool reads or acts. */
+function shapeFor(
+    assumed: Assumed,
+    declared: Declared,
+    config: ServerConfig | undefined,
+    override: ToolOverride | undefined,
+): CapabilityShape {
+    if (assumed.shape === "stream") {
+        return "stream";
+    }
+    // What is set for all tools doesn't turn one into a read whose source says that it acts
+    const usual = declared.shape === "action" ? "action" : config?.defaults?.shape;
+    return override?.shape ?? usual ?? assumed.shape;
+}
+
+/** When an action with these labels asks. */
+function asksWhenFor(
+    labels: readonly CapabilityLabel[],
+    assumed: Assumed,
+    declared: Declared,
+    config: ServerConfig | undefined,
+    override: ToolOverride | undefined,
+): AsksWhen {
+    const usual = strictestAsksWhen(declared.asks_when, config?.defaults?.asks_when ?? assumed.asks_when);
+    const asksWhen = override?.asks_when ?? usual ?? "tainted";
+    // It could carry private data out
+    return asksWhen === "never" && labels.includes("external") ? "tainted" : asksWhen;
+}
+
+/** Throws if the user set something for one tool that can't be. */
+function refuseImpossible(
+    id: string,
+    override: ToolOverride | undefined,
+    { labels, shape }: Assumed,
+): void {
+    const refuse = (reason: string) => {
+        throw new Error(`wyco.yaml: "${id}" ${reason}`);
+    };
+    if (override?.shape && shape !== override.shape) {
+        refuse("is a stream, so its shape can't be set");
+    }
+    if (override?.asks_when && shape !== "action") {
+        refuse("only reads, and only an action has asks_when. Set shape: action too if it does something");
+    }
+    if (override?.asks_when === "never" && labels.includes("external")) {
+        refuse("sends its input outside this computer, so its asks_when can't be never");
+    }
 }
 
 function isSameButWording(a: RegisteredCapability | undefined, b: RegisteredCapability | undefined): boolean {
@@ -224,8 +280,8 @@ export class CapabilityRegistry {
      * said when it was approved:
      * - `private` answers whether the source returns private data. It cannot take back what the
      *   source declared.
-     * - `defaults` add labels, and take the place of the effect that wyco guessed. They never lower
-     *   what the source declared.
+     * - `defaults` add labels, and take the place of what wyco guessed about what a tool does. They
+     *   never lower what the source declared.
      * - `overrides` name one tool, so they are the last word on it.
      */
     settingsFor(
@@ -235,11 +291,14 @@ export class CapabilityRegistry {
     ): CapabilitySettings {
         const config = this.serverConfigs.get(source);
         const override = this.overrideFor(source, id);
-        const defaultEffect = config?.defaults?.effect ?? assumed.effect;
+        const labels = override?.labels ?? labelsFor(assumed, declared, config);
+        const shape = shapeFor(assumed, declared, config, override);
+        const asksWhen = asksWhenFor(labels, assumed, declared, config, override);
 
         return {
-            labels: override?.labels ?? labelsFor(assumed, declared, config),
-            effect: override?.effect ?? strictestEffect(declared.effect ?? "none", defaultEffect),
+            labels,
+            shape,
+            ...(shape === "action" ? { asks_when: asksWhen } : {}),
             tiers: override?.tiers ?? {},
             inputConstraints: override?.input_constraints,
         };
@@ -267,7 +326,8 @@ export class CapabilityRegistry {
         const { id, server_id: source } = rawDescriptor;
         const override = this.overrideFor(source, id);
         const assumed = assume(rawDescriptor, declared);
-        const { labels, effect, ...settings } = this.settingsFor({ id, source }, assumed, declared);
+        const { labels, shape, asks_when, ...settings } = this.settingsFor({ id, source }, assumed, declared);
+        refuseImpossible(id, override, { labels, shape });
 
         const tiers = { ...rawDescriptor.tiers, ...settings.tiers };
         const tierOrder =
@@ -277,32 +337,18 @@ export class CapabilityRegistry {
         const validated = CapabilityDescriptorSchema.parse({
             ...rawDescriptor,
             labels,
-            effect,
+            shape,
+            asks_when,
             tiers,
             tier_order: tierOrder,
         });
-
-        const access = override?.agent_access;
-        if (access && access !== "deny") {
-            if (validated.effect === "destructive") {
-                throw new Error(
-                    `wyco.yaml: "${validated.id}" is destructive and cannot set agent_access.allow_tiers`,
-                );
-            }
-            const unknown = access.allow_tiers.filter((t) => !(t in validated.tiers));
-            if (unknown.length > 0) {
-                throw new Error(
-                    `wyco.yaml: "${validated.id}" agent_access names unknown tier(s): ${unknown.join(", ")}`,
-                );
-            }
-        }
 
         return {
             descriptor: validated,
             assumed,
             declared: { ...declared, tiers: rawDescriptor.tiers },
             inputConstraints: settings.inputConstraints,
-            agentAccess: access,
+            isDeniedToAgents: override?.agent_access === "deny",
             invoker,
         };
     }
@@ -377,13 +423,9 @@ export class CapabilityRegistry {
             .map(({ descriptor }) => structuredClone(descriptor));
     }
 
-    /** User-configured agent access, for display in the Trusted Shell. */
-    agentAccess(): Record<string, AgentAccess> {
-        return Object.fromEntries(
-            [...this.entries.entries()].flatMap(([id, e]) =>
-                e.agentAccess ? [[id, e.agentAccess] as const] : [],
-            ),
-        );
+    /** The capabilities that the user keeps agents from calling, by ID. */
+    deniedToAgents(): string[] {
+        return [...this.entries].filter(([, { isDeniedToAgents }]) => isDeniedToAgents).map(([id]) => id);
     }
 
     attestation(): BoundaryAttestation {

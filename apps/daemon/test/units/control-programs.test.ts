@@ -71,7 +71,6 @@ async function setup(t: TestContext) {
                 description: id,
                 shape: "stream",
                 labels: [],
-                effect: "none",
                 input_schema: { type: "object", properties: {} },
                 output_schema,
                 tiers: { full: { reduce: "full" } },

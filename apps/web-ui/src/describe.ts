@@ -10,11 +10,11 @@ import type {
 } from "@wyco/core";
 import { confirmationMode, readableName, runsPerCall, unitTitle } from "@wyco/core/shell";
 import type {
+    AgentChoice,
     AccessOrigin,
     DevicePriority,
     DeviceRequest,
     DeviceStatus,
-    FreeSwitching,
     Handover,
     RevisionSummary,
     UnitAccess,
@@ -107,7 +107,6 @@ export function withUnits(
                 description: `${unitTitle(id)}: ${purpose}`,
                 shape: output.shape,
                 labels: [],
-                effect: "none",
                 input_schema: input ?? {},
                 output_schema: output.schema,
                 tiers: { full: { reduce: "full" } },
@@ -183,7 +182,7 @@ export function capabilitiesOf(
     catalogue: ReadonlyMap<string, CapabilityDescriptor>,
 ): Map<string, UnitCapability> {
     return new Map(
-        access.map(({ id, shape, labels, effect, tier, start, changes, shows, output_schema }) => {
+        access.map(({ id, shape, labels, asks_when, tier, start, changes, shows, output_schema }) => {
             const listed = catalogue.get(id);
             const known = listed ?? {
                 id,
@@ -196,7 +195,7 @@ export function capabilitiesOf(
             };
             return [
                 id,
-                { ...known, shape, labels, effect, start, changes, tiers: { [tier]: shows }, tier_order: [tier] },
+                { ...known, shape, labels, asks_when, start, changes, tiers: { [tier]: shows }, tier_order: [tier] },
             ];
         }),
     );
@@ -209,7 +208,10 @@ export function reachOf(cap: CapabilityDescriptor | undefined): Reach {
     if (!cap) {
         return "unknown";
     }
-    if (cap.effect !== "none") {
+    if (cap.server_id === "core") {
+        return "wyco";
+    }
+    if (cap.asks_when !== undefined) {
         return "changes";
     }
     if (cap.labels.includes("external")) {
@@ -218,7 +220,7 @@ export function reachOf(cap: CapabilityDescriptor | undefined): Reach {
     if (cap.labels.includes("sensitive")) {
         return "private";
     }
-    return cap.server_id === "core" ? "wyco" : "open";
+    return "open";
 }
 
 export const REACH_TITLE: Record<Reach, string> = {
@@ -237,7 +239,8 @@ export function factsOf(cap: UnitCapability | undefined): string[] {
     }
     const reach = reachOf(cap);
     return [
-        ...(cap.effect === "destructive" ? ["May not be undoable"] : []),
+        ...(reach === "changes" && cap.asks_when === "never" ? ["Never has to ask"] : []),
+        ...(cap.asks_when === "always" ? ["Asks you each time"] : []),
         ...(reach !== "outside" && cap.labels.includes("external")
             ? ["Its input leaves this computer"]
             : []),
@@ -275,8 +278,8 @@ export function dependsOnCaller(
     cap: UnitCapability | undefined,
     asks: ConfirmationMode,
 ): boolean {
-    const canAct = cap !== undefined && (cap.effect !== "none" || cap.labels.includes("external"));
-    return runsPerCall(manifest) && asks === "none" && canAct;
+    const couldAsk = cap !== undefined && (cap.asks_when === "tainted" || cap.labels.includes("external"));
+    return runsPerCall(manifest) && asks === "none" && couldAsk;
 }
 
 /** One short line for a view's title bar. */
@@ -312,9 +315,9 @@ export function reachSummary(
 }
 
 export const ASK_TITLE: Record<AskReason, string> = {
-    untrusted: "Changes that text from outside could be behind",
+    untrusted: "Actions that text from outside could be behind",
     sensitive: "Sending something that could have private data in it",
-    destructive: "Actions that may not be undoable",
+    always: "Actions that always ask",
     confirm: "What its agent wants you to confirm",
 };
 
@@ -323,13 +326,13 @@ export const UNASKED_MEANS: Record<AskReason, string> = {
     untrusted: "Something that it reads could make it do this without you noticing.",
     sensitive:
         "It can send any private data that it reads without you noticing. New code for it waits for you instead.",
-    destructive: "It can do this at any time without you noticing. New code for it waits for you instead.",
+    always: "It can do this at any time without you noticing. New code for it waits for you instead.",
     confirm: "It does this without asking you.",
 };
 
 /** Whether new code for a unit waits for the user while this question is off. The daemon decides it. */
 export function makesCodeWait(reason: AskReason): boolean {
-    return reason === "sensitive" || reason === "destructive";
+    return reason === "sensitive" || reason === "always";
 }
 
 /** For each reason that wyco has to ask about a unit, which of its calls that is about. */
@@ -462,8 +465,8 @@ export function shownDevices(devices: readonly DeviceStatus[], units: Iterable<U
 /** Whether a unit changes this device, by itself or with a program that it may start. */
 const canChange = (access: readonly UnitAccess[], { source }: DeviceStatus) =>
     access.some(
-        ({ id, effect, changes = [] }) =>
-            effect !== "none" && [id, ...changes].some((changed) => changed.startsWith(`${source}.`)),
+        ({ id, asks_when: asksWhen, changes = [] }) =>
+            asksWhen !== undefined && [id, ...changes].some((changed) => changed.startsWith(`${source}.`)),
     );
 
 /**
@@ -496,7 +499,7 @@ export function deviceQuestions(devices: readonly DeviceStatus[]): DeviceQuestio
 }
 
 /** "42 minutes" or "2 hours 5 minutes", and never less than a minute. */
-function duration(ms: number): string {
+export function duration(ms: number): string {
     const total = Math.max(1, Math.ceil(ms / 60_000));
     const count = (n: number, unit: string) => (n > 0 ? [`${n} ${unit}${n === 1 ? "" : "s"}`] : []);
     return [...count(Math.floor(total / 60), "hour"), ...count(total % 60, "minute")].join(" ");
@@ -506,13 +509,20 @@ export function capitalized(text: string): string {
     return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
+const CHOICE_TITLE: Record<AgentChoice, string> = {
+    allow: "Go ahead",
+    one_hour: "Go ahead for 1 hour",
+    ask: "Ask me",
+    block: "Block",
+};
+
+/** What the user can choose for an action of agents. What counts now until some time says how long that is. */
+export function choiceTitle(choice: AgentChoice, until: number | null = null, now = Date.now()): string {
+    return choice === "one_hour" && until !== null ? `Go ahead, ${duration(until - now)} left` : CHOICE_TITLE[choice];
+}
+
 const nameOfPlace = (unitId: string | null) => (unitId === null ? "An agent" : unitTitle(unitId));
 const timeLeft = (until: number | null, now: number) => (until === null ? "" : `, ${duration(until - now)} left`);
-
-/** How long agents may still start and stop apps without asking. */
-export function freeSwitchingLine({ until }: FreeSwitching, now = Date.now()): string {
-    return until === null ? "Until wyco stops" : `${duration(until - now)} left`;
-}
 
 /** Who may change a device now, and who goes on after that. */
 export function deviceLine({ name, stack, locked }: DeviceStatus, now = Date.now()): string {
@@ -692,23 +702,28 @@ export function whoDecided(
     const nameOf = (unitId: string) => nameOfInstalled(unitId, trace?.installation_id);
     const lines: string[] = [];
 
-    if (actor === "policy" && outcome === "granted") {
+    if (outcome === "granted" && (actor === "policy" || details?.asked === false)) {
         lines.push("You weren't asked");
     }
     if (requester) {
         lines.push(`Requested by ${requester.actor === "user" ? "you" : nameActor(requester, nameOf)}`);
     }
-    const unasked = (details?.unasked ?? null) as AskReason[] | null;
+    // One of them had another name until 2027
+    const saved = (details?.unasked ?? null) as Array<AskReason | "destructive"> | null;
+    const unasked = saved && saved.map((reason) => (reason === "destructive" ? "always" : reason));
     if (unasked && actor === "unit") {
         lines.push("You switched its question off");
     } else if (unasked && actor === "agent") {
-        lines.push("You allow this without a question in wyco.yaml");
+        lines.push("You let agents do this without asking");
     } else if (unasked) {
         lines.push(...unasked.map((reason) => `No longer asks about: ${ASK_TITLE[reason]}`));
 
         if (unasked.length === 0) {
             lines.push("Asks about everything again");
         }
+    }
+    if (details?.choice) {
+        lines.push(`You chose: ${choiceTitle(details.choice as AgentChoice)}`);
     }
     if (details?.handover) {
         lines.push(handoverLine(details as unknown as DevicePriority & { handover: Handover }));

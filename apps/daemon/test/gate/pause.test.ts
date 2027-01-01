@@ -28,7 +28,7 @@ const CAPABILITIES: Record<string, Partial<CapabilityDescriptor>> = {
         tiers: { names: { fields: ["name"] }, full: { reduce: "full" } },
         tier_order: ["names", "full"],
     },
-    "nas.fan": { effect: "mutating" },
+    "nas.fan": { shape: "action", asks_when: "tainted" },
     "nas.metrics": { shape: "stream" },
     "web.search": { labels: ["external"] },
 };
@@ -51,7 +51,6 @@ function offerOf(source: string, changes: Changes, calls: string[] = []) {
             description: `About ${id}`,
             shape: "request",
             labels: [],
-            effect: "none",
             input_schema: { type: "object", properties: {} },
             output_schema: {},
             tiers: { full: { reduce: "full" } },
@@ -129,17 +128,19 @@ function start(stateDir: string, changes: Changes = {}, yaml = "", sources = ["n
 }
 
 const isPaused = (err: unknown) => err instanceof SessionError && err.code === "PAUSED";
+/** What only reads, where it was an action. */
+const READS: Partial<CapabilityDescriptor> = { shape: "request", asks_when: undefined };
 const PRIVATE: Changes = { "nas.shares": { labels: ["sensitive"] } };
 const NOW_PRIVATE = '"nas.shares" now counts as returning private data';
 
 describe("Pausing a unit when a source changes (M7.5)", () => {
     const pausing: Record<string, [Changes, string]> = {
         "a label more": [PRIVATE, NOW_PRIVATE],
-        "a stricter effect": [
-            { "nas.fan": { effect: "destructive" } },
-            'The effect of "nas.fan" is "destructive" now, and was "mutating"',
+        "a tool that asks more often": [
+            { "nas.fan": { shape: "action", asks_when: "always" } },
+            'When "nas.fan" asks you: every time. Before: if text from outside could be behind it',
         ],
-        "another shape": [{ "nas.shares": { shape: "stream" } }, '"nas.shares" is a "stream" now, and was a "request"'],
+        "another shape": [{ "nas.shares": { shape: "stream" } }, '"nas.shares" is a stream now, and was a request'],
         "a capability that is gone": [{ "nas.fan": null }, '"nas.fan" is not available'],
         "all of them gone": [
             { "nas.fan": null, "nas.shares": null, "nas.metrics": null },
@@ -165,11 +166,12 @@ describe("Pausing a unit when a source changes (M7.5)", () => {
 
     const harmless: Record<string, Changes> = {
         "other words": { "nas.shares": { description: "New words" } },
-        "a milder effect": { "nas.fan": { effect: "none" } },
+        "a tool that asks less often": { "nas.fan": { asks_when: "never" } },
+        "a tool that only reads now": { "nas.fan": READS },
         "fields added to a tier": { "nas.shares": { tiers: { names: { fields: ["name", "owner"] } } } },
         "a tier that is gone": { "nas.shares": { tiers: { all: { reduce: "full" } }, tier_order: ["all"] } },
         "another schema": { "nas.shares": { output_schema: { type: "array" } } },
-        "a change to something it doesn't use": { "nas.metrics": { effect: "destructive", labels: ["sensitive"] } },
+        "a change to something it doesn't use": { "nas.metrics": { shape: "action", asks_when: "always", labels: ["sensitive"] } },
     };
     for (const [name, changes] of Object.entries(harmless)) {
         it(`does not for ${name}, and leaves an open view alone`, async (t) => {
@@ -202,7 +204,7 @@ describe("Pausing a unit when a source changes (M7.5)", () => {
         await install();
         assert.deepEqual(start(stateDir, {}, "", ["web"]).slotOf().pausedBy, []);
 
-        const yaml = `servers: { nas: { command: ["nas"], private: true, defaults: { effect: destructive } } }`;
+        const yaml = `servers: { nas: { command: ["nas"], private: true, defaults: { shape: action, asks_when: always } } }`;
         assert.deepEqual(start(stateDir, {}, yaml).slotOf().pausedBy, []);
 
         // The user has the last word on what a tool does, whatever its source says
@@ -361,7 +363,7 @@ export default function View() { return <button onClick={() => fan().subscribe()
 
     it("refuses code for a tool that now acts, which the user would approve as an action", async (t) => {
         const world = setup(t);
-        world.restart("nas", { "nas.fan": { effect: "none" } });
+        world.restart("nas", { "nas.fan": READS });
         changeOnceBuilt(t, world, {});
 
         await assert.rejects(world.submit(FAN, { board: REPEATS }), isStale);
@@ -404,16 +406,16 @@ export default function View() { return <button onClick={() => fan().subscribe()
 
     it("offers a paused unit with code for what its source said last", async (t) => {
         const world = setup(t);
-        world.restart("nas", { "nas.fan": { effect: "none" } });
+        world.restart("nas", { "nas.fan": READS });
         await world.submit(FAN, { board: `import { fan } from "@wyco/nas";
 export default function View() { return <button onClick={() => void fan()}>Fan</button>; }` });
         world.gate.approveUnit("board");
         createDaemonApp(world.gate);
 
-        world.restart("nas", { "nas.fan": { effect: "none", labels: ["sensitive"] } });
-        changeOnceBuilt(t, world, { "nas.fan": { effect: "mutating", labels: ["sensitive"] } });
+        world.restart("nas", { "nas.fan": { labels: ["sensitive"] } });
+        changeOnceBuilt(t, world, { "nas.fan": { shape: "action", asks_when: "tainted", labels: ["sensitive"] } });
         const { revision } = await firstValueFrom(world.slotOf().waiting$.pipe(filter((waiting) => waiting !== null)));
-        assert.equal(revision.access.capabilities[0].effect, "mutating");
+        assert.equal(revision.access.capabilities[0].shape, "action");
         assert.match(revision.code.bundle, /__wycoInvokePromise\("nas.fan"/);
         assert.equal(world.gate.listRevisions("board").length, 2);
     });
@@ -450,7 +452,7 @@ describe("What is still open when a source changes (M7.5)", () => {
 
     it("takes back what a view asked, and what it was allowed but had not done", async (t) => {
         const { stateDir } = setup(t);
-        const destructive: Changes = { "nas.fan": { effect: "destructive" } };
+        const destructive: Changes = { "nas.fan": { shape: "action", asks_when: "always" } };
         await start(stateDir, destructive).install({ board: board("nas.fan", "web.search") });
         const { gate, calls, restart, open, call } = start(stateDir, destructive);
         const session = open();
@@ -472,7 +474,7 @@ describe("What is still open when a source changes (M7.5)", () => {
             (await gate.calls.invokeAsAgent({ capabilityId, channel: "agent", input: {}, purpose: "Try" })).request_id!;
         const [fan, search] = [await ask("nas.fan"), await ask("web.search")];
 
-        restart("nas", { "nas.fan": { effect: "destructive" } });
+        restart("nas", { "nas.fan": { shape: "action", asks_when: "always" } });
         assert.deepEqual(gate.approvals.list().map(({ id }) => id), [search]);
         await assert.rejects(gate.decideRequest(fan, "confirmation", "approve"), /expired/);
         assert.equal(gate.approvals.collect(fan)?.status, "expired");

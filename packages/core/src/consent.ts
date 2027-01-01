@@ -12,9 +12,10 @@ export type CallerChannel = z.infer<typeof CallerChannelSchema>;
 export const AskReasonSchema = z.enum([
     /** Private data that the caller can read could leave the computer. */
     "sensitive",
-    /** Text from outside that the caller can read could cause a change. */
+    /** Text from outside that the caller can read could be behind an action. */
     "untrusted",
-    "destructive",
+    /** The action asks whoever calls it. */
+    "always",
     /** Whoever wrote the unit wants it: `confirm` in its manifest. */
     "confirm",
 ]);

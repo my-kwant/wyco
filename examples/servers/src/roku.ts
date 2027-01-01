@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import { createServer, fire, request, stream } from "@wyco/sdk";
+import { action, createServer, request, stream } from "@wyco/sdk";
 import { XMLParser } from "fast-xml-parser";
 import { z } from "zod";
 
@@ -139,9 +139,9 @@ const readActiveApp = async (signal: AbortSignal) =>
     ActiveAppXml.parse(await query("active-app", signal))["active-app"].app;
 
 roku.register(
-    fire("keypress", {
+    action("keypress", {
         description: "Press a key on the remote",
-        effect: "mutating",
+        asksWhen: "never",
         input: z.object({
             key: Key.describe("play also pauses"),
             times: z.number().int().min(1).max(20).default(1).describe("Such as 5 for volume_up"),
@@ -158,9 +158,9 @@ roku.register(
 );
 
 roku.register(
-    fire("power", {
+    action("power", {
         description: "Turn the TV on or off. Turning it on needs Fast TV Start, or it can't be reached.",
-        effect: "mutating",
+        asksWhen: "never",
         input: z.object({ on: z.boolean() }),
         handler: async ({ signal }, { on }) => {
             await press(on ? "PowerOn" : "PowerOff", signal);
@@ -169,9 +169,9 @@ roku.register(
 );
 
 roku.register(
-    fire("type-text", {
+    action("type-text", {
         description: "Type into the on-screen keyboard that is open, such as in a search",
-        effect: "mutating",
+        asksWhen: "never",
         input: z.object({ text: z.string().min(1).max(100) }),
         handler: async ({ signal }, { text }) => {
             for (const character of text) {
@@ -195,9 +195,9 @@ roku.register(
 );
 
 roku.register(
-    fire("launch", {
+    action("launch", {
         description: "Open an app, by its ID from roku.apps",
-        effect: "mutating",
+        asksWhen: "never",
         input: z.object({
             appId: z.string().regex(/^[\w.-]+$/),
             content: z

@@ -124,11 +124,11 @@ describe("What the user decides about starting a program", () => {
         const res = await createDaemonApp(gate, undefined, { auth }).request("/units", { headers });
         const { units } = (await res.json()) as { units: Array<{ id: string; access: Array<Record<string, unknown>> }> };
         const shown = (unitId: string) => {
-            const [{ effect, start, changes }] = units.find(({ id }) => id === unitId)!.access as [Record<string, unknown>];
-            return [effect, start, changes];
+            const [{ asks_when, start, changes }] = units.find(({ id }) => id === unitId)!.access as [Record<string, unknown>];
+            return [asks_when, start, changes];
         };
-        assert.deepEqual(shown("board"), ["mutating", true, ["lighting.color"]]);
-        assert.deepEqual(shown("reader"), ["none", false, []]);
+        assert.deepEqual(shown("board"), ["tainted", true, ["lighting.color"]]);
+        assert.deepEqual(shown("reader"), [undefined, false, []]);
     });
 
     it("counts only for what the user saw the program change", () => {

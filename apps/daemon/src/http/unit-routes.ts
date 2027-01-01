@@ -1,12 +1,11 @@
-import { AskReasonSchema, type AskReason } from "@wyco/core";
+import { AskReasonSchema, strictestAsksWhen, type AskReason } from "@wyco/core";
 import { confirmationMode } from "@wyco/core/shell";
 import type { Context } from "hono";
 import { z } from "zod";
-import type { UnitCall } from "../gate/access.js";
+import { isChange, type UnitCall } from "../gate/access.js";
 import type { CapabilityUse } from "../gate/environments.js";
 import type { UnitRecord } from "../gate/gate.js";
 import { inWords } from "../problems.js";
-import { strictestEffect } from "../sources/registry.js";
 import { codeInUse } from "../units/code.js";
 import type { RunnableRevision } from "../units/slots.js";
 import { callStatus } from "./answers.js";
@@ -104,12 +103,13 @@ function shownAccess(
         const made = calls.filter(({ through }) => through === id);
         const changes = starts.get(id) ?? [];
         const labels = [...new Set(made.flatMap(({ use }) => use.labels))];
-        const effect = [...made.map(({ use }) => use), ...changes].map((use) => use.effect).reduce(strictestEffect);
+        const acting = [...made.map(({ use }) => use).filter((use) => use.id === id || isChange(use)), ...changes];
+        const asksWhen = acting.map((use) => use.asks_when).reduce(strictestAsksWhen, undefined);
         const reasons = [...new Set(made.flatMap((call) => call.reasons))];
         const asked = reasons.filter((reason) => !unasked.includes(reason));
         const asks = confirmationMode(asked, revision.manifest.uses[id]?.confirm);
         const starting = start === undefined ? {} : { start, changes: changes.map((use) => use.id) };
-        return { id, shape, labels, effect, tier, ...starting, shows, output_schema, reasons, asks };
+        return { id, shape, labels, asks_when: asksWhen, tier, ...starting, shows, output_schema, reasons, asks };
     });
 }
 
@@ -377,7 +377,7 @@ export function unitRoutes({
         return c.json({ ok: true });
     });
 
-    /** For agents. The user has to allow it, unless they let agents do this without asking for now. */
+    /** For agents. Whether the user has to allow it depends on what the program does, and on their choice. */
     routes.post("/units/:id/switch", async (c) => {
         const parsed = SwitchSchema.safeParse(await c.req.json());
         if (!parsed.success) {

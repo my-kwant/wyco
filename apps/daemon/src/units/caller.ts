@@ -8,10 +8,7 @@ export function nextMoment(): number {
     return lastMoment;
 }
 
-/**
- * How an agent came to start a program: the user has just allowed it, or they let agents do that without
- * asking for a while.
- */
+/** How an agent came to start a program: the user has just allowed it, or wyco didn't have to ask. */
 export type AgentStart = "allowed" | "unasked";
 
 /**

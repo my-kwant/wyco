@@ -39,7 +39,6 @@ describe("Messages in the user's inbox", () => {
                 description: "",
                 shape: "request",
                 labels: [...labels],
-                effect: "none",
                 input_schema: {},
                 output_schema: {},
                 tiers: { full: { reduce: "full" } },

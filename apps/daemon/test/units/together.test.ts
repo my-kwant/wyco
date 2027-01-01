@@ -49,7 +49,6 @@ function setup() {
             description: id,
             shape: "request",
             labels: [],
-            effect: "none",
             input_schema: { type: "object", properties: {} },
             output_schema: { type: "string" },
             tiers: { full: { reduce: "full" } },

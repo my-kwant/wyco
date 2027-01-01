@@ -1,4 +1,4 @@
-import { capabilityExportName, isAction, type JsonSchema, type UnitManifest } from "@wyco/core";
+import { capabilityExportName, returnsNothing, type JsonSchema, type UnitManifest } from "@wyco/core";
 import { usesBySource, type CapabilityUse, type ChangedDevice, type DescribedEnvironment } from "../gate/environments.js";
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -227,11 +227,11 @@ function behaviourOf(use: CapabilityUse, runs: UnitManifest["runs"], device?: Ch
         const reading = "This only reads: it sends null while the unit doesn't run, and never starts it.";
         return [use.start ? reading : `${reading} To start it from your code, plan it with "start": true.`];
     }
-    if (use.shape === "request" && !isAction(use)) {
+    if (use.shape === "request") {
         const once = "Answers once, when you subscribe, and not again when it changes.";
         return [device ? `${once} To say whether what you set is still on, use inControl() instead.` : once];
     }
-    if (device && isAction(use) && runs === "background") {
+    if (device && use.shape === "action" && runs === "background") {
         return [`Once you end, ${device.name} goes back to how it was, so don't put it back yourself.`];
     }
     return [];
@@ -264,7 +264,7 @@ export function generateDeclarations({ runs, capabilities, devices, input, outpu
     for (const [source, uses] of usesBySource(capabilities)) {
         const decls: string[] = [];
         const device = devices.find((other) => other.source === source);
-        if (device || uses.some((use) => !isAction(use))) {
+        if (device || uses.some((use) => use.shape !== "action")) {
             decls.push(`    import type { Observable } from "rxjs";`);
         }
 
@@ -277,7 +277,11 @@ export function generateDeclarations({ runs, capabilities, devices, input, outpu
             const isProgram = use.start !== undefined;
             const description = [use.description, ...behaviourOf(use, runs, device)].filter(Boolean).join("\n");
 
-            const extraTags = [`@shape ${use.shape}`, `@effect ${use.effect}`, `@tier ${use.tier}`];
+            const extraTags = [`@shape ${use.shape}`];
+            if (use.asks_when) {
+                extraTags.push(`@asks_when ${use.asks_when}`);
+            }
+            extraTags.push(`@tier ${use.tier}`);
             if (use.labels.length > 0) {
                 extraTags.push(`@labels ${use.labels.join(", ")}`);
             }
@@ -293,10 +297,8 @@ export function generateDeclarations({ runs, capabilities, devices, input, outpu
             const opt = isInputOptional(input) ? "?" : "";
             const outputTs = jsonSchemaToTsType(use.output_schema, "    ");
             let retTs = `Observable<${outputTs}${isProgram ? " | null" : ""}>`;
-            if (use.shape === "fire") {
-                retTs = "Promise<void>";
-            } else if (isAction(use)) {
-                retTs = `Promise<${outputTs}>`;
+            if (use.shape === "action") {
+                retTs = returnsNothing(use) ? "Promise<void>" : `Promise<${outputTs}>`;
             }
 
             decls.push(`${fnDoc}    export function ${fnName}(input${opt}: ${inputTs}): ${retTs};`);

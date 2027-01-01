@@ -16,8 +16,8 @@ import {
     type UnitSummary,
     type ViewBundle,
 } from "./api.js";
+import { AgentsPage } from "./components/AgentsPage.js";
 import { DeviceQuestionCard } from "./components/DeviceRow.js";
-import { FreeSwitching } from "./components/FreeSwitching.js";
 import { Icon } from "./components/Icon.js";
 import { Inbox } from "./components/Inbox.js";
 import { HistoryPage, SourcesPage } from "./components/Pages.js";
@@ -34,6 +34,7 @@ import {
 } from "./components/Tile.js";
 import { UnitPanel } from "./components/UnitPanel.js";
 import { WindowNote } from "./components/WindowNote.js";
+import { riskLine, riskyActions } from "./agentActions.js";
 import { DEMOS, mainUnitOf, type Demo } from "./demos.js";
 import { deviceQuestions, mainOf, reviewsOf, shownDevices, stopOf, withUnits } from "./describe.js";
 import { useDaemon } from "./useDaemon.js";
@@ -103,7 +104,8 @@ interface OpenView {
     bundle: ViewBundle | null;
     input: Record<string, unknown>;
 }
-type Page = "workspace" | "sources" | "history";
+const PAGES = ["workspace", "agents", "sources", "history"] as const;
+type Page = (typeof PAGES)[number];
 
 /** What is open over the shell. A question keeps the units as they were then. */
 type OpenPanel =
@@ -199,7 +201,8 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
         onUnitInput: (unitId, input) =>
             setViews((v) => (v[unitId] ? { ...v, [unitId]: { ...v[unitId], input } } : v)),
     });
-    const { units, caps, pending, refresh } = daemon;
+    const { units, caps, pending, agentRules, refresh } = daemon;
+    const risky = useMemo(() => riskyActions(agentRules.actions), [agentRules]);
     const unitMap = useMemo(() => new Map((units ?? []).map((u) => [u.id, u])), [units]);
     const catalogue = useMemo(() => withUnits(caps, units ?? []), [caps, units]);
 
@@ -522,7 +525,7 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
     const emptyWorkspace = viewIds.length === 0 && results.length === 0;
 
     return (
-        <div className="shell" data-inbox={inboxOpen}>
+        <div className="shell" data-inbox={inboxOpen} data-risky={risky.length > 0}>
             <nav className="rail" aria-label="Apps">
                 <div className="brand">wyco</div>
                 <ul className="units">
@@ -598,15 +601,17 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
                         ))}
                     </ul>
                 )}
-                <FreeSwitching status={pending.free_switching} onChanged={() => void refresh()} />
                 <WindowNote isOffline={daemon.offline} />
                 <ul className="places">
-                    {(["workspace", "sources", "history"] as const).map((p) => (
+                    {PAGES.map((p) => (
                         <li key={p}>
                             <button type="button" aria-current={page === p ? "page" : undefined} onClick={() => setPage(p)}>
                                 {p[0]!.toUpperCase() + p.slice(1)}
                                 {p === "sources" && daemon.sources.some((s) => s.error || s.stopped) && (
                                     <span className="bad">Problem</span>
+                                )}
+                                {p === "agents" && risky.length > 0 && (
+                                    <span className="bad">{riskLine(risky)}</span>
                                 )}
                             </button>
                         </li>
@@ -652,7 +657,15 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
                 )}
 
                 {page === "sources" && (
-                    <SourcesPage sources={daemon.sources} caps={caps} access={pending.agent_access} attestation={daemon.attestation} />
+                    <SourcesPage
+                        sources={daemon.sources}
+                        caps={caps}
+                        denied={agentRules.denied}
+                        attestation={daemon.attestation}
+                    />
+                )}
+                {page === "agents" && (
+                    <AgentsPage actions={agentRules.actions} catalogue={catalogue} onChanged={() => void refresh()} />
                 )}
                 {page === "history" && <HistoryPage units={units ?? []} caps={catalogue} />}
 
@@ -706,6 +719,7 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
 
             {inboxOpen && (
                 <Inbox
+                    risky={risky}
                     devices={devices}
                     openDevice={openDevice}
                     onToggleDevice={(source) => setOpenDevice(source === openDevice ? null : source)}

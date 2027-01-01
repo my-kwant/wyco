@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { PassThrough } from "node:stream";
 import { describe, it } from "node:test";
 import { z } from "zod";
-import { control, createServer, fire, request, stream, zodToJsonSchema } from "../dist/index.js";
+import { action, control, createServer, request, stream, zodToJsonSchema } from "../dist/index.js";
 
 describe("zodToJsonSchema metadata & constraint preservation", () => {
     it("preserves .describe(), .min(), .max(), .default(), .regex(), and enums", () => {
@@ -68,15 +68,15 @@ describe("WycoServer capability registration & invocation", () => {
     });
 });
 
-describe("request, stream and fire", () => {
+describe("request, stream and action", () => {
     const text = { description: "", output: z.string() };
-    const action = { description: "", effect: "mutating" } as const;
 
     it("types each handler by its shape", () => {
         request("ok", { ...text, input: z.object({ n: z.number() }), handler: async (_ctx, { n }) => n.toFixed() });
         stream("ok", { ...text, handler: async function* () { yield "x"; } });
-        fire("ok", { ...action, input: z.object({ s: z.string() }), handler: (_ctx, { s }) => void s.trim() });
-        fire("ok", { ...action, handler: async () => {} });
+        action("ok", { description: "", input: z.object({ s: z.string() }), handler: (_ctx, { s }) => void s.trim() });
+        action("ok", { description: "", asksWhen: "never", handler: async () => {} });
+        action("ok", { ...text, handler: async () => "x" });
 
         // @ts-expect-error a request returns its output
         request("bad", { ...text, handler: async () => {} });
@@ -86,20 +86,20 @@ describe("request, stream and fire", () => {
         stream("bad", { ...text, handler: async () => "x" });
         // @ts-expect-error a stream yields what it declares
         stream("bad", { ...text, handler: async function* () { yield 1; } });
-        // @ts-expect-error `fire` has no output
-        fire("bad", { ...action, output: z.string(), handler: () => {} });
-        // @ts-expect-error `fire` says what it does
-        fire("bad", { description: "", handler: () => {} });
+        // @ts-expect-error an action with an output returns it
+        action("bad", { ...text, handler: () => {} });
+        // @ts-expect-error only an action asks by itself
+        request("bad", { ...text, asksWhen: "always", handler: async () => "x" });
         // @ts-expect-error not part of its input
-        fire("bad", { ...action, input: z.object({ s: z.string() }), handler: (_ctx, { t }) => void t });
+        action("bad", { description: "", input: z.object({ s: z.string() }), handler: (_ctx, { t }) => void t });
     });
 
     it("waits for an action, and reports its failure", async () => {
         const watered: string[] = [];
         const garden = createServer("garden", { description: "" });
         garden.register(
-            fire("water", {
-                ...action,
+            action("water", {
+                description: "",
                 input: z.object({ plant: z.string() }),
                 handler: async (_ctx, { plant }) => {
                     await new Promise((resolve) => setImmediate(resolve));

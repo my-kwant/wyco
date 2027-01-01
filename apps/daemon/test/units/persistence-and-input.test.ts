@@ -110,7 +110,6 @@ describe("Input that an agent gives a view", () => {
                     description: id,
                     shape: "request",
                     labels: [],
-                    effect: "none",
                     input_schema: { type: "object", properties: {} },
                     output_schema: {},
                     tiers: { full: { reduce: "full" } },
@@ -122,7 +121,7 @@ describe("Input that an agent gives a view", () => {
             );
         offer("nas.read", { labels: ["sensitive", "untrusted"] });
         offer("nas.send", { labels: ["external"] });
-        offer("nas.restart", { effect: "mutating" });
+        offer("nas.restart", { shape: "action", asks_when: "tainted" });
 
         const input = { type: "object", properties: { path: { type: "string" } } };
         const give = (unitId: string, path: string) =>

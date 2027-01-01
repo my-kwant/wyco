@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { UnitManifestSchema, type CapabilityDescriptor, type ConfirmationMode, type Grant, type UnitManifest } from "@wyco/core";
+import { UnitManifestSchema, type AsksWhen, type CapabilityDescriptor, type CapabilityLabel, type ConfirmationMode, type Grant, type UnitManifest } from "@wyco/core";
 import type { ReportedPress } from "@wyco/core/shell";
 import { of } from "rxjs";
 import {
@@ -123,6 +123,31 @@ export function asksOf(manifest: UnitManifest, registry: CapabilityRegistry): Re
     return Object.fromEntries(environmentOf(manifest, registry).capabilities.map(({ id, asks }) => [id, asks.mode]));
 }
 
+/** Connects an action that does nothing, apart from telling `onCall`. */
+export function offerAction(
+    gate: WycoGate,
+    id: string,
+    asks_when: AsksWhen,
+    { labels = [], onCall = () => {} }: { labels?: CapabilityLabel[]; onCall?: (input: unknown) => void } = {},
+): void {
+    gate.registry.register(
+        {
+            id,
+            server_id: id.split(".")[0]!,
+            description: id,
+            shape: "action",
+            asks_when,
+            labels,
+            input_schema: { type: "object" },
+            output_schema: { type: "null" },
+            tiers: { full: { reduce: "full" } },
+            tier_order: ["full"],
+            attested: true,
+        },
+        async (input) => onCall(input),
+    );
+}
+
 export interface LightOptions {
     device?: Partial<Device>;
     choices?: DeviceChoices;
@@ -153,9 +178,9 @@ export function connectLight(gate: WycoGate, { device = {}, choices = gate.devic
             id: `lighting.${name}`,
             server_id: "lighting",
             description: `The ${name}`,
-            shape: "fire",
+            shape: "action",
             labels: [],
-            effect: "mutating",
+            asks_when: "tainted",
             input_schema: { type: "object", properties: { to: { type: "string" } }, required: ["to"] },
             output_schema: { type: "null" },
             tiers: { full: { reduce: "full" } },
@@ -163,8 +188,7 @@ export function connectLight(gate: WycoGate, { device = {}, choices = gate.devic
             attested: true,
             ...over,
         };
-        const { labels, effect } = descriptor;
-        return { descriptor, declared: { labels, effect }, invoker, device: control };
+        return { descriptor, declared: descriptor, invoker, device: control };
     };
     gate.registry.connect("lighting", [
         tool("color", {}, async (input) => {
@@ -174,7 +198,7 @@ export function connectLight(gate: WycoGate, { device = {}, choices = gate.devic
             "state",
             {
                 shape: "request",
-                effect: "none",
+                asks_when: undefined,
                 input_schema: { type: "object", properties: {} },
                 output_schema: { type: "string" },
             },

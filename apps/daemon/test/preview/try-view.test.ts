@@ -43,11 +43,11 @@ function setup(code?: string) {
     };
     const percent = { type: "object", properties: { percent: { type: "string" } }, required: ["percent"] };
     gate.registry.register(
-        { ...base, id: "home.light", shape: "fire", labels: [], effect: "mutating", input_schema: MODE, output_schema: {} },
+        { ...base, id: "home.light", shape: "action", labels: [], asks_when: "tainted", input_schema: MODE, output_schema: {} },
         answer,
     );
     gate.registry.register(
-        { ...base, id: "home.level", shape: "request", labels: ["sensitive"], effect: "none", output_schema: percent },
+        { ...base, id: "home.level", shape: "request", labels: ["sensitive"], output_schema: percent },
         answer,
     );
 

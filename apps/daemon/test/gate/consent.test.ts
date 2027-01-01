@@ -22,7 +22,6 @@ function capability(id: string, over: Partial<CapabilityDescriptor> = {}): Capab
         description: id,
         shape: "request",
         labels: [],
-        effect: "none",
         input_schema: { type: "object", properties: {} },
         output_schema: {},
         tiers: { full: { reduce: "full" } },
@@ -127,7 +126,7 @@ describe("defaults for a whole source in wyco.yaml", () => {
         const manager = new McpServerManager();
         try {
             const found = await manager.connectAll(registry);
-            return Object.fromEntries(found.map((cap) => [cap.id, [[...cap.labels].sort(), cap.effect]]));
+            return Object.fromEntries(found.map((cap) => [cap.id, [[...cap.labels].sort(), cap.asks_when ?? cap.shape]]));
         } finally {
             await manager.shutdown();
         }
@@ -139,31 +138,31 @@ describe("defaults for a whole source in wyco.yaml", () => {
     const wipes = { name: "wipes", annotations: { destructiveHint: true } };
     const own = {
         name: "own",
-        _meta: { wyco: { id: "s.own", labels: ["untrusted"], effect: "destructive", attested: true } },
+        _meta: { wyco: { id: "s.own", labels: ["untrusted"], shape: "action", asks_when: "always", attested: true } },
     };
 
-    it("add labels to what wyco guesses, and replace the effect", async () => {
-        const settings = { private: false, defaults: { labels: ["sensitive"], effect: "none" } };
+    it("add labels to what wyco guesses, and say what a tool does in its place", async () => {
+        const settings = { private: false, defaults: { labels: ["sensitive"], shape: "request" } };
         assert.deepEqual(await connect(settings, [plain, reads]), {
-            "s.plain": [["external", "sensitive", "untrusted"], "none"],
-            "s.reads": [["sensitive", "untrusted"], "none"],
+            "s.plain": [["external", "sensitive", "untrusted"], "request"],
+            "s.reads": [["sensitive", "untrusted"], "request"],
         });
     });
 
     it("never lower what the source says about itself", async () => {
-        const settings = { private: false, defaults: { labels: [], effect: "none" } };
+        const settings = { private: false, defaults: { labels: [], shape: "request", asks_when: "never" } };
         assert.deepEqual(await connect(settings, [online, wipes, own]), {
-            "s.online": [["external", "untrusted"], "none"],
-            "s.wipes": [["external", "untrusted"], "destructive"],
-            "s.own": [["untrusted"], "destructive"],
+            "s.online": [["external", "untrusted"], "request"],
+            "s.wipes": [["external", "untrusted"], "always"],
+            "s.own": [["untrusted"], "always"],
         });
     });
 
     it("can be stricter than the source", async () => {
-        const settings = { private: false, defaults: { effect: "destructive" } };
+        const settings = { private: false, defaults: { shape: "action", asks_when: "always" } };
         assert.deepEqual(await connect(settings, [reads, own]), {
-            "s.reads": [["untrusted"], "destructive"],
-            "s.own": [["untrusted"], "destructive"],
+            "s.reads": [["untrusted"], "always"],
+            "s.own": [["untrusted"], "always"],
         });
     });
 
@@ -181,10 +180,35 @@ describe("defaults for a whole source in wyco.yaml", () => {
     });
 
     it("leave the last word to the settings of one tool", async () => {
-        const overrides = { plain: { labels: ["untrusted"], effect: "none" } };
+        const overrides = { plain: { labels: ["untrusted"], shape: "request" } };
         assert.deepEqual(await connect({ private: true, overrides }, [plain]), {
-            "s.plain": [["untrusted"], "none"],
+            "s.plain": [["untrusted"], "request"],
         });
+    });
+
+    it("can't be right for a stream, a read that asks, or an action that sends something out and never asks", async () => {
+        const set = (overrides: object, tool: object) => connect({ private: false, overrides }, [tool]);
+        const follows = { name: "own", _meta: { wyco: { id: "s.own", shape: "stream" } } };
+        await assert.rejects(set({ own: { shape: "action" } }, follows), /"s.own" is a stream/);
+        await assert.rejects(set({ reads: { asks_when: "always" } }, reads), /"s.reads" only reads/);
+        assert.deepEqual(await set({ reads: { shape: "action", asks_when: "never" } }, reads), { "s.reads": [["untrusted"], "never"] });
+
+        await assert.rejects(set({ plain: { asks_when: "never" } }, plain), /"s.plain" sends its input outside/);
+        const stays = { plain: { labels: [], asks_when: "never" } };
+        assert.deepEqual(await set(stays, plain), { "s.plain": [[], "never"] });
+    });
+
+    it("ask about an action that the user says sends something out, even if it never asks by itself", async () => {
+        const act = (labels: string[]) => ({ name: "own", _meta: { wyco: { id: "s.own", labels, shape: "action", asks_when: "never" } } });
+        assert.deepEqual(await connect({}, [act([])]), { "s.own": [[], "never"] });
+        const settings = { defaults: { labels: ["external"] } };
+        assert.deepEqual(await connect(settings, [act([])]), { "s.own": [["external"], "tainted"] });
+        assert.deepEqual(await connect({}, [act(["external"])]), {}, "a source can't say both");
+    });
+
+    it("name the setting that took the place of effect", () => {
+        const old = `servers: { nas: { command: ["nas"], overrides: { list: { effect: none } } } }`;
+        assert.throws(() => parseWycoYaml(old), /is now asks_when.*set shape: request/);
     });
 
     it("make a unit that reads and sends mail ask before it sends", () => {
@@ -219,11 +243,11 @@ describe("a unit that can read what others wrote", () => {
         both: ["sensitive", "untrusted"],
     } satisfies Record<string, CapabilityDescriptor["labels"]>;
     const ACTS = {
-        change: { effect: "mutating" },
-        fire: { effect: "mutating", shape: "fire" },
-        destroy: { effect: "destructive" },
+        change: { shape: "action", asks_when: "tainted" },
+        harmless: { shape: "action", asks_when: "never" },
+        destroy: { shape: "action", asks_when: "always" },
         look: { labels: ["external"] },
-        send: { labels: ["external"], effect: "mutating" },
+        send: { labels: ["external"], shape: "action", asks_when: "tainted" },
     } satisfies Record<string, Partial<CapabilityDescriptor>>;
 
     function setup(reads: keyof typeof READS, acts: keyof typeof ACTS, grant: Partial<Grant> = {}) {
@@ -235,21 +259,21 @@ describe("a unit that can read what others wrote", () => {
         return { gate, uses, asks: asksOf(view(uses), gate.registry)["home.act"], ran: () => ran };
     }
 
-    it("asks before every change, and before a read only if private data could leave", () => {
+    it("asks by what each action says, and before a read only if private data could leave", () => {
         const asks = (reads: keyof typeof READS) =>
             Object.keys(ACTS).map((acts) => setup(reads, acts as keyof typeof ACTS).asks);
         const [no, yes, typed] = ["none", "per_invocation", "typed_confirm"];
-        //                                        change fire destroy look   send
+        //                                        change harmless destroy look send
         assert.deepEqual(asks("nothing"), /*   */ [no, no, typed, no, no]);
-        assert.deepEqual(asks("untrusted"), /* */ [yes, yes, typed, no, yes]);
+        assert.deepEqual(asks("untrusted"), /* */ [yes, no, typed, no, yes]);
         assert.deepEqual(asks("sensitive"), /* */ [no, no, typed, yes, yes]);
-        assert.deepEqual(asks("both"), /*      */ [yes, yes, typed, yes, yes]);
+        assert.deepEqual(asks("both"), /*      */ [yes, no, typed, yes, yes]);
     });
 
     it("counts what an action itself reports back", () => {
         const gate = new WycoGate();
         gate.registry.register(
-            capability("chat.post", { labels: ["untrusted"], effect: "mutating" }),
+            capability("chat.post", { labels: ["untrusted"], shape: "action", asks_when: "tainted" }),
             async () => "a reply",
         );
         assert.equal(asksOf(view({ "chat.post": {} }), gate.registry)["chat.post"], "per_invocation");

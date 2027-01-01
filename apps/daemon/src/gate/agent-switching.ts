@@ -2,13 +2,11 @@ import type { ApprovalStatus } from "@wyco/core";
 import { runsPerCall } from "@wyco/core/shell";
 import type { AgentStart } from "../units/caller.js";
 import type { SlotProvider } from "../units/slots.js";
+import { MAX_UNASKED_PER_MINUTE, type AgentPermissions } from "./agent-permissions.js";
 import type { ApprovalBroker, DecidedRequest } from "./approvals.js";
 import type { AuditLog } from "./audit.js";
 import type { CallingUnits, GateInvokeResult } from "./calls.js";
 import { SlidingWindowRateLimiter } from "./ratelimit.js";
-
-/** Enough to change one's mind. Each start is a new process. */
-const MAX_UNASKED_PER_MINUTE = 20;
 
 /** What runs the programs. */
 export interface ProgramSwitch {
@@ -22,11 +20,6 @@ interface SwitchParams {
     purpose: string;
     /** Self-reported label for the history. Never affects the decision. */
     actorId: string;
-}
-
-/** For how long agents may switch programs without asking. Null for until wyco stops. */
-export interface FreeSwitching {
-    until: number | null;
 }
 
 const messageOf = (err: unknown) => (err instanceof Error ? err.message : String(err));
@@ -50,43 +43,24 @@ function whyNotSwitchable(unitId: string, slot: SlotProvider | undefined): strin
 }
 
 /**
- * Lets agents switch programs on and off that the user has approved. wyco asks the user each time, unless they
- * let agents do it without that for a while. This only saves the question: what a program may do is up to its
- * approval, and it still asks before the calls that ask.
+ * Lets agents switch programs on and off that the user has approved. Starting one and stopping it are actions
+ * like any other, and ask the user or not by the same rules. What a program may do is up to its approval, and
+ * it still asks before the calls that ask.
  */
 export class AgentSwitching {
     private readonly rateLimiter = new SlidingWindowRateLimiter();
     private programs?: ProgramSwitch;
-    /** Kept in memory only, so it never outlasts wyco. */
-    private free: FreeSwitching | null = null;
 
     constructor(
         private readonly units: CallingUnits,
         private readonly approvals: ApprovalBroker,
         private readonly audit: AuditLog,
+        private readonly agents: AgentPermissions,
     ) {}
-
-    /** Null while wyco asks each time. */
-    get freeSwitching(): FreeSwitching | null {
-        if (this.free?.until && this.free.until <= Date.now()) {
-            this.free = null;
-        }
-        return this.free;
-    }
 
     /** Sets what switches the programs. */
     switchWith(programs: ProgramSwitch): void {
         this.programs = programs;
-    }
-
-    /** Lets agents switch programs without asking, until then or until wyco stops. */
-    allowFreely(until: number | null): void {
-        this.free = { until };
-    }
-
-    /** What agents switched on meanwhile goes on. */
-    askAgain(): void {
-        this.free = null;
     }
 
     /**
@@ -95,12 +69,20 @@ export class AgentSwitching {
      */
     request(params: SwitchParams): GateInvokeResult {
         const { unitId, on, purpose, actorId } = params;
-        const problem = whyNotSwitchable(unitId, this.units.getUnit(unitId)?.slot);
+        const unit = this.units.getUnit(unitId);
+        const problem = whyNotSwitchable(unitId, unit?.slot);
         if (problem) {
             return { status: "error", code: "NOT_SWITCHABLE", message: problem };
         }
 
-        if (!this.freeSwitching) {
+        const action = on ? this.agents.start(unitId, unit!.active!) : this.agents.stop(unitId);
+        const { rule } = this.agents.of(action);
+        if (rule === "block") {
+            this.record(params, "denied", { reason: "ACCESS_DENIED" });
+            const message = `The user keeps agents from ${on ? "starting" : "stopping"} "${unitId}"`;
+            return { status: "error", code: "ACCESS_DENIED", message };
+        }
+        if (rule === "ask") {
             const requestId = this.approvals.create({
                 kind: "switch",
                 status: "awaiting_confirmation",
@@ -114,9 +96,9 @@ export class AgentSwitching {
             return { status: "awaiting_approval", required_confirmation: "per_invocation", request_id: requestId };
         }
 
-        const limit = this.rateLimiter.checkAndConsume("agents", MAX_UNASKED_PER_MINUTE);
+        const limit = this.rateLimiter.checkAndConsume(action.id, MAX_UNASKED_PER_MINUTE);
         if (!limit.allowed) {
-            const message = `Agents can switch ${MAX_UNASKED_PER_MINUTE} times a minute without asking`;
+            const message = `Agents can do this ${MAX_UNASKED_PER_MINUTE} times a minute without asking`;
             return { status: "rate_limited", retry_after_ms: limit.retryAfterMs, code: "RATE_LIMITED", message };
         }
         void this.switch(params, "unasked").catch((err: unknown) => {

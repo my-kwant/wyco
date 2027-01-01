@@ -3,8 +3,12 @@ import { z } from "zod";
 export const JsonSchemaSchema = z.record(z.unknown());
 export type JsonSchema = z.infer<typeof JsonSchemaSchema>;
 
-/** Temporal / I/O cardinality of a capability. */
-export const CapabilityShapeSchema = z.enum(["request", "stream", "fire"]);
+/**
+ * What kind of call it is. `request` reads one value, and `stream` reads many. `action` is for a call where it
+ * matters that it happened, and not only what it returned. It is made once and runs to its end, even if the
+ * caller leaves.
+ */
+export const CapabilityShapeSchema = z.enum(["request", "stream", "action"]);
 export type CapabilityShape = z.infer<typeof CapabilityShapeSchema>;
 
 /** Orthogonal DIFC labels carried by capabilities. */
@@ -14,9 +18,18 @@ export type TaintLabel = z.infer<typeof TaintLabelSchema>;
 export const CapabilityLabelSchema = z.enum(["sensitive", "untrusted", "external"]);
 export type CapabilityLabel = z.infer<typeof CapabilityLabelSchema>;
 
-/** Side-effect class of an invocation. */
-export const CapabilityEffectSchema = z.enum(["none", "mutating", "destructive"]);
-export type CapabilityEffect = z.infer<typeof CapabilityEffectSchema>;
+/**
+ * When the user is asked before an `action`: never, if the caller can read text from outside, or always. From
+ * the least strict to the strictest.
+ */
+export const AsksWhenSchema = z.enum(["never", "tainted", "always"]);
+export type AsksWhen = z.infer<typeof AsksWhenSchema>;
+
+/** The stricter of two. Undefined stands for a call that only reads, which is less than any action. */
+export function strictestAsksWhen(a: AsksWhen | undefined, b: AsksWhen | undefined): AsksWhen | undefined {
+    const rank = (value: AsksWhen | undefined) => (value ? AsksWhenSchema.options.indexOf(value) : -1);
+    return rank(a) > rank(b) ? a : b;
+}
 
 /** Built-in disclosure reducers enforced at the daemon gate. */
 const ReducerKindSchema = z.enum(["exists", "count", "full"]);
@@ -39,7 +52,8 @@ export const CapabilityDescriptorSchema = z
         description: z.string(),
         shape: CapabilityShapeSchema,
         labels: z.array(CapabilityLabelSchema).default([]),
-        effect: CapabilityEffectSchema.default("none"),
+        /** Every `action` has it, and nothing else. */
+        asks_when: AsksWhenSchema.optional(),
         input_schema: JsonSchemaSchema,
         output_schema: JsonSchemaSchema,
         tiers: z
@@ -50,6 +64,19 @@ export const CapabilityDescriptorSchema = z
     })
     .strict()
     .superRefine((cap, ctx) => {
+        const refuseAsksWhen = (message: string) => {
+            ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["asks_when"], message });
+        };
+        if (cap.shape === "action" && cap.asks_when === undefined) {
+            refuseAsksWhen("an action has to say when it asks");
+        }
+        if (cap.shape !== "action" && cap.asks_when !== undefined) {
+            refuseAsksWhen(`only an action has it, and this is a ${cap.shape}`);
+        }
+        if (cap.asks_when === "never" && cap.labels.includes("external")) {
+            refuseAsksWhen('an external action can\'t be "never", because it could carry private data out');
+        }
+
         const tierKeys = new Set(Object.keys(cap.tiers));
         const seen = new Set<string>();
 
@@ -84,12 +111,9 @@ export const CapabilityDescriptorSchema = z
 
 export type CapabilityDescriptor = z.infer<typeof CapabilityDescriptorSchema>;
 
-/**
- * True for a call that is made once for what it does. Views get a promise for it, because each
- * subscriber to an observable would repeat it, and it runs to its end even if the caller leaves.
- */
-export function isAction({ shape, effect }: Pick<CapabilityDescriptor, "shape" | "effect">): boolean {
-    return shape === "fire" || (shape === "request" && effect !== "none");
+/** True for an action that has nothing to return. */
+export function returnsNothing({ shape, output_schema }: Pick<CapabilityDescriptor, "shape" | "output_schema">): boolean {
+    return shape === "action" && output_schema.type === "null";
 }
 
 /**

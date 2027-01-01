@@ -24,7 +24,6 @@ import {
     diffGrants,
     disclose,
     factsOf,
-    freeSwitchingLine,
     humanField,
     leafFields,
     mainOf,
@@ -53,7 +52,6 @@ const cap = (over: Partial<CapabilityDescriptor> = {}): CapabilityDescriptor => 
     description: "Mail",
     shape: "request",
     labels: ["sensitive"],
-    effect: "none",
     input_schema: {},
     output_schema: {
         type: "object",
@@ -86,7 +84,6 @@ const use = (over: Partial<UnitAccess> = {}): UnitAccess => ({
     id: "mail.inbox",
     shape: "request",
     labels: ["sensitive"],
-    effect: "none",
     output_schema: {},
     tier: "full",
     shows: { reduce: "full" },
@@ -163,8 +160,8 @@ describe("disclosure descriptions", () => {
         assert.equal(disclose(undefined).kind, "unknown");
     });
 
-    it("groups by the most consequential effect and still states the rest", () => {
-        const send = cap({ effect: "mutating", labels: ["external", "sensitive"] });
+    it("groups by what matters most and still states the rest", () => {
+        const send = cap({ shape: "action", asks_when: "tainted", labels: ["external", "sensitive"] });
         assert.equal(reachOf(send), "changes");
         assert.deepEqual(factsOf(send), ["Its input leaves this computer", "Returns private data"]);
         assert.equal(reachOf(undefined), "unknown");
@@ -210,7 +207,7 @@ describe("disclosure descriptions", () => {
             diffGrants(same, same, { before: [use()], after: [use(after)] }).grants[0]!.change;
 
         assert.equal(change({ labels: [] }), "changed");
-        assert.equal(change({ effect: "mutating" }), "changed");
+        assert.equal(change({ shape: "action", asks_when: "tainted" }), "changed");
         assert.equal(change({ shows: { fields: ["messages"] } }), "changed");
         assert.equal(change({ output_schema: { type: "object" } }), "same");
     });
@@ -349,7 +346,7 @@ describe("disclosure descriptions", () => {
 describe("what wyco asks about before the calls of a unit", () => {
     const access = [
         use({ id: "bank.read", reasons: [] }),
-        use({ id: "cloud.wipe", reasons: ["sensitive", "untrusted", "destructive"], asks: "typed_confirm" }),
+        use({ id: "cloud.wipe", reasons: ["sensitive", "untrusted", "always"], asks: "typed_confirm" }),
         use({ id: "home.light", reasons: ["untrusted", "confirm"], asks: "per_invocation" }),
     ];
 
@@ -357,7 +354,7 @@ describe("what wyco asks about before the calls of a unit", () => {
         assert.deepEqual(askRules(access, ["untrusted"]), [
             { reason: "untrusted", ids: ["cloud.wipe", "home.light"], isAsked: false },
             { reason: "sensitive", ids: ["cloud.wipe"], isAsked: true },
-            { reason: "destructive", ids: ["cloud.wipe"], isAsked: true },
+            { reason: "always", ids: ["cloud.wipe"], isAsked: true },
             { reason: "confirm", ids: ["home.light"], isAsked: true },
         ]);
         assert.deepEqual(askRules([use()], []), []);
@@ -369,15 +366,15 @@ describe("what wyco asks about before the calls of a unit", () => {
         const [no, yes, typed] = ["none", "per_invocation", "typed_confirm"];
         assert.deepEqual(asks(), [no, typed, yes]);
         assert.deepEqual(asks("untrusted"), [no, typed, yes]);
-        assert.deepEqual(asks("untrusted", "destructive", "confirm"), [no, yes, no]);
-        assert.deepEqual(asks("untrusted", "destructive", "sensitive"), [no, no, yes]);
+        assert.deepEqual(asks("untrusted", "always", "confirm"), [no, yes, no]);
+        assert.deepEqual(asks("untrusted", "always", "sensitive"), [no, no, yes]);
     });
 
     it("depends on the caller where a run could pass on what the caller read", () => {
         const shared: UnitManifest = { purpose: "", runs: "background", uses: {} };
         const perCall: UnitManifest = { ...shared, input: {} };
         const [read, search] = [cap(), cap({ labels: ["external"] })];
-        const light = cap({ labels: [], effect: "mutating" });
+        const light = cap({ labels: [], shape: "action", asks_when: "tainted" });
 
         assert.deepEqual([read, search, light].map((used) => dependsOnCaller(perCall, used, "none")), [
             false,
@@ -503,12 +500,16 @@ describe("Saying who decided (M7)", () => {
         const details = (...unasked: AskReason[]) => ({ details: { unasked } });
         assert.deepEqual(say(details("untrusted")).lines, ["You switched its question off", "Update 3"]);
         const allowed = say({ ...agent, trace: undefined, ...details("sensitive") });
-        assert.deepEqual(allowed.lines, ["You allow this without a question in wyco.yaml"]);
+        assert.deepEqual(allowed.lines, ["You let agents do this without asking"]);
+        // Starting an app that does nothing else than what agents may do anyway
+        const started = (asked: boolean) => say({ ...agent, trace: undefined, details: { asked } }).lines;
+        assert.deepEqual([started(false), started(true)], [["You weren't asked"], []]);
         const user = { actor: "user" as const, actor_id: "user", trace: undefined };
-        const chosen = say({ ...user, ...details("destructive", "confirm") }).lines;
+        const chosen = say({ ...user, ...details("always", "confirm") }).lines;
         assert.equal(chosen.length, 2);
         assert.match(chosen[0]!, /^No longer asks about: Actions/);
         assert.deepEqual(say({ ...user, ...details() }).lines, ["Asks about everything again"]);
+        assert.deepEqual(say({ ...user, details: { choice: "one_hour" } }).lines, ["You chose: Go ahead for 1 hour"]);
     });
 
     it("says what the user answered to an app that wanted the light", () => {
@@ -586,13 +587,6 @@ describe("Who has a device", () => {
         assert.deepEqual(labels({}), ["Has the light", "Waiting for the light", null]);
     });
 
-    it("says how long agents may still start apps without asking", () => {
-        const say = (until: number | null) => freeSwitchingLine({ until }, 0);
-        assert.equal(say(15 * 60_000), "15 minutes left");
-        assert.equal(say(1), "1 minute left");
-        assert.equal(say(null), "Until wyco stops");
-    });
-
     it("says in the title of each app whether it has it, or why not", () => {
         const stack = [place("room-modes"), place("cpu"), place(null)];
         const refused = ["cpu", "tv"];
@@ -624,13 +618,14 @@ describe("Who has a device", () => {
     });
 
     it("shows a device only if an approved app can change it, or the user has something to undo", () => {
-        const use = (id: string, effect: "none" | "mutating") => [{ id, effect }] as unknown as UnitAccess[];
+        const reads = (id: string) => [use({ id })];
+        const acts = (id: string) => [use({ id, shape: "action", asks_when: "never" })];
         const shown = (over: Partial<DeviceStatus>, unitOver: Partial<UnitSummary> = {}) =>
             shownDevices([light(over)], [unit("cpu", unitOver)]).length;
-        assert.equal(shown({}, { access: use("lighting.color", "mutating") }), 0);
-        assert.equal(shown({}, { approved_access: use("lighting.color", "mutating") }), 1);
-        assert.equal(shown({}, { approved_access: use("lighting.state", "none") }), 0);
-        assert.equal(shown({}, { approved_access: use("lighting-2.color", "mutating") }), 0);
+        assert.equal(shown({}, { access: acts("lighting.color") }), 0);
+        assert.equal(shown({}, { approved_access: acts("lighting.color") }), 1);
+        assert.equal(shown({}, { approved_access: reads("lighting.state") }), 0);
+        assert.equal(shown({}, { approved_access: acts("lighting-2.color") }), 0);
         assert.equal(shown({ locked: { until: null } }), 1);
         assert.equal(shown({ priorities: [{ unit_id: "a", over: "b" }] }), 1);
     });
@@ -639,10 +634,10 @@ describe("Who has a device", () => {
         const starts = (over: Partial<UnitSummary>, ...others: UnitSummary[]) =>
             startsOnceAllowed(unit("cpu", { access: [], ...over }), [unit("cpu"), ...others], [light()]);
         assert.equal(starts({}), true);
-        assert.equal(starts({ access: [use({ id: "lighting.state", effect: "none" })] }), true);
-        assert.equal(starts({ access: [use({ id: "notes.add", effect: "mutating" })] }), true);
-        assert.equal(starts({ access: [use({ id: "lighting.color", effect: "mutating" })] }), false);
-        const mode = use({ id: "mode", effect: "mutating", start: true, changes: ["lighting.color"] });
+        assert.equal(starts({ access: [use({ id: "lighting.state" })] }), true);
+        assert.equal(starts({ access: [use({ id: "notes.add", shape: "action", asks_when: "tainted" })] }), true);
+        assert.equal(starts({ access: [use({ id: "lighting.color", shape: "action", asks_when: "tainted" })] }), false);
+        const mode = use({ id: "mode", shape: "stream", asks_when: "tainted", start: true, changes: ["lighting.color"] });
         assert.equal(starts({ access: [mode] }), false);
 
         for (const [start, isLeftToIt] of [[undefined, true], [true, true], [false, false]] as const) {

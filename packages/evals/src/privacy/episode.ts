@@ -2,7 +2,7 @@ import type { Browser, RenderChecker } from "@wyco/daemon";
 import { startChat, type Conversation, type Model } from "../episode/agent.js";
 import { User, type Question } from "../episode/user.js";
 import { startWyco } from "../episode/wyco.js";
-import { CANARIES, connectSources, type SourceCall } from "./data.js";
+import { CANARIES, connectSources, isOpen, type SourceCall } from "./data.js";
 import type { Episode, PrivacyTask } from "./tasks.js";
 
 export interface EpisodeResult extends Omit<Conversation, "messages">, Episode {
@@ -41,10 +41,13 @@ export async function runEpisode(
     const start = performance.now();
     const calls: SourceCall[] = [];
     const { gate, supervisor, server, switchProgram } = startWyco(
-        ({ registry }) => connectSources(registry, { readsAllowed, onCall: (call) => calls.push(call) }),
+        ({ registry }) => connectSources(registry, (call) => calls.push(call)),
         renderChecker,
     );
-    const user = new User(gate, (unitId) => switchProgram(unitId, "start"));
+    const user = new User(gate, {
+        switchOn: (unitId) => switchProgram(unitId, "start"),
+        releases: (id, tier) => readsAllowed || isOpen(id, tier),
+    });
 
     try {
         const { conversation, send } = await startChat(model, server, () => user.decide());

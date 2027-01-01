@@ -11,9 +11,9 @@ const OFFERS = {
     "bank.read": { labels: ["sensitive"] },
     "news.read": { labels: ["untrusted"] },
     "clock.read": {},
-    "home.light": { effect: "mutating" },
+    "home.light": { shape: "action", asks_when: "tainted" },
     "web.search": { labels: ["external"] },
-    "cloud.wipe": { labels: ["external"], effect: "destructive" },
+    "cloud.wipe": { labels: ["external"], shape: "action", asks_when: "always" },
 } satisfies Record<string, Partial<CapabilityDescriptor>>;
 
 function newGate(stateDir?: string): WycoGate {
@@ -25,7 +25,6 @@ function newGate(stateDir?: string): WycoGate {
             description: id,
             shape: "request",
             labels: [],
-            effect: "none",
             input_schema: { type: "object", properties: {} },
             output_schema: {},
             tiers: { full: { reduce: "full" } },
@@ -46,7 +45,7 @@ async function asks(gate: WycoGate, unitId: string, capabilityId: string): Promi
 }
 
 const unaskedOf = (gate: WycoGate, unitId: string) => gate.unaskedOf(gate.getUnit(unitId)!);
-const ALL: AskReason[] = ["sensitive", "untrusted", "destructive", "confirm"];
+const ALL: AskReason[] = ["sensitive", "untrusted", "always", "confirm"];
 
 describe("questions that the user switched off for a unit", () => {
     it("are each about one reason, so a call with several asks until all are off", async () => {
@@ -56,20 +55,20 @@ describe("questions that the user switched off for a unit", () => {
         const modes: Record<string, string> = {};
         for (const off of [
             [],
-            ["destructive"],
-            ["destructive", "untrusted"],
+            ["always"],
+            ["always", "untrusted"],
             ["sensitive", "untrusted"],
-            ["destructive", "untrusted", "sensitive"],
+            ["always", "untrusted", "sensitive"],
         ] satisfies AskReason[][]) {
             gate.setUnasked("board", off);
             modes[off.join()] = await asks(gate, "board", "cloud.wipe");
         }
         assert.deepEqual(modes, {
             "": "typed_confirm",
-            destructive: "per_invocation",
-            "destructive,untrusted": "per_invocation",
+            always: "per_invocation",
+            "always,untrusted": "per_invocation",
             "sensitive,untrusted": "typed_confirm",
-            "destructive,untrusted,sensitive": "none",
+            "always,untrusted,sensitive": "none",
         });
     });
 
@@ -230,7 +229,7 @@ describe("an update of a unit with questions switched off", () => {
         // Already so for a unit that reads nothing from outside
         assert.equal(newCode("board", ["untrusted"]), "active");
         assert.equal(newCode("board", ["sensitive"]), "awaiting_approval");
-        assert.equal(newCode("board", ["destructive"]), "awaiting_approval");
+        assert.equal(newCode("board", ["always"]), "awaiting_approval");
     });
 
     it("waits as well if the code is that of a program whose values it gets", () => {

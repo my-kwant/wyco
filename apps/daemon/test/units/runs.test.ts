@@ -36,7 +36,6 @@ async function setup(t: TestContext, programs: Record<string, { manifest: UnitMa
                 description: id,
                 shape: "request",
                 labels: [],
-                effect: "none",
                 input_schema: NUMBER,
                 output_schema: { type: "string" },
                 tiers: { full: { reduce: "full" } },

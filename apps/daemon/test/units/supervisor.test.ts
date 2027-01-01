@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, it, type TestContext } from "node:test";
+import type { CapabilityDescriptor } from "@wyco/core";
 import {
     McpServerManager,
     WorkerSupervisor,
@@ -162,15 +163,14 @@ console.log(JSON.stringify({ type: "emit", value: { text } }));`,
 describe("a program's failed call", () => {
     it("is answered without the source's error, and leaves the daemon running", { timeout: 20_000 }, async () => {
         const gate = new WycoGate();
-        const register = (id: string, effect: "none" | "mutating", invoker: CapabilityInvoker) =>
+        const register = (id: string, behaviour: Pick<CapabilityDescriptor, "shape" | "asks_when">, invoker: CapabilityInvoker) =>
             gate.registry.register(
                 {
                     id,
                     server_id: "t",
                     description: "",
-                    shape: "request",
+                    ...behaviour,
                     labels: ["sensitive"],
-                    effect,
                     input_schema: { type: "object", properties: {} },
                     output_schema: { type: "string" },
                     tiers: { full: { reduce: "full" } },
@@ -179,10 +179,10 @@ describe("a program's failed call", () => {
                 },
                 invoker,
             );
-        register("t.read", "none", async () => {
+        register("t.read", { shape: "request" }, async () => {
             throw new Error("PRIVATE_DETAIL");
         });
-        register("t.act", "mutating", async () => ({ PRIVATE_DETAIL: 1 }));
+        register("t.act", { shape: "action", asks_when: "tainted" }, async () => ({ PRIVATE_DETAIL: 1 }));
         const failing = program({ "t.read": {}, "t.act": {} });
         install(gate, { failing });
 

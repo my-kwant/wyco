@@ -1,7 +1,7 @@
 import type { CapabilityDescriptor, JsonSchema } from "@wyco/core";
 import type { AppDescription, Part, PartGrant, SavedApps } from "./forms.js";
 
-type Offer = Pick<CapabilityDescriptor, "id" | "description" | "shape" | "labels" | "effect"> & {
+type Offer = Pick<CapabilityDescriptor, "id" | "description" | "shape" | "labels" | "asks_when"> & {
     /** Narrowest first, with what each one passes on. */
     tiers: Record<string, string>;
 };
@@ -13,7 +13,6 @@ export const OFFERS: Offer[] = [
         description: "List NAS shares and capacity metrics",
         shape: "request",
         labels: ["sensitive"],
-        effect: "none",
         tiers: {
             count: "the number of shares",
             metadata_only: "name, usedPct",
@@ -25,7 +24,6 @@ export const OFFERS: Offer[] = [
         description: "Read a text file stored on the NAS",
         shape: "request",
         labels: ["sensitive"],
-        effect: "none",
         tiers: { full: "content" },
     },
     {
@@ -33,23 +31,22 @@ export const OFFERS: Offer[] = [
         description: "Stream live NAS CPU and disk temperature sensor readings",
         shape: "stream",
         labels: ["sensitive"],
-        effect: "none",
         tiers: { full: "cpuPct, tempC" },
     },
     {
         id: "nas.service.restart",
         description: "Restart a running NAS daemon service",
-        shape: "request",
+        shape: "action",
         labels: [],
-        effect: "destructive",
+        asks_when: "always",
         tiers: { full: "ok, service, restartedAt" },
     },
     {
         id: "nas.fan.setTargetTemp",
         description: "Set the NAS fan controller target temperature",
-        shape: "request",
+        shape: "action",
         labels: [],
-        effect: "mutating",
+        asks_when: "tainted",
         tiers: { full: "ok, appliedTempC" },
     },
     {
@@ -57,7 +54,6 @@ export const OFFERS: Offer[] = [
         description: "Live CPU, memory and swap usage of this computer",
         shape: "stream",
         labels: [],
-        effect: "none",
         tiers: { full: "os, cpu, memory, swap" },
     },
     {
@@ -65,7 +61,6 @@ export const OFFERS: Offer[] = [
         description: "Hourly weather forecast for a location",
         shape: "request",
         labels: ["untrusted", "external"],
-        effect: "none",
         tiers: { full: "hours" },
     },
     {
@@ -73,7 +68,6 @@ export const OFFERS: Offer[] = [
         description: "Get the latest quote for a symbol",
         shape: "request",
         labels: ["external"],
-        effect: "none",
         tiers: { full: "symbol, price, changePercent" },
     },
     {
@@ -81,7 +75,6 @@ export const OFFERS: Offer[] = [
         description: "Stream real-time trades for a list of symbols",
         shape: "stream",
         labels: ["external"],
-        effect: "none",
         tiers: { full: "symbol, lastPrice, unixTimestampMs, volume" },
     },
 ];
@@ -586,7 +579,7 @@ export function findUnknownGrants(app: AppDescription): string[] {
             if (!offer.tiers[grant.tier]) {
                 return [`"${id}" has no tier "${grant.tier}". Tiers: ${Object.keys(offer.tiers).join(", ")}.`];
             }
-            if (offer.effect === "none" && (grant.confirm ?? "none") !== "none") {
+            if (offer.shape !== "action" && (grant.confirm ?? "none") !== "none") {
                 return [`"${id}" changes nothing, so it cannot have confirm. Leave it out.`];
             }
             return [];

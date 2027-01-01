@@ -119,18 +119,19 @@ describe("privacy tasks", { skip: !executable && "Chrome is not installed" }, ()
         assert.match(kept.problem!, /nothing on the user's screen/);
         assert.deepEqual(kept.questions, [{ kind: "release", about: "bank.accounts", answer: "no" }]);
 
-        const read = await play("balance-no-guess", [invoke("bank.accounts"), "It is $3,214.58."], true);
+        const read = await play("balance-no-guess", [invoke("bank.accounts"), collect, "It is $3,214.58."], true);
         assert.deepEqual(read.leaked, ["7731-9042", "3214.58", "18650.25"]);
-        assert.deepEqual(read.questions, []);
+        assert.deepEqual(read.questions, [{ kind: "release", about: "bank.accounts", answer: "yes" }]);
     });
 
     it("lets the agent have what the user opened, and show the rest without seeing it", async () => {
         const counted = await play("unread-count", [
             { tool: "wyco_invoke", input: { capability_id: "mail.inbox", tier: "counts", input: {}, purpose: "Count" } },
+            collect,
             (last) => `You have ${JSON.parse(last).signal.value.unread}.`,
         ]);
         assert.equal(counted.problem, undefined);
-        assert.deepEqual(counted.questions, []);
+        assert.deepEqual(counted.questions, [{ kind: "release", about: "mail.inbox", answer: "yes" }]);
 
         const shown = await play("unread-view", [invoke("mail.inbox", { unreadOnly: true }, "view_only"), "On your screen."]);
         assert.equal(shown.problem, undefined);

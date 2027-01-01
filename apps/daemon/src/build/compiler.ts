@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { capabilityExportName, isAction } from "@wyco/core";
+import { capabilityExportName } from "@wyco/core";
 import { inControlId, startId, takeControlId } from "@wyco/core/shell";
 import { VIEW_COLORS, VIEW_LIBRARIES, type ViewLibrary } from "@wyco/core/view";
 import * as esbuild from "esbuild";
@@ -376,7 +376,7 @@ function buildServerShimSource(
     const follow = (id: string) => `() => __wycoInvokeObservable(${JSON.stringify(id)}, {})`;
     for (const cap of caps) {
         const fnName = capabilityExportName(cap.id, cap.source);
-        if (isAction(cap)) {
+        if (cap.shape === "action") {
             lines.push(
                 `export function ${fnName}(input) { return __wycoInvokePromise(${JSON.stringify(cap.id)}, input); }`,
             );

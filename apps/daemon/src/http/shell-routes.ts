@@ -3,6 +3,7 @@ import { setCookie } from "hono/cookie";
 import { streamSSE } from "hono/streaming";
 import { auditTime, map, merge, mergeMap } from "rxjs";
 import { z } from "zod";
+import { AgentChoiceSchema } from "../gate/agent-permissions.js";
 import { USER } from "../gate/audit.js";
 import { HandoverSchema } from "../gate/control.js";
 import { PrioritySchema } from "../gate/device-choices.js";
@@ -16,6 +17,7 @@ const DurationBodySchema = z.object({ minutes: z.number().int().positive().max(2
 const endOf = (minutes: number | null) => (minutes === null ? null : Date.now() + minutes * 60_000);
 
 const AnswerBodySchema = z.object({ id: z.string().min(1), handover: HandoverSchema }).strict();
+const ChooseBodySchema = z.object({ ids: z.array(z.string().min(1)).min(1), choice: AgentChoiceSchema }).strict();
 const ReturnBodySchema = z.object({ id: z.string().min(1) }).strict();
 
 /** Signing the shell in, and what it shows beside the units. */
@@ -144,21 +146,25 @@ export function shellRoutes({ gate, auth, supervisor, opened$, pages, sources }:
         return c.json({ ok: true });
     });
 
-    /** Lets agents switch programs on and off without asking, for a while or until wyco stops. */
-    routes.post("/agents/free-switching", async (c) => {
-        const parsed = DurationBodySchema.safeParse(await c.req.json());
+    /** What agents may do without asking, and what the user keeps them from in `wyco.yaml`. */
+    routes.get("/agents", (c) =>
+        c.json({ actions: gate.agents.list(), denied: gate.registry.deniedToAgents() }),
+    );
+
+    /** Takes over what the user chose for one action, or for several at once. */
+    routes.post("/agents/choose", async (c) => {
+        const parsed = ChooseBodySchema.safeParse(await c.req.json());
         if (!parsed.success) {
             return c.json({ error: inWords(parsed.error) }, 400);
         }
-        const { minutes } = parsed.data;
-        gate.audit.record({ ...USER, purpose: "", action: "allow_switching:agents", outcome: "granted", details: { minutes } });
-        gate.switching.allowFreely(endOf(minutes));
-        return c.json({ ok: true });
-    });
-
-    routes.delete("/agents/free-switching", (c) => {
-        gate.audit.record({ ...USER, purpose: "", action: "end_switching:agents", outcome: "granted" });
-        gate.switching.askAgain();
+        const { ids, choice } = parsed.data;
+        const impossible = gate.agents.choose(ids, choice);
+        if (impossible.length > 0) {
+            return c.json({ error: `That can't be chosen any more for ${impossible.join(", ")}` }, 409);
+        }
+        for (const id of ids) {
+            gate.audit.record({ ...USER, purpose: "", action: `agents:${id}`, outcome: "granted", details: { choice } });
+        }
         return c.json({ ok: true });
     });
 
@@ -190,6 +196,7 @@ export function shellRoutes({ gate, auth, supervisor, opened$, pages, sources }:
             open.add(opened$.subscribe((unit: OpenedUnit) => send("open_unit", unit)));
             // Only nudges: the shell fetches the details from /requests and /units
             open.add(gate.approvals.onChange(() => send("requests", {})));
+            open.add(gate.agents.changes$.subscribe(() => send("agents", {})));
             open.add(unitChanges$.subscribe(() => send("units", {})));
             open.add(gate.registry.changes$.subscribe(() => send("catalogue", {})));
             const deviceChanges$ = merge(...gate.registry.devices().map((device) => device.changes$));

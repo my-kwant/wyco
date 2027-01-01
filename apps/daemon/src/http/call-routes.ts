@@ -69,9 +69,6 @@ export function callRoutes({ gate, pages }: RouteContext): DaemonRoutes {
         c.json({
             requests: gate.approvals.list(),
             errors: gate.calls.listShellErrors(),
-            agent_access: gate.registry.agentAccess(),
-            /** Set while agents may switch programs without asking. */
-            free_switching: gate.switching.freeSwitching,
         }),
     );
 

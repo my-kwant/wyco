@@ -11,6 +11,7 @@ export { WorkerSupervisor } from "./units/supervisor.js";
 export { generateDeclarations } from "./build/codegen.js";
 export { compileProgram, compileView, typecheck } from "./build/compiler.js";
 export { accessInForce, approvedAccess } from "./gate/access.js";
+export { AgentPermissions, type AgentChoice, type ListedAction } from "./gate/agent-permissions.js";
 export { ApprovalBroker } from "./gate/approvals.js";
 export { AuditLog, POLICY, USER } from "./gate/audit.js";
 export { DeviceControl, type Device, type DeviceStatus, type Handover } from "./gate/control.js";

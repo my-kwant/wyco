@@ -19,7 +19,7 @@ import { program, view, type Units } from "../helpers.ts";
 const CAPABILITIES: Array<Partial<CapabilityDescriptor> & { id: string }> = [
     { id: "nas.shares" },
     { id: "nas.metrics", shape: "stream" },
-    { id: "nas.fan", effect: "mutating" },
+    { id: "nas.fan", shape: "action", asks_when: "tainted" },
     { id: "web.search", labels: ["external"] },
 ];
 const VIEW = "export default function View() { return <p>Shares</p>; }";
@@ -55,7 +55,6 @@ function start(stateDir: string, sources = ["nas", "web"], says: Partial<Capabil
                 description: capability.id,
                 shape: "request",
                 labels: [],
-                effect: "none",
                 input_schema: { type: "object", properties: {} },
                 output_schema: {},
                 tiers: { full: { reduce: "full" } },

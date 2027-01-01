@@ -27,7 +27,6 @@ function setup(over: Partial<CapabilityDescriptor>, shows: DisclosureTierSpec, i
             description: "",
             shape: "request",
             labels: [],
-            effect: "none",
             input_schema: { type: "object", properties: {} },
             output_schema: {},
             tiers: { granted: shows },
@@ -94,7 +93,7 @@ describe("an answer in another form than was approved", () => {
             return { ok: "yes" };
         };
         const output_schema = object({ ok: { type: "boolean" } });
-        const { gate, params } = setup({ effect: "destructive", output_schema }, FULL, act);
+        const { gate, params } = setup({ shape: "action", asks_when: "always", output_schema }, FULL, act);
 
         const { request_id: confirmationId } = await gate.calls.invokeAsUnit(params);
         await gate.decideRequest(confirmationId!, "confirmation", "approve", "t.call");

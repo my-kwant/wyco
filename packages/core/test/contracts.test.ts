@@ -24,7 +24,6 @@ describe("CapabilityDescriptorSchema & capabilityExportName", () => {
             description: "List NAS shares and capacity",
             shape: "request",
             labels: ["sensitive"],
-            effect: "none",
             input_schema: { type: "object", properties: {} },
             output_schema: { type: "array", items: { type: "object" } },
             tiers: {

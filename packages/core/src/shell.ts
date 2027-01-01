@@ -94,10 +94,21 @@ export function takesControl(id: string): boolean {
 }
 
 const START = "start:";
+const STOP = "stop:";
 
 /** What `start()` of a program calls in the code of a unit that may start it. */
 export function startId(unitId: string): string {
     return START + unitId;
+}
+
+/** What an agent does when it stops a program. Units stop one by leaving it. */
+export function stopId(unitId: string): string {
+    return STOP + unitId;
+}
+
+/** The program that an agent stops with this. Undefined for anything else. */
+export function stoppedBy(id: string): string | undefined {
+    return id.startsWith(STOP) ? id.slice(STOP.length) : undefined;
 }
 
 /** The program that a call starts. Undefined if it is a call to anything else. */
@@ -105,7 +116,7 @@ export function startedBy(id: string): string | undefined {
     return id.startsWith(START) ? id.slice(START.length) : undefined;
 }
 
-/** Whether wyco answers a call itself. All of these go on, and none has an effect by itself. */
+/** Whether wyco answers a call itself. All of these go on, and none is an action by itself. */
 export function isAnsweredByWyco(id: string): boolean {
     return id.endsWith(".in_control") || takesControl(id) || startedBy(id) !== undefined;
 }
@@ -115,7 +126,7 @@ export function confirmationMode(
     reasons: readonly AskReason[],
     wanted: ConfirmationMode = "none",
 ): ConfirmationMode {
-    if (reasons.includes("destructive")) {
+    if (reasons.includes("always")) {
         return "typed_confirm";
     }
     if (reasons.includes("confirm")) {

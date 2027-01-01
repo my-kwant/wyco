@@ -24,7 +24,6 @@ function capability(id: string, over: Partial<CapabilityDescriptor>): Capability
         description: id,
         shape: "request",
         labels: [],
-        effect: "none",
         input_schema: { type: "object", properties: {} },
         output_schema: { type: "string" },
         tiers: { full: { reduce: "full" } },
@@ -51,7 +50,7 @@ function setup(t: TestContext) {
         return "value";
     });
     gate.registry.register(
-        capability("t.wipe", { shape: "fire", effect: "destructive" }),
+        capability("t.wipe", { shape: "action", asks_when: "always" }),
         async () => {
             calls.push("wipe");
             return "done";
@@ -61,7 +60,7 @@ function setup(t: TestContext) {
         calls.push("send");
         return "sent";
     });
-    gate.registry.register(capability("t.change", { effect: "mutating" }), async () => {
+    gate.registry.register(capability("t.change", { shape: "action", asks_when: "tainted" }), async () => {
         calls.push("change");
         return "changed";
     });
@@ -73,7 +72,7 @@ function setup(t: TestContext) {
         return () => stopped.push("watch");
     });
     gate.registry.register(capability("t.watch", { shape: "stream" }), () => watch$);
-    gate.registry.register(capability("t.deploy", { shape: "stream", effect: "mutating" }), () => watch$);
+    gate.registry.register(capability("t.listen", { shape: "stream" }), () => watch$);
     gate.registry.register(capability("t.once", { shape: "stream" }), () => of("only"));
     gate.registry.register(capability("t.fail", { shape: "stream" }), () => throwError(() => new Error("broken")));
 
@@ -294,10 +293,10 @@ describe("What a page of the shell follows", { timeout: 5_000 }, () => {
     });
 
     it("ends with the page, and so do the sessions of its views", async (t) => {
-        const { gate, page, openView, follow, stopped } = await open(t, "t.watch", "t.deploy");
+        const { gate, page, openView, follow, stopped } = await open(t, "t.watch", "t.listen");
         const views = [await openView(), await openView()];
         await follow(views[0], "t.watch", "one");
-        assert.equal(await follow(views[1], "t.deploy", "two"), `{"status":"ok"}`);
+        assert.equal(await follow(views[1], "t.listen", "two"), `{"status":"ok"}`);
         await page.close();
         assert.deepEqual(stopped, ["watch", "watch"]);
         assert.deepEqual(views.map((id) => gate.calls.callerOf(id)), [null, null]);

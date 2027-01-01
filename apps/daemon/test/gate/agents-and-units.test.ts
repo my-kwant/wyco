@@ -9,8 +9,8 @@ const OFFERS = {
     "bank.read": { labels: ["sensitive"] },
     "news.read": { labels: ["untrusted"] },
     "clock.read": {},
-    "home.light": { effect: "mutating" },
-    "home.wipe": { effect: "destructive" },
+    "home.light": { shape: "action", asks_when: "tainted" },
+    "home.wipe": { shape: "action", asks_when: "always" },
     "web.search": { labels: ["external"] },
 } satisfies Record<string, Partial<CapabilityDescriptor>>;
 
@@ -35,7 +35,6 @@ function setup() {
             description: id,
             shape: "request",
             labels: [],
-            effect: "none",
             input_schema: { type: "object", properties: {} },
             output_schema: {},
             tiers: { full: { reduce: "full" } },
@@ -162,7 +161,7 @@ describe("An agent that calls a unit", () => {
     it("sends nothing that changes something to the shell only", async () => {
         const { gate, call } = setup();
         install(gate, { helper: answering({ "home.light": {} }), headlines: answering({ "news.read": {} }) });
-        assert.equal((await call("helper", {}, "view_only")).code, "VIEW_ONLY_HAS_EFFECT");
+        assert.equal((await call("helper", {}, "view_only")).code, "VIEW_ONLY_READS");
         assert.deepEqual(await call("headlines", {}, "view_only"), { status: "ok", channel: "view_only" });
         assert.deepEqual(gate.calls.listViewJson()[0]!.signal.value, { text: "answer" });
     });

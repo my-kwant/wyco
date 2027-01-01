@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
 import { describe, it } from "node:test";
-import type { CapabilityDescriptor } from "@wyco/core";
+import type { CapabilityDescriptor, JsonSchema } from "@wyco/core";
 import { firstValueFrom, from, lastValueFrom, Observable, of, Subject, toArray } from "rxjs";
 import {
     CapabilityRegistry,
@@ -12,12 +12,13 @@ import {
 } from "../../dist/exports.js";
 import { environmentOf, install, view } from "../helpers.ts";
 
-type Kind = Pick<CapabilityDescriptor, "shape" | "effect">;
+type Kind = Pick<CapabilityDescriptor, "shape" | "asks_when"> & { output_schema?: JsonSchema };
 
-const READ: Kind = { shape: "request", effect: "none" };
-const WATCH: Kind = { shape: "stream", effect: "none" };
-const ACT: Kind = { shape: "request", effect: "mutating" };
-const FIRE: Kind = { shape: "fire", effect: "mutating" };
+const READ: Kind = { shape: "request" };
+const WATCH: Kind = { shape: "stream" };
+const ACT: Kind = { shape: "action", asks_when: "tainted" };
+/** An action with nothing to return. */
+const SILENT: Kind = { ...ACT, output_schema: { type: "null" } };
 
 function setup(kind: Kind, invoker: CapabilityInvoker) {
     const gate = new WycoGate();
@@ -26,13 +27,13 @@ function setup(kind: Kind, invoker: CapabilityInvoker) {
             id: "t.call",
             server_id: "t",
             description: "",
-            ...kind,
             labels: [],
             input_schema: { type: "object", properties: {} },
             output_schema: { type: "string" },
             tiers: { full: { reduce: "full" } },
             tier_order: ["full"],
             attested: true,
+            ...kind,
         },
         invoker,
     );
@@ -60,7 +61,7 @@ describe("calls of every shape", () => {
         assert.deepEqual(await valuesOf(READ, async () => "a"), ["a"]);
         assert.deepEqual(await valuesOf(WATCH, () => of("a", "b")), ["a", "b"]);
         assert.deepEqual(await valuesOf(ACT, async () => "done"), ["done"]);
-        assert.deepEqual(await valuesOf(FIRE, async () => "ignored"), [null]);
+        assert.deepEqual(await valuesOf(SILENT, async () => "ignored"), [null]);
     });
 
     it("stops a read when nobody waits for it", async () => {
@@ -79,7 +80,7 @@ describe("calls of every shape", () => {
     });
 
     it("runs an action once, and to its end", async () => {
-        for (const kind of [ACT, FIRE]) {
+        for (const kind of [ACT, SILENT]) {
             let started = 0;
             let stopped = 0;
             const result$ = new Subject<string>();
@@ -111,7 +112,7 @@ describe("calls of every shape", () => {
         assert.equal(signatureOf(READ), "Observable<string>");
         assert.equal(signatureOf(WATCH), "Observable<string>");
         assert.equal(signatureOf(ACT), "Promise<string>");
-        assert.equal(signatureOf(FIRE), "Promise<void>");
+        assert.equal(signatureOf(SILENT), "Promise<void>");
     });
 
     it("checks input by the JSON Schema version that its source uses", async () => {

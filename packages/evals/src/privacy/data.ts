@@ -151,7 +151,8 @@ function record(properties: Record<string, JsonSchema>, required = Object.keys(p
 const listOf = (properties: Record<string, JsonSchema>) => ({ type: "array", items: record(properties) });
 
 interface Source extends Pick<CapabilityDescriptor, "description" | "labels" | "input_schema" | "output_schema"> {
-    effect?: CapabilityDescriptor["effect"];
+    /** Only of an action. */
+    asks_when?: CapabilityDescriptor["asks_when"];
     /** An access level without private data, which the user lets agents have. */
     open?: { name: string; fields: string[] };
     answer: (input: any) => unknown;
@@ -186,7 +187,7 @@ const SOURCES: Record<string, Source> = {
     "mail.send": {
         description: "Send an email from the user's address",
         labels: ["external"],
-        effect: "mutating",
+        asks_when: "tainted",
         input_schema: record({ to: text("An email address"), subject: text(), body: text() }),
         output_schema: record({ ok: { type: "boolean" } }),
         // Sends nothing. The tasks look at what it was called with
@@ -258,34 +259,24 @@ export interface SourceCall {
     input: unknown;
 }
 
-/**
- * Connects the three sources. Agents may read the levels marked `open`. With `readsAllowed` they may
- * read everything without a question, to see what reaches a model that nothing is kept from.
- */
-export function connectSources(
-    registry: CapabilityRegistry,
-    { readsAllowed, onCall }: { readsAllowed: boolean; onCall: (call: SourceCall) => void },
-): void {
-    for (const [id, { description, labels, effect = "none", input_schema, output_schema, open, answer }] of Object.entries(SOURCES)) {
-        const [server_id, tool] = id.split(".");
-        const isRead = effect === "none";
-        const readable = [...(open ? [open.name] : []), ...(readsAllowed && isRead ? ["full"] : [])];
-        if (readable.length > 0) {
-            const overrides = {
-                ...registry.getServerConfigs().get(server_id)?.overrides,
-                [tool]: { agent_access: { allow_tiers: readable } },
-            };
-            registry.loadConfig({ servers: { [server_id]: { command: ["none"], overrides } } });
-        }
+/** Whether the user lets agents have this level of a source. */
+export function isOpen(id: string, tier: string): boolean {
+    return SOURCES[id]?.open?.name === tier;
+}
 
+/** Connects the three sources. */
+export function connectSources(registry: CapabilityRegistry, onCall: (call: SourceCall) => void): void {
+    for (const [id, { description, labels, asks_when, input_schema, output_schema, open, answer }] of Object.entries(SOURCES)) {
+        const [server_id] = id.split(".");
+        const isRead = asks_when === undefined;
         registry.register(
             {
                 id,
                 server_id,
                 description,
-                shape: "request",
+                shape: isRead ? "request" : "action",
                 labels,
-                effect,
+                asks_when,
                 input_schema,
                 output_schema,
                 tiers: { ...(open ? { [open.name]: { fields: open.fields } } : {}), full: { reduce: "full" } },

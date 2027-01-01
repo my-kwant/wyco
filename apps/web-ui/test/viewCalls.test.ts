@@ -6,10 +6,11 @@ import { ViewCalls, type CallResult, type CapabilityCall, type SendCall } from "
 import { ViewSession } from "../src/viewSession.ts";
 
 const CAPABILITIES = {
-    read: { shape: "request", effect: "none" },
-    write: { shape: "request", effect: "mutating" },
-    watch: { shape: "stream", effect: "none" },
-    deploy: { shape: "stream", effect: "mutating" },
+    read: { shape: "request" },
+    write: { shape: "action", asks_when: "tainted" },
+    watch: { shape: "stream" },
+    /** A program that the view may start, which then does something. */
+    deploy: { shape: "stream", asks_when: "tainted" },
 } as const;
 
 const ENDED: CallResult = { status: "error", code: "SESSION_ENDED" };

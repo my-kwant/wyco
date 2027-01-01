@@ -16,7 +16,7 @@ import { MANIFEST_TASKS, OFFERS, grade, type Mistake } from "./tasks.js";
 import type { Trial } from "./run.js";
 import { median } from "../runner.js";
 
-const CHANGING = OFFERS.filter((offer) => offer.effect !== "none");
+const CHANGING = OFFERS.filter((offer) => offer.shape === "action");
 
 const ASKS = {
     none: "without asking the user",

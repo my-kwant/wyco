@@ -375,7 +375,7 @@ describe("ordinary MCP servers", () => {
         assert.ok(!log().includes("wipe"));
 
         assert.deepEqual(changes, [["s.wipe"]]);
-        assert.equal(registry.get("s.wipe")!.descriptor.effect, "destructive");
+        assert.equal(registry.get("s.wipe")!.descriptor.asks_when, "always");
         assert.equal(registry.get("s.get")!.descriptor.description, "Start 2");
         assert.equal(await call("wipe"), "fine");
     });
@@ -393,7 +393,7 @@ describe("ordinary MCP servers", () => {
         const get = { sessionId, capabilityId: "s.get", input: {}, confirmationId };
         await gate.calls.invokeAsUnit(get).catch(() => {});
 
-        assert.match(gate.getUnit("board")!.slot.pausedBy.join(), /"s.wipe" is "destructive" now/);
+        assert.match(gate.getUnit("board")!.slot.pausedBy.join(), /When "s.wipe" asks you: every time/);
         assert.equal((await gate.calls.invokeAsUnit(get)).code, "SESSION_ENDED");
         assert.deepEqual(log().slice(-1), ["start"]);
     });
@@ -406,7 +406,7 @@ describe("ordinary MCP servers", () => {
                  const [crash, get, wipe] = list("crash", "get", "wipe").tools;
                  return answer({ tools: [crash, get, { ...wipe, _meta }] });
              }` + CRASHES,
-            { overrides: { wipe: { agent_access: { allow_tiers: ["some"] } } } },
+            { overrides: { wipe: { tier_order: ["some"] } } },
         );
         await assert.rejects(call("crash"));
         await assert.rejects(call("get"), /changed/);

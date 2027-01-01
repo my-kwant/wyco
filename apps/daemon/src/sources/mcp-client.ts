@@ -8,7 +8,7 @@ import {
     lineReader,
     parseMessage,
     type CapabilityDescriptor,
-    type CapabilityEffect,
+    type AsksWhen,
     type CapabilityLabel,
     type CapabilityShape,
     type DisclosureTierSpec,
@@ -46,7 +46,7 @@ interface McpToolEntry {
             server_id?: string;
             shape?: CapabilityShape;
             labels?: CapabilityLabel[];
-            effect?: CapabilityEffect;
+            asks_when?: AsksWhen;
             tiers?: Record<string, DisclosureTierSpec>;
             tier_order?: string[];
             attested?: boolean;
@@ -466,6 +466,21 @@ function inlineRefs(root: JsonSchema): JsonSchema {
     return copy(schema, []) as JsonSchema;
 }
 
+/** What a tool without wyco's words says that it does. Undefined if it says nothing about that. */
+function behaviourHinted({ readOnlyHint, destructiveHint }: NonNullable<McpToolEntry["annotations"]> = {}):
+    | Pick<CapabilityDescriptor, "shape" | "asks_when">
+    | undefined {
+    if (destructiveHint) {
+        return { shape: "action", asks_when: "always" };
+    }
+    if (readOnlyHint) {
+        return { shape: "request" };
+    }
+    // A tool that says it is not one of these may still change something
+    const saysSo = readOnlyHint === false || destructiveHint === false;
+    return saysSo ? { shape: "action", asks_when: "tainted" } : undefined;
+}
+
 /**
  * Converts a discovered MCP tool entry (from either `@wyco/sdk` or a brownfield MCP server)
  * into a raw CapabilityDescriptor before `wyco.yaml` overrides are applied.
@@ -479,17 +494,17 @@ export function mcpToolToDescriptor(
         const id = wycoMeta.id ?? `${serverId}.${tool.name}`;
         const tiers = wycoMeta.tiers ?? { full: { reduce: "full" } };
         const shape = wycoMeta.shape ?? "request";
-        // `fire` returns nothing, whatever the source says about it
-        const outputSchema = shape === "fire" ? { type: "null" } : inlineRefs(tool.outputSchema ?? {});
+        // An action without an output returns nothing
+        const outputSchema = tool.outputSchema ?? (shape === "action" ? { type: "null" } : {});
         return {
             id,
             server_id: serverId,
             description: tool.description ?? "",
             shape,
             labels: wycoMeta.labels ?? [],
-            effect: wycoMeta.effect ?? "none",
+            ...(shape === "action" ? { asks_when: wycoMeta.asks_when ?? "tainted" } : {}),
             input_schema: inlineRefs(tool.inputSchema ?? { type: "object", properties: {} }),
-            output_schema: outputSchema,
+            output_schema: inlineRefs(outputSchema),
             tiers,
             tier_order: wycoMeta.tier_order ?? Object.keys(tiers),
             attested: wycoMeta.attested ?? true,
@@ -498,13 +513,6 @@ export function mcpToolToDescriptor(
 
     // Brownfield MCP server: map standard MCP ToolAnnotations with fail-closed defaults
     const ann = tool.annotations;
-    let effect: CapabilityEffect = "mutating";
-    if (ann?.destructiveHint) {
-        effect = "destructive";
-    } else if (ann?.readOnlyHint) {
-        effect = "none";
-    }
-
     const labels = CAUTIOUS_LABELS.filter(
         (label) => label !== "external" || ann?.openWorldHint !== false,
     );
@@ -513,9 +521,8 @@ export function mcpToolToDescriptor(
         id: `${serverId}.${tool.name}`,
         server_id: serverId,
         description: tool.description ?? "",
-        shape: "request",
         labels,
-        effect,
+        ...(behaviourHinted(ann) ?? { shape: "action", asks_when: "tainted" }),
         input_schema: inlineRefs(tool.inputSchema ?? { type: "object", properties: {} }),
         output_schema: inlineRefs(tool.outputSchema ?? {}),
         tiers: { full: { reduce: "full" } },
@@ -528,20 +535,10 @@ export function mcpToolToDescriptor(
 function declaredBy(tool: McpToolEntry): Declared {
     const wycoMeta = tool._meta?.wyco;
     if (wycoMeta) {
-        return { labels: wycoMeta.labels ?? [], effect: wycoMeta.effect };
+        const { labels = [], shape, asks_when } = wycoMeta;
+        return { labels, ...(shape ? { shape } : {}), ...(asks_when ? { asks_when } : {}) };
     }
-
-    const { readOnlyHint, destructiveHint, openWorldHint } = tool.annotations ?? {};
-    const labels: CapabilityLabel[] = openWorldHint ? ["external"] : [];
-    if (destructiveHint) {
-        return { labels, effect: "destructive" };
-    }
-    if (readOnlyHint) {
-        return { labels, effect: "none" };
-    }
-    // A tool that says it is not one of these may still change something
-    const saysSo = readOnlyHint === false || destructiveHint === false;
-    return saysSo ? { labels, effect: "mutating" } : { labels };
+    return { labels: tool.annotations?.openWorldHint ? ["external"] : [], ...behaviourHinted(tool.annotations) };
 }
 
 export interface SourceStatus {

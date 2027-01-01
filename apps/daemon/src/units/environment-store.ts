@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { EnvironmentSchema, environmentId, type Environment } from "../gate/environments.js";
+import { inTodaysFormat } from "./old-environments.js";
 import { RevisionError, readJson, writeJson } from "./revisions.js";
 
 const ENVIRONMENT_ID = /^env_[0-9a-f]{64}$/;
@@ -16,7 +17,10 @@ export class EnvironmentStore {
         this.dir = path.join(stateDir, "environments");
     }
 
-    /** What a revision was saved with. Throws if that cannot be read, and never makes up another. */
+    /**
+     * What a revision was saved with, in the format of today. Throws if that cannot be read, and never makes
+     * up another.
+     */
     get(id: string): Environment {
         // IDs come from saved files, so one must never be able to name another path
         if (!ENVIRONMENT_ID.test(id)) {
@@ -30,7 +34,7 @@ export class EnvironmentStore {
             throw new RevisionError("CORRUPT", `Environment "${id}" cannot be read`);
         }
 
-        const parsed = EnvironmentSchema.safeParse(stored);
+        const parsed = EnvironmentSchema.safeParse(inTodaysFormat(stored));
         if (environmentId(stored) !== id || !parsed.success) {
             throw new RevisionError("CORRUPT", `Environment "${id}" is damaged, or from a newer wyco`);
         }

@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import {
-    CapabilityEffectSchema,
+    AsksWhenSchema,
     CapabilityLabelSchema,
     CapabilityShapeSchema,
     ConfirmationModeSchema,
@@ -8,7 +8,6 @@ import {
     JsonSchemaSchema,
     TaintLabelSchema,
     UnitOutputSchema,
-    isAction,
     type CapabilityDescriptor,
     type DisclosureTierSpec,
     type Grant,
@@ -17,7 +16,13 @@ import {
 } from "@wyco/core";
 import { isAnsweredByWyco } from "@wyco/core/shell";
 import { z } from "zod";
-import { UNITS, type FindCapability, type RegisteredCapability } from "../sources/registry.js";
+import {
+    UNITS,
+    type Assumed,
+    type Declared,
+    type FindCapability,
+    type RegisteredCapability,
+} from "../sources/registry.js";
 import { canonicalJson } from "../units/revisions.js";
 import { confirmationFor } from "./difc.js";
 import { projectJsonSchema } from "./projector.js";
@@ -30,7 +35,8 @@ const CapabilityUseSchema = z
         source: z.string().min(1),
         shape: CapabilityShapeSchema,
         labels: z.array(CapabilityLabelSchema),
-        effect: CapabilityEffectSchema,
+        /** Only of an action. */
+        asks_when: AsksWhenSchema.optional(),
         tier: z.string().min(1),
         /**
          * Only for a unit that has one run for all: whether it may be started, or else only read. Missing if
@@ -51,16 +57,21 @@ const CapabilityUseSchema = z
         asks: z
             .object({ mode: ConfirmationModeSchema, because: z.array(TaintLabelSchema) })
             .strict(),
-        /** `labels` and `effect` before the user's settings. Missing when those changed neither. */
+        /** The same three before the user's settings. Missing when those changed none of them. */
         assumed: z
-            .object({ labels: z.array(CapabilityLabelSchema), effect: CapabilityEffectSchema })
+            .object({
+                labels: z.array(CapabilityLabelSchema),
+                shape: CapabilityShapeSchema,
+                asks_when: AsksWhenSchema.optional(),
+            })
             .strict()
             .optional(),
         /** What the source itself says. Anything else above is a setting of the user, or a guess. */
         declared: z
             .object({
                 labels: z.array(CapabilityLabelSchema),
-                effect: CapabilityEffectSchema.optional(),
+                shape: CapabilityShapeSchema.optional(),
+                asks_when: AsksWhenSchema.optional(),
                 shows: DisclosureTierSpecSchema.optional(),
             })
             .strict(),
@@ -72,7 +83,7 @@ export type CapabilityUse = z.infer<typeof CapabilityUseSchema>;
 export const EnvironmentSchema = z
     .object({
         /** Goes up when the same content starts to mean something else. */
-        format: z.literal(1),
+        format: z.literal(2),
         runs: z.enum(["screen", "background"]),
         /** Sorted by ID. Those of other units are among them. */
         capabilities: z.array(CapabilityUseSchema),
@@ -181,6 +192,15 @@ function startOf({ descriptor, program }: RegisteredCapability, { start }: Grant
     return start ?? (program?.canChange ? false : undefined);
 }
 
+/** What decides about a call, without what is left out. */
+function meaningOf<T extends Declared>({ labels, shape, asks_when: asksWhen }: T) {
+    return {
+        labels: sortedSet(labels),
+        ...(shape ? { shape } : {}),
+        ...(asksWhen ? { asks_when: asksWhen } : {}),
+    } as Pick<T, keyof Assumed>;
+}
+
 /** What a grant means today, apart from what it asks, which depends on the rest of the unit. */
 function termsOf(registered: RegisteredCapability, grant: Grant): Omit<CapabilityUse, "asks"> {
     const { descriptor, assumed, declared, inputConstraints } = registered;
@@ -190,18 +210,16 @@ function termsOf(registered: RegisteredCapability, grant: Grant): Omit<Capabilit
     }
     const start = startOf(registered, grant);
 
-    const labels = sortedSet(descriptor.labels);
-    const before = { labels: sortedSet(assumed.labels), effect: assumed.effect };
-    const isSet = canonicalJson(before) !== canonicalJson({ labels, effect: descriptor.effect });
+    const meaning = meaningOf(descriptor);
+    const before = meaningOf(assumed);
+    const isSet = canonicalJson(before) !== canonicalJson(meaning);
 
     const shows = descriptor.tiers[grant.tier];
     const declaredTier = Object.hasOwn(declared.tiers, grant.tier) && declared.tiers[grant.tier];
     return {
         id,
         source: descriptor.server_id,
-        shape: descriptor.shape,
-        labels,
-        effect: descriptor.effect,
+        ...meaning,
         tier: grant.tier,
         ...(start === undefined ? {} : { start }),
         shows: normalTier(shows),
@@ -214,8 +232,7 @@ function termsOf(registered: RegisteredCapability, grant: Grant): Omit<Capabilit
         ...(grant.max_calls_per_minute ? { max_calls_per_minute: grant.max_calls_per_minute } : {}),
         ...(isSet ? { assumed: before } : {}),
         declared: {
-            labels: sortedSet(declared.labels),
-            ...(declared.effect ? { effect: declared.effect } : {}),
+            ...meaningOf(declared),
             ...(declaredTier ? { shows: normalTier(declaredTier) } : {}),
         },
     };
@@ -292,7 +309,7 @@ export function refuseImpossibleLimits({ uses }: UnitManifest, find: FindCapabil
 /** What an agent reads about a capability in the declarations. The user only reads the description. */
 function describeUse({ descriptor, device }: RegisteredCapability): string {
     const { description } = descriptor;
-    return device && isAction(descriptor)
+    return device && descriptor.shape === "action"
         ? `${description.replace(/\.?$/, ".")} Fails with NOT_IN_CONTROL while another app is using ${device.name}, or while the user has it locked.`
         : description;
 }
@@ -311,12 +328,12 @@ export function resolveEnvironment(
             throw new Error(notOffered(id));
         }
         const terms = { ...termsOf(registered, grant), description: describeUse(registered) };
-        return { grant, terms, device: isAction(registered.descriptor) ? registered.device : undefined };
+        return { grant, terms, device: registered.descriptor.shape === "action" ? registered.device : undefined };
     });
     const readable = new Set(found.flatMap(({ terms }) => terms.labels));
 
     return {
-        format: 1,
+        format: 2,
         runs,
         capabilities: found
             .map(({ grant, terms }) => ({ ...terms, asks: confirmationFor(terms, readable, grant.confirm) }))
@@ -344,9 +361,8 @@ export function offerOf(
         server_id: UNITS,
         description: purpose,
         shape: output.shape,
-        // Not `external`, and without an effect: wyco asks before its own calls, and nothing asks twice
+        // Not `external`, and no action: wyco asks before its own calls, and nothing asks twice
         labels: sortedSet(uses.flatMap(({ labels }) => labels)).filter((label) => label !== "external"),
-        effect: "none",
         input_schema: input ?? { type: "object", properties: {} },
         output_schema: output.schema,
         tiers: { [UNIT_TIER]: { reduce: "full" } },

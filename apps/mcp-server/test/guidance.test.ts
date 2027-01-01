@@ -50,7 +50,6 @@ describe("What agents are told", () => {
                     server_id: name,
                     description: "Written by the server",
                     labels: [],
-                    effect: "none",
                 })),
             );
             const { instructions } = await ask(frontendAnswering({ capabilities }), "initialize");

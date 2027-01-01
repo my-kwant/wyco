@@ -1,4 +1,10 @@
-import { CapabilityDescriptorSchema, lineReader, parseMessage, type CapabilityDescriptor } from "@wyco/core";
+import {
+    CapabilityDescriptorSchema,
+    lineReader,
+    parseMessage,
+    returnsNothing,
+    type CapabilityDescriptor,
+} from "@wyco/core";
 import type { CapabilityDefinition } from "./capability.js";
 import { outputSchemaOf, zodToJsonSchema } from "./zod-json-schema.js";
 
@@ -53,7 +59,7 @@ export class WycoServer {
             description: def.description,
             shape: def.shape,
             labels: [...def.labels],
-            effect: def.effect,
+            ...(def.asksWhen === undefined ? {} : { asks_when: def.asksWhen }),
             input_schema: zodToJsonSchema(def.input, "input"),
             output_schema: outputSchemaOf(def.output),
             tiers: def.tiers,
@@ -71,7 +77,7 @@ export class WycoServer {
         return [...this.capabilities.values()].map((e) => structuredClone(e.descriptor));
     }
 
-    /** Starts a capability. Every shape gives a sequence: one value for a request or `fire`. */
+    /** Starts a capability. Every shape gives a sequence: one value for a request or an action. */
     run(nameOrId: string, rawInput: unknown, signal: AbortSignal): AsyncIterable<unknown> {
         const entry = this.capabilities.get(nameOrId) ?? this.byFullId.get(nameOrId);
         if (!entry) {
@@ -160,11 +166,11 @@ export class WycoServer {
                         name: def.name,
                         description: descriptor.description,
                         inputSchema: descriptor.input_schema,
-                        // `fire` returns nothing, and MCP only takes a schema for an object
-                        ...(descriptor.shape === "fire" ? {} : { outputSchema: descriptor.output_schema }),
+                        // MCP only takes a schema for an object
+                        ...(returnsNothing(descriptor) ? {} : { outputSchema: descriptor.output_schema }),
                         annotations: {
-                            readOnlyHint: descriptor.effect === "none",
-                            destructiveHint: descriptor.effect === "destructive",
+                            readOnlyHint: descriptor.shape !== "action",
+                            destructiveHint: descriptor.asks_when === "always",
                             openWorldHint: descriptor.labels.includes("external"),
                         },
                         _meta: {
@@ -173,7 +179,7 @@ export class WycoServer {
                                 server_id: descriptor.server_id,
                                 shape: descriptor.shape,
                                 labels: descriptor.labels,
-                                effect: descriptor.effect,
+                                asks_when: descriptor.asks_when,
                                 tiers: descriptor.tiers,
                                 tier_order: descriptor.tier_order,
                                 attested: true,

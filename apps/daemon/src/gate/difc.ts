@@ -1,6 +1,6 @@
 import type {
     AskReason,
-    CapabilityEffect,
+    AsksWhen,
     CapabilityLabel,
     ConfirmationMode,
     TaintLabel,
@@ -19,7 +19,8 @@ export function maxConfirmation(a: ConfirmationMode, b: ConfirmationMode): Confi
 
 export interface Askable {
     labels: readonly CapabilityLabel[];
-    effect: CapabilityEffect;
+    /** Missing for a call that only reads. */
+    asks_when?: AsksWhen;
 }
 
 /**
@@ -28,7 +29,7 @@ export interface Askable {
  * it. `wanted` is what the author of the unit asked for.
  */
 export function reasonsToAsk(
-    { labels, effect }: Askable,
+    { labels, asks_when: asksWhen }: Askable,
     holds: ReadonlySet<CapabilityLabel>,
     wanted: ConfirmationMode = "none",
 ): AskReason[] {
@@ -36,11 +37,11 @@ export function reasonsToAsk(
     if (holds.has("sensitive") && labels.includes("external")) {
         reasons.push("sensitive");
     }
-    if (holds.has("untrusted") && effect !== "none") {
+    if (holds.has("untrusted") && (asksWhen === "tainted" || asksWhen === "always")) {
         reasons.push("untrusted");
     }
-    if (effect === "destructive") {
-        reasons.push("destructive");
+    if (asksWhen === "always") {
+        reasons.push("always");
     }
     if (wanted !== "none") {
         reasons.push("confirm");

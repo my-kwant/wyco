@@ -14,9 +14,16 @@ export interface Question {
     typed?: boolean;
 }
 
+export interface UserHabits {
+    /** Keeps a program running that no view starts. The shell offers that with the approval. */
+    switchOn?: (unitId: string) => Promise<unknown>;
+    /** Whether they let the agent have private data of this level. By default, they never do. */
+    releases?: (capabilityId: string, tier: string) => boolean;
+}
+
 /**
- * Stands in for the user in the shell. They allow every unit and every change, but never let the agent
- * have private data. All that they were asked is written down.
+ * Stands in for the user in the shell. They allow every unit and every change. All that they were asked is
+ * written down.
  */
 export class User {
     readonly questions: Question[] = [];
@@ -25,8 +32,7 @@ export class User {
 
     constructor(
         private readonly gate: WycoGate,
-        /** Keeps a program running that no view starts. The shell offers that with the approval. */
-        private readonly switchOn: (unitId: string) => Promise<unknown> = async () => {},
+        private readonly habits: UserHabits = {},
     ) {}
 
     /** Answers whatever is waiting. */
@@ -108,10 +114,11 @@ export class User {
             }
         }
 
-        for (const { id, kind, status, required, target } of this.gate.approvals.list()) {
+        for (const { id, kind, status, required, target, disclosure_tier_id: tier = "" } of this.gate.approvals.list()) {
             if (status === "awaiting_release") {
-                this.questions.push({ kind: "release", about: target, answer: "no" });
-                await this.gate.decideRequest(id, "release", "decline");
+                const isReleased = this.habits.releases?.(target, tier) ?? false;
+                this.questions.push({ kind: "release", about: target, answer: isReleased ? "yes" : "no" });
+                await this.gate.decideRequest(id, "release", isReleased ? "approve" : "decline");
             } else if (status === "awaiting_confirmation") {
                 const typed = required === "typed_confirm";
                 this.questions.push({ kind, about: target, answer: "yes", ...(typed ? { typed } : {}) });
@@ -127,7 +134,7 @@ export class User {
         const manifests = unitIds.map((id) => this.gate.getUnit(id)!.active!.manifest);
         const isUsed = (id: string) => manifests.some(({ uses }) => uses[id]);
         const unused = unitIds.filter((id, i) => manifests[i].runs === "background" && !isUsed(id));
-        await Promise.all(unused.map(this.switchOn));
+        await Promise.all(unused.map((id) => this.habits.switchOn?.(id)));
     }
 
     private call(

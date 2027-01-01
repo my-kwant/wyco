@@ -1,8 +1,9 @@
 import type { ApprovalRequest, CapabilityDescriptor } from "@wyco/core";
 import { unitTitle } from "@wyco/core/shell";
 import { useState } from "react";
-import type { DeviceStatus, PendingRequests, UnitNotification, UnitSummary } from "../api.js";
+import type { AgentAction, DeviceStatus, PendingRequests, UnitNotification, UnitSummary } from "../api.js";
 import { blockedLine, deviceQuestions, mainOf, namesOf, reveal, reviewLine } from "../describe.js";
+import { AgentWarning } from "./AgentWarning.js";
 import { DeviceQuestionCard, DeviceRow } from "./DeviceRow.js";
 import { Icon, Time } from "./Icon.js";
 import { RequestCard } from "./Questions.js";
@@ -73,6 +74,7 @@ function NoteGroup({
 }
 
 export function Inbox({
+    risky,
     devices,
     openDevice,
     onToggleDevice,
@@ -92,6 +94,8 @@ export function Inbox({
     onClose,
     desktopAlerts,
 }: {
+    /** What agents may do for now that can do harm. */
+    risky: readonly AgentAction[];
     devices: DeviceStatus[];
     /** The source of the one whose list is open. */
     openDevice: string | null;
@@ -136,6 +140,8 @@ export function Inbox({
                     <Icon name="close" />
                 </button>
             </div>
+
+            {risky.length > 0 && <AgentWarning risky={risky} catalogue={caps} onChanged={onDecided} />}
 
             {devices.map((device) => (
                 <DeviceRow
