@@ -36,6 +36,7 @@ What agents have to know had piled up around the light: modes, whose turn it is,
 - **What is wrong is said in short lines, and at most ten of them.** Agents used to get the raw output of the check. One needed five tries to find a bracket in the wrong place.
 - **One wrong quotation mark no longer ends a conversation.** An agent that sends the code of a second app as text used to get an error for each character of it: 230,000 characters, more than it can read. wyco reads such text now, or says in one sentence that it can't.
 - **"No input" can be written in any way.** An agent that wrote an empty input got a program that nobody could switch on.
+- **A panel may compare colours to say which one is on** (2027-01-01). That works if the light sends every change, and agents are told so. The made-up light of the evaluation now does that too. For your own source, offer how it is set as a `stream`, next to `control`.
 
 ## Remodel: an app can show a mode without starting it (2026-12-31)
 

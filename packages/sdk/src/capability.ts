@@ -134,6 +134,8 @@ export function fire<I extends z.ZodTypeAny = NoInput>(
  * Lets only one app at a time change what a server controls, for servers where two apps would only overwrite
  * each other. wyco decides which one that is, with the user, and refuses the calls with an effect of all
  * others. Without this, all apps may make changes at the same time.
+ *
+ * Offer how it is set as a `stream` as well, so that an app hears it when another one changes it.
  */
 export function control<S extends z.ZodTypeAny>(config: ControlConfig<S>): CapabilityDefinition {
     const { device, state, save, restore } = config;

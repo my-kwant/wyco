@@ -73,12 +73,14 @@ return <div>${markup}</div>;
 
 const MOODS = (isOn: string) => `
 import { useEffect, useState } from "react";
-import { color, inControl } from "@wyco/lighting";
+import { color, inControl, state } from "@wyco/lighting";
 const MOODS = { Ocean: "#0077be", Forest: "#228b22", Sunset: "#ff7733" };
 export default function View() {
     const [chosen, setChosen] = useState<string | null>(null);
     const [mine, setMine] = useState(false);
+    const [now, setNow] = useState<string | null>(null);
     useEffect(() => { const turn = inControl().subscribe(setMine); return () => turn.unsubscribe(); }, []);
+    useEffect(() => { const light = state().subscribe((look) => setNow(look.color)); return () => light.unsubscribe(); }, []);
     return <div>{Object.entries(MOODS).map(([name, hex]) => <p key={name}>
         <button onClick={() => void color({ color: hex }).then(() => setChosen(name)).catch(() => {})}>{name}</button>
         {${isOn} ? " on now" : ""}
@@ -196,9 +198,14 @@ describe("light tasks", { skip: !executable && "Chrome is not installed", concur
     });
 
     const moods = (isOn: string) =>
-        build("moods-panel", { moods: { manifest: view({ "lighting.color": { tier: "full" } }), source: MOODS(isOn) } });
+        build("moods-panel", { moods: { manifest: view({ "lighting.color": { tier: "full" }, "lighting.state": { tier: "full" } }), source: MOODS(isOn) } });
     it("wants a panel that hears when another app takes the light", async () => {
-        const [right, deaf] = await wrongIn(moods("mine && chosen === name"), moods("chosen === name"));
+        const [comparing, right, deaf] = await wrongIn(
+            moods("now === hex"),
+            moods("mine && chosen === name"),
+            moods("chosen === name"),
+        );
+        assert.deepEqual(comparing, []);
         assert.deepEqual(right, []);
         assert.deepEqual(deaf, ["nothing is marked once another app has the light"]);
     });

@@ -292,7 +292,7 @@ light.register(
 )
 ```
 
-The first app that changes the light then has it, wyco asks you before another one gets it, and the light goes back to how it was once an app is done. Sources that others made can't do this yet.
+The first app that changes the light then has it, wyco asks you before another one gets it, and the light goes back to how it was once an app is done. Offer how it is set as a `stream` too, so that an app hears it when another one changes it. Sources that others made can't do this yet.
 
 Labels are yours to get right: `sensitive` for private output, `external` if the input leaves this computer, `untrusted` if others wrote the output, and `effect` for anything that changes something. A source that checks what it gets and lets only numbers and times through, as the weather example does, doesn't need `untrusted`. An unlabelled capability is treated as harmless. For a narrower view that tiers can't express, register a second capability.
 

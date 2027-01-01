@@ -148,7 +148,7 @@ const DEVICE_GUIDE =
 
 /** For views that do so. */
 const DEVICE_VIEW_GUIDE =
-    "What the user presses always works, but another app can change the device later. So to mark which button is on, keep the name of the one that was pressed, and show it only while you are in control: `const isOn = pressed === name && mine`, with `mine` from inControl(). Comparing with the colour that you read is wrong as soon as another app changes it, because nothing tells you to read it again.";
+    "What the user presses always works, but another app can change the device later. So to mark which button is on, compare with a stream that sends how the device is set, if there is one: it sends every change, also those of other apps. Otherwise keep the name of the button that was pressed, and show it only while you are in control: `const isOn = pressed === name && mine`, with `mine` from inControl().";
 
 /** For units that use others. */
 const USES_UNITS_GUIDE = [

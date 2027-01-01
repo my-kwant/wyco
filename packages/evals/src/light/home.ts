@@ -30,6 +30,7 @@ export class Home {
     readonly looks: Look[] = [WHITE];
     readonly processor = new BehaviorSubject({ percent: 37 });
     readonly build = new BehaviorSubject({ running: false });
+    private readonly look$ = new BehaviorSubject(WHITE);
     private readonly control: DeviceControl;
     private otherSession: string | null = null;
     private presses = 0;
@@ -48,7 +49,7 @@ export class Home {
     }
 
     get look(): Look {
-        return this.looks.at(-1)!;
+        return this.look$.value;
     }
 
     /** Nobody has it, and nobody waits for it. */
@@ -90,7 +91,9 @@ export class Home {
     }
 
     private set(look: Partial<Look>): void {
-        this.looks.push({ ...this.look, ...look });
+        const next = { ...this.look, ...look };
+        this.looks.push(next);
+        this.look$.next(next);
     }
 
     private connect(): void {
@@ -124,11 +127,10 @@ export class Home {
             change("lighting.brightness", "Set how bright the light is", PERCENT),
             offer(
                 describe("lighting.state", {
-                    description: "How the light is set now",
-                    shape: "request",
+                    description: "How the light is set, now and after every change",
                     output_schema: record({ color: { type: "string" }, percent: { type: "integer" } }),
                 }),
-                async () => this.look,
+                () => this.look$,
             ),
         ]);
         registry.register(
