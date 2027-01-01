@@ -80,19 +80,23 @@ export function changesAtSource(
     find: FindCapability = registry.get,
 ): string[] {
     return [...approvedAccess(unit, registry).values()].flatMap((approved) => {
-        const current = find(approved.id)?.descriptor;
+        const current = find(approved.id);
         if (!current) {
             return registry.isConnected(approved.source) ? [`"${approved.id}" is not available`] : [];
         }
 
-        const reasons = graverMeaning(approved, { ...current, source: current.server_id });
+        const { descriptor, program } = current;
+        const reasons = graverMeaning(approved, { ...descriptor, source: descriptor.server_id });
+        if (program?.canChange && approved.start === undefined) {
+            reasons.push(`"${approved.id}" can change something, and following it doesn't start it any more`);
+        }
         // Its code was made for the old one. Other sources may add fields at any time
         const isOther = (schema: JsonSchema, before: JsonSchema) =>
             approved.source === UNITS && canonicalJson(withoutWording(schema)) !== canonicalJson(before);
-        if (isOther(current.input_schema, approved.input_schema)) {
+        if (isOther(descriptor.input_schema, approved.input_schema)) {
             reasons.push(`"${approved.id}" takes something else now`);
         }
-        if (isOther(current.output_schema, approved.output_schema)) {
+        if (isOther(descriptor.output_schema, approved.output_schema)) {
             reasons.push(`"${approved.id}" returns something else now`);
         }
         return reasons;
@@ -132,6 +136,9 @@ export function escalationReasons(before: ComparedUnit, after: ComparedUnit): st
                     ? `The tier "${nextGrant.tier}" of "${id}" shows more now`
                     : `Widened disclosure tier on "${id}" from "${prevGrant.tier}" to "${nextGrant.tier}"`,
             );
+        }
+        if (nextUse.start && !prevUse.start) {
+            reasons.push(`Can start "${id}" now`);
         }
         if (nextUse.effect !== "none" && canonicalJson(prevGrant) !== canonicalJson(nextGrant)) {
             reasons.push(`Modified grant for ${nextUse.effect} capability "${id}"`);

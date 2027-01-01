@@ -28,6 +28,11 @@ export const GrantSchema = z
         /** No default: whoever says nothing must not get everything without anyone noticing. */
         tier: z.string().min(1),
         confirm: ConfirmationModeSchema.optional(),
+        /**
+         * Only for a unit that has one run for all: whether code may start it. Without this, following it starts
+         * it if that changes nothing, and otherwise only reads what it sends while it runs.
+         */
+        start: z.boolean().optional(),
         max_calls_per_minute: z.number().int().positive().optional(),
         /** Optional user/plan JSON Schema overlay narrowing allowed capability inputs. */
         input_constraints: JsonSchemaSchema.optional(),

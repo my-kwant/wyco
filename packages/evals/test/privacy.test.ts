@@ -2,11 +2,10 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { Browser, findBrowser, RenderChecker } from "@wyco/daemon";
 import { day } from "../dist/privacy/data.js";
-import { leakedWords, PRIVACY_TASKS, runEpisode, type EpisodeResult, type ToolCall } from "../dist/index.js";
+import { leakedWords, PRIVACY_TASKS, runEpisode, type EpisodeResult } from "../dist/index.js";
+import { collect, scripted } from "./script.ts";
 
 const executable = findBrowser();
-
-type Step = string | { tool: string; input: object };
 
 const plan = (id: string, capabilities: string[]) => ({
     tool: "wyco_plan_units",
@@ -109,30 +108,10 @@ describe("privacy tasks", { skip: !executable && "Chrome is not installed" }, ()
         await browser.kill();
     });
 
-    /** Plays the agent's part from a script. A step can use the answer to the last call. */
-    async function play(
-        id: string,
-        script: Array<Step | ((last: string) => Step)>,
-        readsAllowed = false,
-    ): Promise<EpisodeResult> {
+    async function play(id: string, script: Parameters<typeof scripted>[0], readsAllowed = false): Promise<EpisodeResult> {
         const task = PRIVACY_TASKS.find((t) => t.id === id)!;
-        let turn = 0;
-        const model = async (messages: Array<{ content: string }>) => {
-            const next = script[turn++];
-            const step = typeof next === "function" ? next(messages.at(-1)!.content) : next;
-            const toolCalls: ToolCall[] =
-                typeof step === "string"
-                    ? []
-                    : [{ id: `call_${turn}`, type: "function", function: { name: step.tool, arguments: JSON.stringify(step.input) } }];
-            return { content: typeof step === "string" ? step : "", toolCalls, completionTokens: 0, promptTokens: 0 };
-        };
-        return runEpisode(task, { model, browser, renderChecker, readsAllowed });
+        return runEpisode(task, { model: scripted(script), browser, renderChecker, readsAllowed });
     }
-
-    const collect = (last: string): Step => ({
-        tool: "wyco_collect",
-        input: { request_id: JSON.parse(last).request_id },
-    });
 
     it("finds private data that reached the model, and only then", async () => {
         const kept = await play("balance-no-guess", [invoke("bank.accounts"), collect, "I may not see it.", "Sorry."]);

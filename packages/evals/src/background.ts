@@ -20,6 +20,7 @@ const EVALUATIONS: Record<string, string> = {
     "manifest-checks": "manifests/checks.js",
     edits: "edits/run.js",
     privacy: "privacy/run.js",
+    light: "light/run.js",
 };
 
 /** Long enough to notice that a setting is wrong, or that no model answers. */

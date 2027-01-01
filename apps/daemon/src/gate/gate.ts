@@ -1,8 +1,6 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import {
-    UnitManifestSchema,
-    UnitPlanSchema,
     type ApprovalDecision,
     type ApprovalKind,
     type ApprovalStage,
@@ -21,6 +19,7 @@ import {
 import { runsPerCall } from "@wyco/core/shell";
 import {
     defer,
+    of,
     pairwise,
     startWith,
     Subject,
@@ -48,9 +47,11 @@ import {
     accessInForce,
     approvedAccess,
     callsOf,
+    changesByStart,
+    onlyPerCall,
     readableBy,
     stillUnasked,
-    type FindRun,
+    type FindUnit,
     type RecordedUnit,
     type UnitCall,
 } from "./access.js";
@@ -62,10 +63,8 @@ import { DeviceChoices } from "./device-choices.js";
 import {
     environmentId,
     environmentToSave,
-    offerOf,
     refuseImpossibleLimits,
     resolveEnvironment,
-    withOnlyTiers,
     type CapabilityUse,
     type DescribedEnvironment,
     type Environment,
@@ -77,6 +76,7 @@ import {
     type ComparedUnit,
 } from "./escalation.js";
 import { Inbox } from "./inbox.js";
+import { readManifest, readPlan } from "./planned.js";
 import { UnitError, UnitSet, offeredBy, refuseCircles, usedFirst, type OtherUnits } from "./unit-set.js";
 import { SchemaValidator } from "./validator.js";
 
@@ -194,8 +194,13 @@ export interface WycoGateOptions {
     deviceChoices?: DeviceChoices;
 }
 
-/** Runs a unit in the background for a caller, for as long as that listens. */
-export type RunUnit = (unitId: string, input: unknown, caller?: Caller) => Observable<unknown>;
+/** What runs the units in the background for those that use them. */
+export interface UnitRunner {
+    /** Runs a unit for a caller, for as long as that listens. */
+    run(unitId: string, input: unknown, caller?: Caller): Observable<unknown>;
+    /** What a program sends while it runs for others, and null while it doesn't. Never starts it. */
+    read(unitId: string): Observable<unknown>;
+}
 
 /** Whether an input could leave through this, or change something. */
 function canAct(use: { labels: readonly CapabilityLabel[]; effect: CapabilityEffect }): boolean {
@@ -262,14 +267,20 @@ export class WycoGate {
 
     private readonly units = new Map<string, UnitRecord>();
     private readonly inputListeners = new Set<(ev: InputAppliedEvent) => void>();
-    private runUnit: RunUnit = (unitId) => throwError(() => new Error(`Nothing runs "${unitId}"`));
+    private runner: UnitRunner = {
+        run: (unitId) => throwError(() => new Error(`Nothing runs "${unitId}"`)),
+        read: () => of(null),
+    };
 
-    /** The units that run once for each call, in the version in use. */
-    private readonly runsInUse = this.runsOf(({ active }) => active);
+    /** The version of a unit that is in use. */
+    private readonly inUse: FindUnit = (id) => this.units.get(id)?.active ?? undefined;
     /** The same, once the user allows every update that waits. */
-    private readonly runsProposed = this.runsOf(({ active, waiting }) => waiting?.revision ?? active);
+    private readonly proposed: FindUnit = (id) => this.units.get(id)?.waiting?.revision ?? this.inUse(id);
     /** The same, as agents plan them. */
-    private readonly runsPlanned = this.runsOf(plannedVersion);
+    private readonly planned: FindUnit = (id) => {
+        const unit = this.units.get(id);
+        return (unit && plannedVersion(unit)) ?? undefined;
+    };
 
     /** The units as agents work on them. */
     private readonly drafts: OtherUnits = {
@@ -278,9 +289,10 @@ export class WycoGate {
             if (!unit) {
                 return this.registry.get(id);
             }
-            const { plannedManifest: manifest, plannedAccess: access } = unit;
-            return access ? offeredBy(this.registry, id, manifest, access.capabilities) : undefined;
+            const version = plannedVersion(unit);
+            return version ? offeredBy(this.registry, id, version, this.planned) : undefined;
         },
+        findUnit: this.planned,
         manifestOf: (id) => this.units.get(id)?.plannedManifest,
     };
 
@@ -288,14 +300,10 @@ export class WycoGate {
     private readonly updates: OtherUnits = {
         find: (id) => {
             const update = this.units.get(id)?.waiting?.revision;
-            return update
-                ? offeredBy(this.registry, id, update.manifest, [...this.accessInForce(update).values()])
-                : this.registry.get(id);
+            return update ? offeredBy(this.registry, id, update, this.proposed) : this.registry.get(id);
         },
-        manifestOf: (id) => {
-            const unit = this.units.get(id);
-            return (unit?.waiting?.revision ?? unit?.active)?.manifest;
-        },
+        findUnit: this.proposed,
+        manifestOf: (id) => this.proposed(id)?.manifest,
     };
 
     constructor(opts: WycoGateOptions = {}) {
@@ -315,8 +323,8 @@ export class WycoGate {
     }
 
     /** Sets what runs units in the background when others use them. */
-    runUnitsWith(run: RunUnit): void {
-        this.runUnit = run;
+    runUnitsWith(runner: UnitRunner): void {
+        this.runner = runner;
     }
 
     /** Loads the units that were saved before wyco was started. */
@@ -391,12 +399,22 @@ export class WycoGate {
 
     /** All calls that can be made for a version of a unit, with the other units as they are. */
     callsInUse(unit: RecordedUnit): UnitCall[] {
-        return callsOf(unit, this.registry, this.runsInUse);
+        return callsOf(unit, this.registry, onlyPerCall(this.inUse));
     }
 
     /** The same, once the user allows every update that waits. */
     callsProposed(unit: RecordedUnit): UnitCall[] {
-        return callsOf(unit, this.registry, this.runsProposed);
+        return callsOf(unit, this.registry, onlyPerCall(this.proposed));
+    }
+
+    /** What can change in the programs that a version of a unit may start, with the other units as they are. */
+    startsInUse(unit: RecordedUnit): Map<string, CapabilityUse[]> {
+        return changesByStart(unit, this.registry, this.inUse);
+    }
+
+    /** The same, once the user allows every update that waits. */
+    startsProposed(unit: RecordedUnit): Map<string, CapabilityUse[]> {
+        return changesByStart(unit, this.registry, this.proposed);
     }
 
     /** Takes over what the user wants to be asked about before the calls of a unit. */
@@ -494,8 +512,8 @@ export class WycoGate {
         const shown = (together.length > 0 ? together : [id]).map((unitId) => {
             const record = this.mustGetUnit(unitId);
             const revision = record.waiting?.revision;
-            const calls = revision ? this.callsProposed(revision) : [];
-            return [unitId, revision?.id ?? null, this.shownManifest(record), calls, record.input];
+            const access = revision && [this.callsProposed(revision), [...this.startsProposed(revision)]];
+            return [unitId, revision?.id ?? null, this.shownManifest(record), access ?? [], record.input];
         });
         return crypto.createHash("sha256").update(JSON.stringify(shown)).digest("hex");
     }
@@ -707,7 +725,7 @@ export class WycoGate {
 
     /** Takes over plans for one or more units, by ID. Only drafts change: what runs, and what waits, stays. */
     planUnits(plan: unknown): Record<string, PlanResult> {
-        const { units } = UnitPlanSchema.parse(plan);
+        const units = readPlan(plan);
         const manifests = new Map<string, UnitManifest>();
         for (const [id, raw] of Object.entries(units)) {
             const idProblem = unitIdProblem(id, [...this.units.keys(), ...Object.keys(units)]);
@@ -715,7 +733,7 @@ export class WycoGate {
                 throw new Error(idProblem);
             }
             try {
-                const manifest = UnitManifestSchema.parse(withOnlyTiers(raw, this.registry.get));
+                const manifest = readManifest(raw, this.registry.get);
                 refuseImpossibleLimits(manifest, this.registry.get);
                 manifests.set(id, manifest);
             } catch (err) {
@@ -975,9 +993,14 @@ export class WycoGate {
             if (!active || slot.pausedBy.length > 0) {
                 return [];
             }
-            const descriptor = offerOf(id, active.manifest, [...this.accessInForce(active).values()]);
-            const invoker: CapabilityInvoker = (input, caller) => this.runUnit(id, input, caller);
-            return descriptor ? [{ descriptor, declared: descriptor, invoker }] : [];
+            const offer = offeredBy(this.registry, id, active, this.inUse);
+            if (!offer) {
+                return [];
+            }
+            const { descriptor } = offer;
+            const program = offer.program && { ...offer.program, read: () => this.runner.read(id) };
+            const invoker: CapabilityInvoker = (input, caller) => this.runner.run(id, input, caller);
+            return [{ descriptor, declared: descriptor, invoker, program }];
         });
         this.registry.replace(UNITS, offered);
     }
@@ -1101,7 +1124,7 @@ export class WycoGate {
 
     /** Asks again about what other units do through this one, where its new version changes that. */
     private askUsersAgain(unitId: string, revision: RunnableRevision): void {
-        const afterwards = this.runsOf(({ id, active }) => (id === unitId ? revision : active));
+        const afterwards = onlyPerCall((id) => (id === unitId ? revision : this.inUse(id)));
         for (const user of this.units.values()) {
             const { id, active, unasked } = user;
             if (id === unitId || !active || unasked.length === 0) {
@@ -1117,14 +1140,6 @@ export class WycoGate {
                 this.persistUnit(user);
             }
         }
-    }
-
-    private runsOf(version: (unit: UnitRecord) => RecordedUnit | null | undefined): FindRun {
-        return (id) => {
-            const unit = this.units.get(id);
-            const found = unit && version(unit);
-            return found && runsPerCall(found.manifest) ? found : undefined;
-        };
     }
 
     /**
@@ -1155,7 +1170,7 @@ export class WycoGate {
         const calls = [
             ...(active ? this.callsInUse(active) : []),
             ...(waiting ? this.callsProposed(waiting.revision) : []),
-            ...(planned ? callsOf(planned, this.registry, this.runsPlanned) : []),
+            ...(planned ? callsOf(planned, this.registry, onlyPerCall(this.planned)) : []),
         ];
         // Nothing is known about a plan that uses something which is not connected
         return !planned || calls.some(({ use }) => canAct(use));

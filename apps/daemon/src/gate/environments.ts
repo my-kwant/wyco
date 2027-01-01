@@ -15,7 +15,7 @@ import {
     type JsonSchema,
     type UnitManifest,
 } from "@wyco/core";
-import { isControl } from "@wyco/core/shell";
+import { isAnsweredByWyco } from "@wyco/core/shell";
 import { z } from "zod";
 import { UNITS, type FindCapability, type RegisteredCapability } from "../sources/registry.js";
 import { canonicalJson } from "../units/revisions.js";
@@ -32,6 +32,11 @@ const CapabilityUseSchema = z
         labels: z.array(CapabilityLabelSchema),
         effect: CapabilityEffectSchema,
         tier: z.string().min(1),
+        /**
+         * Only for a unit that has one run for all: whether it may be started, or else only read. Missing if
+         * following it starts it, because that changed nothing when this was worked out.
+         */
+        start: z.boolean().optional(),
         /** What the tier passed on when it was approved. The source may give its name to more. */
         shows: DisclosureTierSpecSchema,
         input_schema: JsonSchemaSchema,
@@ -168,15 +173,22 @@ export function normalTier(tier: DisclosureTierSpec): DisclosureTierSpec {
     return "fields" in tier ? { fields: sortedSet(tier.fields) } : tier;
 }
 
+/** Whether a grant allows to start a program. Undefined if following it does that, or if it is no program. */
+function startOf({ descriptor, program }: RegisteredCapability, { start }: Grant): boolean | undefined {
+    if (start !== undefined && !program) {
+        throw new Error(`Leave "start" out of "${descriptor.id}". Only a background unit that has one run for all has it`);
+    }
+    return start ?? (program?.canChange ? false : undefined);
+}
+
 /** What a grant means today, apart from what it asks, which depends on the rest of the unit. */
-function termsOf(
-    { descriptor, assumed, declared, inputConstraints }: RegisteredCapability,
-    grant: Grant,
-): Omit<CapabilityUse, "asks"> {
+function termsOf(registered: RegisteredCapability, grant: Grant): Omit<CapabilityUse, "asks"> {
+    const { descriptor, assumed, declared, inputConstraints } = registered;
     const { id } = descriptor;
     if (!Object.hasOwn(descriptor.tiers, grant.tier)) {
         throw new Error(`Capability "${id}" does not define disclosure tier "${grant.tier}"`);
     }
+    const start = startOf(registered, grant);
 
     const labels = sortedSet(descriptor.labels);
     const before = { labels: sortedSet(assumed.labels), effect: assumed.effect };
@@ -191,6 +203,7 @@ function termsOf(
         labels,
         effect: descriptor.effect,
         tier: grant.tier,
+        ...(start === undefined ? {} : { start }),
         shows: normalTier(shows),
         input_schema: descriptor.input_schema,
         output_schema: projectJsonSchema(descriptor.output_schema, shows),
@@ -214,8 +227,8 @@ function isUnit(id: string): boolean {
 }
 
 function notOffered(id: string): string {
-    if (isControl(id)) {
-        return `Leave "${id}" out of uses. Code that changes something of this source can import control() without that`;
+    if (isAnsweredByWyco(id)) {
+        return `Leave "${id}" out of uses. The declarations have what code can call besides that`;
     }
     return !isUnit(id)
         ? `Capability "${id}" is not registered in the daemon`

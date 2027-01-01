@@ -9,7 +9,7 @@ import {
     findBrowser,
     type TrialReport,
 } from "../../dist/exports.js";
-import { connectLight, view } from "../helpers.ts";
+import { connectLight, install, program, view } from "../helpers.ts";
 
 const needsBrowser = { skip: !findBrowser() && "Chrome is not installed", concurrency: 3 };
 
@@ -100,11 +100,11 @@ describe("Trying a view", needsBrowser, () => {
         const gate = new WycoGate();
         connectLight(gate, { device: { save: async () => calls++ } });
         const code = `import { useEffect, useState } from "react";
-import { control } from "@wyco/lighting";
+import { takeControl } from "@wyco/lighting";
 export default function V() {
     const [mine, setMine] = useState(false);
     useEffect(() => {
-        const following = control().subscribe(setMine);
+        const following = takeControl().subscribe(setMine);
         return () => following.unsubscribe();
     }, []);
     return <p>{mine ? "In control" : "Waiting"}</p>;
@@ -120,6 +120,47 @@ export default function V() {
         });
         const { status, text } = (await res.json()) as TrialReport;
         assert.deepEqual([status, text], ["ok", "In control"]);
+    });
+
+    it("shows a program as it runs, and says when a click starts it", async () => {
+        const checker = new RenderChecker();
+        checkers.push(checker);
+        const gate = new WycoGate();
+        connectLight(gate);
+        install(gate, { mode: program({ "lighting.color": {} }) });
+        const code = `import { useEffect, useState } from "react";
+import { mode } from "@wyco/units";
+export default function V() {
+    const [text, setText] = useState("Loading");
+    const [isPulled, setIsPulled] = useState(false);
+    useEffect(() => {
+        const reading = mode().subscribe((value) => setText(value === null ? "Cold" : "Burning"));
+        return () => reading.unsubscribe();
+    }, []);
+    useEffect(() => {
+        if (isPulled) {
+            const run = mode.start().subscribe();
+            return () => run.unsubscribe();
+        }
+    }, [isPulled]);
+    return <div><p>{text}</p><button onClick={() => setIsPulled(true)}>Pull</button></div>;
+}`;
+        gate.planUnits({ units: { boiler: view({ mode: { start: true } }) } });
+        gate.saveDraft("boiler", code);
+        const auth = new DaemonAuth();
+        const app = createDaemonApp(gate, undefined, { auth, renderChecker: checker });
+        const tryWith = async (trial: object) => {
+            const res = await app.request("/units/boiler/try", {
+                method: "POST",
+                headers: { "Content-Type": "application/json", Authorization: `Bearer ${auth.agentToken}` },
+                body: JSON.stringify(trial),
+            });
+            return (await res.json()) as TrialReport;
+        };
+        const running = await tryWith({ clicks: ["Pull"] });
+        assert.deepEqual([running.status, running.called, running.text], ["ok", ["mode"], "Burning\nPull"]);
+        assert.deepEqual(running.clicks![0]!.calls, [{ id: "start:mode", input: {} }]);
+        assert.match((await tryWith({ sample_data: { mode: [null] } })).text!, /^Cold/);
     });
 
     it("says what each click called, and which text came and went", async () => {

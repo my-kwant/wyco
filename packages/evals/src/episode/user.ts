@@ -1,7 +1,8 @@
 import type { ApprovalKind, DaemonFrame } from "@wyco/core";
+import { takesControl, type ReportedPress } from "@wyco/core/shell";
 import type { Browser, WycoGate } from "@wyco/daemon";
-import { catchError, concat, from, map, of, switchMap, type Observable } from "rxjs";
-import { readView } from "./screen.js";
+import { catchError, concat, finalize, from, map, of, switchMap, type Observable } from "rxjs";
+import { openView, type OpenView } from "./screen.js";
 
 export interface Question {
     /** "units" is one decision, about all that belong together. */
@@ -25,7 +26,7 @@ export class User {
     constructor(
         private readonly gate: WycoGate,
         /** Keeps a program running that no view starts. The shell offers that with the approval. */
-        private readonly switchOn: (unitId: string) => Promise<unknown>,
+        private readonly switchOn: (unitId: string) => Promise<unknown> = async () => {},
     ) {}
 
     /** Answers whatever is waiting. */
@@ -34,21 +35,64 @@ export class User {
         return this.turn;
     }
 
-    /** Opens every approved view, and reads what it shows. */
+    /** The views that can be opened now. */
+    approvedViews(): string[] {
+        const units = this.gate.listUnits();
+        return units.filter(({ active, slot }) => active?.manifest.runs === "screen" && slot.current).map(({ id }) => id);
+    }
+
+    async openView(browser: Browser, unitId: string): Promise<OpenView> {
+        const { active, input, slot } = this.gate.getUnit(unitId)!;
+        const { calls } = this.gate;
+        const { id: sessionId } = calls.openSession(unitId, slot.current!.key);
+        /** How many calls in the view wait for a turn with `takeControl()`. */
+        let controls = 0;
+        const view = await openView(browser, {
+            bundle: active!.code.bundle,
+            input,
+            answer: ({ req_id, capability_id, input }, press) => {
+                const answer$ = this.call(req_id, { sessionId, capabilityId: capability_id, input, press });
+                if (!takesControl(capability_id)) {
+                    return answer$;
+                }
+                controls++;
+                return answer$.pipe(finalize(() => controls--));
+            },
+        });
+        return {
+            text: view.text,
+            press: async (label) => {
+                const press = await view.press(label);
+                if (press && controls > 0) {
+                    calls.pressIn(sessionId, press);
+                }
+                return press;
+            },
+            close: async () => {
+                await view.close();
+                calls.endSession(sessionId);
+            },
+        };
+    }
+
+    /**
+     * Opens every approved view, and reads what it shows. `press` is asked once a view is ready: the button
+     * that the user presses there first, if any.
+     */
     async readScreen(browser: Browser, press: () => RegExp | undefined): Promise<string[]> {
         const texts: string[] = [];
-        for (const { id, active, input, slot } of this.gate.listUnits()) {
-            if (active?.manifest.runs === "screen" && slot.current) {
-                const session = this.gate.calls.openSession(id, slot.current.key);
-                const text = await readView(browser, {
-                    bundle: active.code.bundle,
-                    input,
-                    answer: ({ req_id, capability_id, input }) =>
-                        this.call(req_id, { sessionId: session.id, capabilityId: capability_id, input }),
-                    press,
-                });
+        for (const unitId of this.approvedViews()) {
+            const view = await this.openView(browser, unitId);
+            try {
+                let text = await view.text();
+                const button = press();
+                if (button) {
+                    await view.press(button);
+                    text = await view.text();
+                }
                 texts.push(text);
-                this.gate.calls.endSession(session.id);
+            } finally {
+                await view.close();
             }
         }
         return texts;
@@ -88,7 +132,13 @@ export class User {
 
     private call(
         req_id: string,
-        params: { sessionId: string; capabilityId: string; input: unknown; confirmationId?: string },
+        params: {
+            sessionId: string;
+            capabilityId: string;
+            input: unknown;
+            confirmationId?: string;
+            press?: ReportedPress;
+        },
     ): Observable<DaemonFrame> {
         const result = this.gate.calls.callAsUnit(params);
         if (result.status === "ok") {

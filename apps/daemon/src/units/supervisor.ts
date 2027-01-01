@@ -12,14 +12,18 @@ import {
 } from "@wyco/core";
 import {
     BehaviorSubject,
+    EMPTY,
     NEVER,
     Observable,
     ReplaySubject,
     Subject,
+    catchError,
     defer,
     dematerialize,
+    distinctUntilChanged,
     finalize,
     materialize,
+    of,
     switchMap,
     type Subscriber,
     type Subscription,
@@ -151,6 +155,14 @@ export class WorkerSupervisor {
         );
     }
 
+    /** The same for those who only look: null while there is no run, whatever became of the last one. */
+    whileRunning$(unitId: string): Observable<unknown> {
+        return this.outputOf(unitId).pipe(
+            distinctUntilChanged(),
+            switchMap((output: Observable<unknown> | null) => output?.pipe(catchError(() => EMPTY)) ?? of(null)),
+        );
+    }
+
     /** Drops the errors of a removed unit. Another one may get the ID later. */
     forgetErrorsOf(unitId: string): void {
         this.errorLogs.delete(unitId);
@@ -177,8 +189,11 @@ export class WorkerSupervisor {
         worker.proc.on("close", (code) => {
             const currentUnit = this.gate.getUnit(unitId);
             // A program that was slow to stop may already have a successor
-            if (currentUnit?.slot === worker.slot && !this.workers.has(unitId)) {
-                currentUnit.lifecycle = worker.stopped || code === 0 ? "stopped" : "errored";
+            if (!this.workers.has(unitId)) {
+                this.outputOf(unitId).next(null);
+                if (currentUnit?.slot === worker.slot) {
+                    currentUnit.lifecycle = worker.stopped || code === 0 ? "stopped" : "errored";
+                }
             }
             if (!worker.stopped) {
                 this.ended.next(unitId);

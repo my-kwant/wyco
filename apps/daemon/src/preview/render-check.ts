@@ -5,7 +5,9 @@ import {
     MIN_TILE_HEIGHT,
     NARROWEST_TILE_WIDTH,
     USUAL_TILE_WIDTHS,
-    controlId,
+    inControlId,
+    startId,
+    takeControlId,
 } from "@wyco/core/shell";
 import { VIEW_SRCDOC } from "@wyco/core/view";
 import type { DescribedEnvironment } from "../gate/environments.js";
@@ -417,12 +419,23 @@ export class RenderChecker {
     }
 
     private sourcesOf({ capabilities, devices }: DescribedEnvironment): Map<string, Source> {
-        return new Map([
-            ...capabilities.map(
-                (use): [string, Source] => [use.id, { stream: use.shape === "stream", schema: use.output_schema }],
-            ),
-            // Nothing else is there, so the view is in control
-            ...devices.map(({ source }): [string, Source] => [controlId(source), { stream: true, schema: { const: true } }]),
+        // Nothing else is there, so the view is in control
+        const inControl: Source = { stream: true, schema: { const: true } };
+        return new Map<string, Source>([
+            ...capabilities.flatMap(({ id, shape, start, output_schema: schema }): Array<[string, Source]> => {
+                const source = { stream: shape === "stream", schema };
+                return start === undefined
+                    ? [[id, source]]
+                    : [
+                          // Null while it doesn't run
+                          [id, { ...source, schema: { anyOf: [schema, { type: "null" }] } }],
+                          ...(start ? [[startId(id), source] as [string, Source]] : []),
+                      ];
+            }),
+            ...devices.flatMap(({ source }): Array<[string, Source]> => [
+                [inControlId(source), inControl],
+                [takeControlId(source), inControl],
+            ]),
         ]);
     }
 

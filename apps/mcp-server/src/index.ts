@@ -3,13 +3,18 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { lineReader, parseMessage, type CapabilityDescriptor, type UnitManifest } from "@wyco/core";
+import { lineReader, parseMessage, type CapabilityDescriptor } from "@wyco/core";
+import { readArguments } from "./arguments.js";
 import {
     guideFor,
+    guideForAll,
     instructionsFor,
     PLAN_UNITS_DESCRIPTION,
     SUBMIT_SOURCE_DESCRIPTION,
+    type DeclaredUnit,
 } from "./guidance.js";
+
+export { guideFor } from "./guidance.js";
 
 interface JsonRpcRequest {
     jsonrpc: "2.0";
@@ -226,19 +231,13 @@ function resolveLocalDaemonEntry(): string | null {
     return fs.existsSync(candidate) ? candidate : null;
 }
 
-/** Adds how to write a unit to an answer that has its manifest. Errors have none. */
-function withGuide(body: Record<string, unknown>): Record<string, unknown> {
-    const { manifest, declarations } = body as { manifest?: UnitManifest; declarations?: string | null };
-    return manifest ? { ...body, guide: guideFor(manifest, declarations ?? undefined) } : body;
-}
-
 type ByUnit = Record<string, Record<string, unknown>>;
 
 const ASK_THEN_COLLECT =
     "Ask the user to decide in the Trusted Shell, then call wyco.collect with this request_id.";
 
 const KEPT =
-    "wyco kept the refused code, so send only edits to it. If the code is right as it is, leave out source and edits, and send what was missing, such as sample_data or another unit.";
+    "wyco kept the refused code, so send only edits to it. If the code is right as it is, leave out source and edits, and send what was missing, such as sample_data or another unit. If you sent an input, send it again: only the code was kept.";
 
 /** What the agent should do after submitting source, by what became of the updates. */
 function nextStepFor(units: ByUnit, daemonUrl: string): string {
@@ -358,7 +357,8 @@ export class WycoMcpFrontend {
                 case "tools/call": {
                     await this.ensureDaemonRunning();
                     const name = String(msg.params?.name ?? "");
-                    const args = (msg.params?.arguments ?? {}) as Record<string, unknown>;
+                    const schema = CORE_MCP_TOOLS.find((tool) => tool.name === name)?.inputSchema ?? {};
+                    const args = readArguments((msg.params?.arguments ?? {}) as Record<string, unknown>, schema);
                     // Models see a picture only as an image, and would read it as text otherwise
                     const { screenshot, ...payload } = await this.dispatchTool(name, args);
                     const picture = screenshot ? [{ type: "image", data: screenshot, mimeType: "image/png" }] : [];
@@ -513,14 +513,17 @@ export class WycoMcpFrontend {
             case "wyco.list_units":
                 return { ...(await json(await this.request("/units"))), ...shellUrl };
 
-            case "wyco.get_unit":
-                return { ...withGuide(await json(await this.request(unitRoute()))), ...shellUrl };
+            case "wyco.get_unit": {
+                const unit = await json(await this.request(unitRoute()));
+                // An error has none
+                const guide = unit.manifest ? { guide: guideFor(unit as unknown as DeclaredUnit) } : {};
+                return { ...unit, ...guide, ...shellUrl };
+            }
 
             case "wyco.plan_units": {
                 const body = await json(await this.request("/units/plan", { units: args.units ?? null }));
-                const planned = Object.entries((body.units ?? {}) as ByUnit);
-                const units = Object.fromEntries(planned.map(([id, unit]) => [id, withGuide(unit)]));
-                return { ...body, ...(body.units ? { units } : {}), ...shellUrl };
+                const guide = body.units ? { guide: guideForAll(body.units as Record<string, DeclaredUnit>) } : {};
+                return { ...body, ...guide, ...shellUrl };
             }
 
             case "wyco.submit_source": {

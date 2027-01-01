@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { AskReason, CapabilityDescriptor } from "@wyco/core";
 import { NEVER, defer } from "rxjs";
-import { DaemonAuth, WycoGate, createDaemonApp, type Session } from "../../dist/exports.js";
-import { TEXT, install, program, submit, view, type Uses } from "../helpers.ts";
+import { DaemonAuth, WycoGate, createDaemonApp, type Session, type UnitRunner } from "../../dist/exports.js";
+import { TEXT, install, program, runner, submit, view, type Uses } from "../helpers.ts";
 
 const OFFERS = {
     "bank.read": { labels: ["sensitive"] },
@@ -39,12 +39,12 @@ function setup() {
 
     // Stands in for programs: a run is its session, and the test makes its calls
     let latest: Session;
-    gate.runUnitsWith((unitId, _input, caller) =>
+    const run: UnitRunner["run"] = (unitId, _input, caller) =>
         defer(() => {
             latest = gate.calls.openSession(unitId, undefined, caller);
             return NEVER;
-        }),
-    );
+        });
+    gate.runUnitsWith(runner(run));
     /** The run that a session starts by using a unit. */
     const use = ({ id: sessionId }: Session, unitId: string): Session => {
         const call = gate.calls.callAsUnit({ sessionId, capabilityId: unitId, input: {} });

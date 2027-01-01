@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { Observable, Subject, merge, type Subscriber } from "rxjs";
+import { Observable, Subject, distinctUntilChanged, map, merge, startWith, type Subscriber } from "rxjs";
 import { z } from "zod";
 import { nextMoment, usesOf, type Caller, type Press, type Use } from "../units/caller.js";
 import type { DeviceChoices, Lock, Priority } from "./device-choices.js";
@@ -100,7 +100,7 @@ interface Reason {
     until?: number | null;
 }
 
-/** A run that follows `control()`. */
+/** A run that wants the device, with `takeControl()`. */
 interface Listener {
     readonly run: Caller;
     readonly subscriber: Subscriber<boolean>;
@@ -203,12 +203,21 @@ export class DeviceControl {
         return (this.locked !== null && press?.moment === this.lastDecision) || this.claim(run);
     }
 
+    /** Sends whether a run is in control. Following this changes nothing for anyone. */
+    inControl$(run: Caller): Observable<boolean> {
+        return this.changes$.pipe(
+            startWith(undefined),
+            map(() => this.isInControl(run)),
+            distinctUntilChanged(),
+        );
+    }
+
     /**
-     * Sends whether a run is in control. Following this asks for the device, or takes it if the user pressed
-     * something for that, and leaving gives it back. A run needs it only to give the device back before its
-     * own end, or to hear when it gets it.
+     * Sends the same, but following this asks for the device, or takes it if the user pressed something for
+     * that, and leaving gives it back. A run needs it only to give the device back before its own end, or to
+     * go on by itself once it gets it.
      */
-    follow(run: Caller, press: Press | null = null): Observable<boolean> {
+    takeControl$(run: Caller, press: Press | null = null): Observable<boolean> {
         return new Observable((subscriber) => {
             const listener: Listener = { run, subscriber, isInControl: false };
             this.listeners.push(listener);
@@ -220,7 +229,7 @@ export class DeviceControl {
             }
             return () => {
                 this.listeners = this.listeners.filter((other) => other !== listener);
-                if (!run.ended.aborted && !this.isFollowedBy(run)) {
+                if (!run.ended.aborted && !this.isWantedBy(run)) {
                     this.giveBack(run);
                 }
             };
@@ -229,7 +238,7 @@ export class DeviceControl {
 
     /** The user pressed something in a view. If that waits for the device, it gets it now. */
     press(run: Caller, press: Press): void {
-        if (this.isFollowedBy(run) && !this.isInControl(run) && this.counts(press)) {
+        if (this.isWantedBy(run) && !this.isInControl(run) && this.counts(press)) {
             this.take(run, press);
         }
     }
@@ -468,7 +477,7 @@ export class DeviceControl {
     private putOnTop(run: Caller | null, { press = null, program = null, until = null }: Reason = {}): void {
         const isByAgent = !run || run.answersAgent;
         // A program that was switched on sets the device only for as long as it runs
-        const isLasting = !run || ((run.runs === "screen" || isByAgent) && !this.isFollowedBy(run));
+        const isLasting = !run || ((run.runs === "screen" || isByAgent) && !this.isWantedBy(run));
         const isOwn = ({ run: holder, isByAgent: isAgents }: Place) =>
             !program && (holder ? holder.id === run?.id : isByAgent && isAgents);
         const own = this.places.splice(this.places.findLastIndex((place) => !isOwn(place)) + 1);
@@ -546,7 +555,8 @@ export class DeviceControl {
         }
     }
 
-    private isFollowedBy({ id }: Caller): boolean {
+    /** Whether a run has said so itself, and not only by making a change. */
+    private isWantedBy({ id }: Caller): boolean {
         return this.listeners.some(({ run }) => run.id === id);
     }
 
@@ -663,7 +673,7 @@ export class DeviceControl {
         });
     }
 
-    /** After any change: looks again at everyone who follows, the one who has waited longest first. */
+    /** After any change: looks again at everyone who wants the device, the one who has waited longest first. */
     private settle(): void {
         this.endWhatIsTimed();
         this.tidy();

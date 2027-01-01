@@ -13,7 +13,7 @@ import {
     SessionRegistry,
     WycoGate,
 } from "../../dist/exports.js";
-import { openPage, program, submit, view, install as installUnits, type Units } from "../helpers.ts";
+import { openPage, program, runner, submit, view, install as installUnits, type Units } from "../helpers.ts";
 
 const HOST = "127.0.0.1:3000";
 
@@ -91,7 +91,7 @@ function setup(t: TestContext) {
         });
 
     // Following a program would start a real one
-    gate.runUnitsWith(() => concat(of({ text: "sent" }), NEVER));
+    gate.runUnitsWith(runner(() => concat(of({ text: "sent" }), NEVER)));
     const install = (units: Units, source?: string) => {
         installUnits(gate, units, source);
         return gate.getUnit("board")!.slot;

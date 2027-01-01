@@ -24,7 +24,7 @@ export {
     type Environment,
 } from "./gate/environments.js";
 export { escalationReasons } from "./gate/escalation.js";
-export { WycoGate, type SubmitUpdateResult } from "./gate/gate.js";
+export { WycoGate, type SubmitUpdateResult, type UnitRunner } from "./gate/gate.js";
 export { projectJsonSchema, projectValue } from "./gate/projector.js";
 export { SlidingWindowRateLimiter } from "./gate/ratelimit.js";
 export { SchemaValidator } from "./gate/validator.js";

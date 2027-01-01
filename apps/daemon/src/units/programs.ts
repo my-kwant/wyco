@@ -15,7 +15,7 @@ import {
 } from "rxjs";
 import { UnitCallError } from "../gate/calls.js";
 import type { ProgramSwitch } from "../gate/agent-switching.js";
-import type { WycoGate } from "../gate/gate.js";
+import type { UnitRunner, WycoGate } from "../gate/gate.js";
 import type { AgentStart, Caller } from "./caller.js";
 import { codeInUse } from "./code.js";
 import type { SlotProvider } from "./slots.js";
@@ -35,7 +35,7 @@ function isPerCall({ active }: SlotProvider): boolean {
  * Keeps each on the version in use, by following its slot. An update never switches one on. One that was
  * switched on and stops because it is paused starts again only if it goes on as it was.
  */
-export class ProgramRunner implements ProgramSwitch {
+export class ProgramRunner implements ProgramSwitch, UnitRunner {
     /** The version of each unit that is switched on. */
     private readonly switchedOn = new Map<string, string>();
 
@@ -53,12 +53,7 @@ export class ProgramRunner implements ProgramSwitch {
         private readonly supervisor: WorkerSupervisor,
         private readonly lingerMs = LINGER_MS,
     ) {
-        gate.runUnitsWith((unitId, input, caller) =>
-            defer(() => {
-                const slot = this.slotOf(unitId);
-                return isPerCall(slot) ? this.runFor(slot, input, caller) : this.follow(unitId);
-            }),
-        );
+        gate.runUnitsWith(this);
         gate.switching.switchWith(this);
         gate.slots$.subscribe((slot) => {
             const { unitId } = slot;
@@ -78,6 +73,17 @@ export class ProgramRunner implements ProgramSwitch {
 
     isSwitchedOn(unitId: string): boolean {
         return this.switchedOn.has(unitId) && this.supervisor.isRunning(unitId);
+    }
+
+    run(unitId: string, input: unknown, caller?: Caller): Observable<unknown> {
+        return defer(() => {
+            const slot = this.slotOf(unitId);
+            return isPerCall(slot) ? this.runFor(slot, input, caller) : this.follow(unitId, caller);
+        });
+    }
+
+    read(unitId: string): Observable<unknown> {
+        return this.supervisor.whileRunning$(unitId);
     }
 
     /**
@@ -107,13 +113,13 @@ export class ProgramRunner implements ProgramSwitch {
     }
 
     /** What a unit sends: the latest values, and then each new one. Runs it for as long as anyone follows it. */
-    private follow(unitId: string): Observable<unknown> {
+    private follow(unitId: string, caller?: Caller): Observable<unknown> {
         return defer(() => {
             const slot = this.slotOf(unitId);
             this.followers.set(unitId, (this.followers.get(unitId) ?? 0) + 1);
             return from(this.turns.run(unitId, async () => this.start(slot))).pipe(
                 switchMap(() => this.supervisor.output$(unitId)),
-                finalize(() => this.leave(unitId)),
+                finalize(() => this.leave(unitId, caller)),
             );
         });
     }
@@ -145,11 +151,13 @@ export class ProgramRunner implements ProgramSwitch {
             : values$;
     }
 
-    private leave(unitId: string): void {
+    private leave(unitId: string, caller?: Caller): void {
         this.followers.set(unitId, this.followers.get(unitId)! - 1);
+        // What the user switches off in a view has to stop at once. A view that is gone may be back in a moment.
+        const isSwitchedOff = caller?.ended.aborted === false && this.gate.registry.get(unitId)?.program?.canChange;
         setTimeout(() => {
             void this.turns.run(unitId, () => this.stopIfUnused(unitId));
-        }, this.lingerMs).unref();
+        }, isSwitchedOff ? 0 : this.lingerMs).unref();
     }
 
     private async stopIfUnused(unitId: string): Promise<void> {

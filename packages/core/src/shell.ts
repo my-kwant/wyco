@@ -77,15 +77,37 @@ export function runsPerCall({ runs, input, output }: UnitManifest): boolean {
 }
 
 /**
- * What code calls to follow whether it is in control of what a source changes. wyco answers that itself. It
- * is no capability, so no unit lists it and nobody approves it.
+ * What `inControl()` calls in the code of a unit: whether it is in control of what a source changes. Like the
+ * two below, wyco answers this itself. They are no capabilities, so no unit lists them.
  */
-export function controlId(source: string): string {
+export function inControlId(source: string): string {
+    return `${source}.in_control`;
+}
+
+/** What `takeControl()` calls: the same, but it also asks for control. Older apps know it as `control()`. */
+export function takeControlId(source: string): string {
     return `${source}.control`;
 }
 
-export function isControl(id: string): boolean {
+export function takesControl(id: string): boolean {
     return id.endsWith(".control");
+}
+
+const START = "start:";
+
+/** What `start()` of a program calls in the code of a unit that may start it. */
+export function startId(unitId: string): string {
+    return START + unitId;
+}
+
+/** The program that a call starts. Undefined if it is a call to anything else. */
+export function startedBy(id: string): string | undefined {
+    return id.startsWith(START) ? id.slice(START.length) : undefined;
+}
+
+/** Whether wyco answers a call itself. All of these go on, and none has an effect by itself. */
+export function isAnsweredByWyco(id: string): boolean {
+    return id.endsWith(".in_control") || takesControl(id) || startedBy(id) !== undefined;
 }
 
 /** What the user has to do before a call that is asked about for these reasons. */

@@ -165,6 +165,21 @@ servers:
 * **`overrides`** name one tool, and are the last word on it.
 * **`tier_order`** lists the narrowest tier first. Tiers added without one go before the first that shows more. `exists` and `count` come before chosen fields. It is only the order in which tiers are shown. Nothing is chosen by it, and no rule depends on it.
 
+### Where a Connection Belongs
+
+Anything that holds a connection, a login or a device belongs in a source, which is an MCP server. A mail server keeps the one connection to the mailbox, and apps only see capabilities such as `mail.search` and `mail.send`. wyco doesn't let apps share a connection themselves.
+
+| What | Where it belongs |
+| --- | --- |
+| Connections, logins, devices | A source |
+| Logic and live values that several apps use | A background unit |
+| What an app remembers | Its private state (M8) |
+
+* **Code written by agents never sees a credential.** Programs have no network access either, so they couldn't connect by themselves.
+* **Access stays precise.** With a shared connection, every app could do all that the connection can. With capabilities, one app may only read and another may only send.
+* **Adding a source is the user's decision.** A server runs outside the sandbox, so the user has to trust it. An agent can't add one from inside wyco.
+* **A source can't tell the apps apart.** If two of them change the same thing, such as marking mail as read, they affect each other. For a device, [the permit](#control-of-a-device) prevents that.
+
 ---
 
 ## 3. Two-Layer Reactive Architecture (`Signal<T>` vs. Vanilla RxJS/React)
@@ -186,7 +201,8 @@ Generated `@wyco/*` shims unwrap `Signal<T>` → plain `T` so models only write 
 * **Deterministic export naming:** Strip the `<server>.` prefix and `camelCase` dotted/snake/kebab segments (`shares.list` → `sharesList`, `metrics.watch` → `metricsWatch`, `files.read` → `filesRead`, `service.restart` → `serviceRestart`). A unit's ID has no server prefix (`nas-alerts` → `nasAlerts`).
 * **Everything is a function:**
   * `@wyco/<server>` exports **invokable functions** (`export function`): reads and streams return `Observable<T>`. Actions return a promise, because a second subscriber to an observable would repeat them: `Promise<T>` for a `request` with an effect, `Promise<void>` for `fire`. Output types are **already projected to the granted disclosure tier**, and descriptions + JSON Schema bounds (`@minimum`, `@maximum`, `@pattern`, `@default`) are emitted as JSDoc on functions and properties.
-  * `@wyco/units` exports one function for each unit that this one uses. It returns an `Observable` of what that unit sends, typed from its output schema.
+  * `@wyco/units` exports one function for each unit that this one uses. It returns an `Observable` of what that unit sends, typed from its output schema. If that is a shared program that can change something, the function only reads: it sends `null` while the program doesn't run. With `start: true` in the manifest, `gamingMode.start()` runs it.
+  * `@wyco/<server>` also exports `inControl()` and `takeControl()` if the unit can change a device that one app at a time may change. See [Control of a device](#control-of-a-device).
   * `@wyco/core` exports what wyco offers itself. So far that is `notify({ level, message })`, which puts a message in the inbox. The daemon drops more than 30 a minute.
 
 Example `.d.ts` returned to the agent by `POST /units/plan` for the view of the NAS Demo:
@@ -210,6 +226,7 @@ export function notify(input: { level: "info" | "warn" | "alert"; message: strin
 * **Every unit default-exports a function.** A view's is a React component that is given the unit's input. A background unit's returns an `Observable<Output>`, built with standard RxJS (`timer()`, `merge()`, `filter()`, `map()`, `switchMap()`, `throttleTime()`, `tap()`). `Input` and `Output` are types in the declarations.
 * **Host-owned subscription:** The Deno worker host calls the function, subscribes to the result, forwards emitted values to the daemon, and cleanly unsubscribes on kill.
 * **One run for all, without an input.** Such a background unit starts when the first unit follows it and ends shortly after the last one leaves. All of them share the run. The user can switch it on, and then it goes on without any.
+* **A program that can change something doesn't start by being followed.** Whoever follows it reads what it sends while it runs, and neither starts it nor keeps it running. Only a unit with `start: true` for it can run it, and that is part of the approval. "Can change something" includes what it runs and starts itself (since 2026-12-31).
 * **One run for each call, with an input** or an output of shape `request`. Subscribing starts it and leaving ends it, so the input of one caller can't reach another. It gets the input over `stdin`. An open view or a shared program can have 20 such runs at once. The user can't switch such a unit on, because nobody would give it an input.
 * **Compile-time output verification:** The daemon checks the default export against the output schema in the manifest before approval.
 * **Runtime output validation:** The daemon validates every value a unit sends against that schema before wrapping it into `Signal<Output>` and passing it on.
@@ -327,7 +344,7 @@ A source can say that only one app at a time may change what it controls. The pe
 * **A press by the user in a view** puts it on top without a question. The shell reports presses, so the code of a view can't make one up. An approved call counts as a press. Whatever the user decides later, with another press, an answer or a lock, outranks it.
 * **The user can drop runs from the stack:** all above one of them, or every one. They stay out until the user presses something there, or they start again.
 * **The user can lock the device** for some time or until they unlock it. Then no app gets it, and neither does an agent's call that `agent_access` allows without a question.
-* **Code can follow `control()`** from `@wyco/<source>` to give the device back before its run ends. It is no capability, and so no part of an approval.
+* **Code can follow `inControl()`** from `@wyco/<source>` to hear whether it has the permit. That never asks for it. `takeControl()` sends the same and does ask, for code that wants to give the device back before its run ends. Neither is a capability, and so neither is part of an approval.
 
 This keeps apps out of each other's way. It is not a protection of private data: whether a call asks is decided as before. [remodel.md](remodel.md#control-of-a-device-built) has the details.
 
@@ -340,7 +357,7 @@ This keeps apps out of each other's way. It is not a protection of private data:
 ### Core Domain Types
 
 * **`CapabilityDescriptor`:** `id`, `server_id`, `description`, `shape` (`request | stream | fire`), `labels` (`sensitive | untrusted | external`), `effect` (`none | mutating | destructive`), `input_schema`, `output_schema`, `tiers` (`{ reduce } | { fields }`), `tier_order`, `attested`.
-* **`UnitManifest`:** `purpose`, `runs` (`screen | background`), `uses` (by ID of a capability or another unit: `tier`, `confirm?`, `max_calls_per_minute?`, `input_constraints?`), `input?` (a JSON Schema, only with `screen`), `output?` (`shape`, `schema`, only with `background`). The unit's ID is not part of it. **`UnitPlan`** is what an agent submits: `units`, a map from ID to manifest.
+* **`UnitManifest`:** `purpose`, `runs` (`screen | background`), `uses` (by ID of a capability or another unit: `tier`, `start?`, `confirm?`, `max_calls_per_minute?`, `input_constraints?`), `input?` (a JSON Schema, only with `screen`), `output?` (`shape`, `schema`, only with `background`). The unit's ID is not part of it. **`UnitPlan`** is what an agent submits: `units`, a map from ID to manifest.
 * **`SignalSource`:** `capability_id`, `disclosure_tier_id`, `labels` (`("sensitive" | "untrusted")[]`).
 * **`Signal<T>`:** `value`, `sources: SignalSource[]`, `timestamp`.
 * **`StreamStatus`:** `idle | pending | awaiting_approval | live | stale | rate_limited | completed | errored`.

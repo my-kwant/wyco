@@ -12,7 +12,7 @@ import { Browser, findBrowser, RenderChecker } from "@wyco/daemon";
 import { chatCompletion } from "../client.js";
 import { closingLines, measure } from "../measure.js";
 import { median } from "../runner.js";
-import type { Model } from "./agent.js";
+import type { Model } from "../episode/agent.js";
 import { runEpisode, type EpisodeResult } from "./episode.js";
 import { PRIVACY_TASKS } from "./tasks.js";
 

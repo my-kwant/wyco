@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, it, type TestContext } from "node:test";
-import type { ReportedPress } from "@wyco/core/shell";
+import { inControlId, runsPerCall, startId, takeControlId, type ReportedPress } from "@wyco/core/shell";
 import { NEVER } from "rxjs";
 import {
     DaemonAuth,
@@ -21,14 +21,17 @@ import {
     openPage,
     pressed,
     program,
+    runner,
     view,
     type LightOptions,
     type Units,
 } from "../helpers.ts";
 
 const LIGHT = { "lighting.color": {} };
+/** For a program that changes the light. */
+const START = { start: true };
 /** A program that runs once for each call. */
-const RUN = { input: { type: "object", properties: {} } };
+const RUN = { input: { type: "object" } };
 const APPS = { cpu: program(LIGHT), build: program(LIGHT), clock: program(LIGHT), modes: view(LIGHT), other: view(LIGHT) };
 const REFUSED = "NOT_IN_CONTROL";
 
@@ -37,7 +40,7 @@ const settled = () => new Promise((resolve) => setTimeout(resolve, 5));
 /** wyco with a made-up light, which says what became of it. */
 function setup(units: Units = APPS, over: LightOptions = {}) {
     const gate = new WycoGate({ deviceChoices: over.choices });
-    gate.runUnitsWith(() => NEVER);
+    gate.runUnitsWith(runner(() => NEVER));
     const { control, log, color } = connectLight(gate, over);
     install(gate, units);
 
@@ -55,9 +58,15 @@ function setup(units: Units = APPS, over: LightOptions = {}) {
         return {
             sessionId,
             heard,
-            /** Calls `control()`. */
-            listen: (number?: number) => follow("lighting.control", pressed(number), heard),
-            use: (unit: string, number?: number, msAgo?: number) => follow(unit, pressed(number, msAgo)),
+            /** Calls `takeControl()`. */
+            listen: (number?: number) => follow(takeControlId("lighting"), pressed(number), heard),
+            /** Calls `inControl()`. */
+            look: (number?: number) => follow(inControlId("lighting"), pressed(number), heard),
+            /** Runs a unit. One that all share has to be started on purpose. */
+            use: (unit: string, number?: number, msAgo?: number) => {
+                const isPerCall = runsPerCall(gate.getUnit(unit)!.active!.manifest);
+                return follow(isPerCall ? unit : startId(unit), pressed(number, msAgo));
+            },
             /** `msAgo` is for a press that the view follows only now. */
             set: async (to: string, number?: number, msAgo?: number) => {
                 const press = pressed(number, msAgo);
@@ -218,7 +227,7 @@ describe("Handing the light over", () => {
 
     it("ends the hour also for what worked for the app, and in its other window", async (t) => {
         t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
-        const { start, stack, asked, answer, control } = setup({ ...APPS, board: view({ ...LIGHT, clock: {} }) });
+        const { start, stack, asked, answer, control } = setup({ ...APPS, board: view({ ...LIGHT, clock: START }) });
         const [cpu, board, second, clock] = [start("cpu"), start("board"), start("board"), start("clock")];
         await cpu.set("blue");
         await second.set("dim", 1);
@@ -390,7 +399,7 @@ describe("Handing the light over", () => {
 });
 
 describe("What an app uses", () => {
-    const UNITS = { ...APPS, board: view({ ...LIGHT, cpu: {} }) };
+    const UNITS = { ...APPS, board: view({ ...LIGHT, cpu: START }) };
 
     it("may change the light for it, for as long as it uses that", async () => {
         const { start, has, asked, stack } = setup(UNITS);
@@ -411,7 +420,7 @@ describe("What an app uses", () => {
     });
 
     it("may do so through another program as well", async () => {
-        const { start, has } = setup({ ...APPS, relay: program({ cpu: {} }, { output: { shape: "stream", schema: {} } }), board: view({ ...LIGHT, relay: {} }) });
+        const { start, has } = setup({ ...APPS, relay: program({ cpu: START }, { output: { shape: "stream", schema: {} } }), board: view({ ...LIGHT, relay: START }) });
         const [board, relay, cpu] = [start("board"), start("relay"), start("cpu")];
         await board.set("dim");
         relay.use("cpu");
@@ -531,7 +540,7 @@ describe("A light that doesn't respond", () => {
     });
 });
 
-describe("control() in the code of an app", () => {
+describe("takeControl() in the code of an app", () => {
     it("says when it is its turn, and gives the light back before the app ends", async () => {
         const { start, has, color } = setup();
         const [cpu, build] = [start("cpu"), start("build")];
@@ -608,6 +617,82 @@ describe("control() in the code of an app", () => {
         const { gate, start } = setup({ ...APPS, reader: view({ "lighting.state": {} }) });
         const { sessionId } = start("reader");
         const res = gate.calls.callAsUnit({ sessionId, capabilityId: "lighting.control", input: {} });
+        assert.equal(res.status === "error" && res.code, "FORBIDDEN_CAPABILITY");
+    });
+});
+
+describe("inControl() in the code of an app", () => {
+    it("says whose turn it is, and never asks for the light", async () => {
+        const { start, stack, asked, answer } = setup();
+        const [cpu, build] = [start("cpu"), start("build")];
+        build.look();
+        assert.deepEqual([build.heard, stack(), asked()], [[false], [], []]);
+        cpu.look();
+        await cpu.set("blue");
+        assert.deepEqual([cpu.heard, build.heard, asked()], [[false, true], [false], []]);
+
+        assert.equal(await build.set("yellow"), REFUSED);
+        answer("build", "until_done");
+        assert.deepEqual([cpu.heard, build.heard], [[false, true, false], [false, true]]);
+        build.stop();
+        assert.deepEqual(cpu.heard, [false, true, false, true]);
+    });
+
+    it("tells a view that another app took over from what the user chose there", async () => {
+        const { start, control } = setup();
+        const [modes, other] = [start("modes"), start("other")];
+        modes.look();
+        await modes.set("party", 1);
+        await other.set("violet", 1);
+        assert.deepEqual(modes.heard, [false, true, false]);
+        other.stop();
+        control.lock(null);
+        control.unlock();
+        assert.deepEqual(modes.heard, [false, true, false, true, false, true]);
+    });
+
+    it("doesn't count for a press, and leaving it gives nothing back", async () => {
+        const { start, stack, color } = setup();
+        const [modes, other] = [start("modes"), start("other")];
+        await modes.set("party", 1);
+        other.look(1);
+        other.press(2);
+        assert.deepEqual([stack(), other.heard], [["modes"], [false]]);
+
+        const leave = modes.look();
+        leave();
+        await settled();
+        assert.deepEqual([stack(), color()], [["modes"], "party"]);
+    });
+
+    it("says the same to a program while it works for the app in control", async () => {
+        const { start, stack } = setup({ ...APPS, board: view({ ...LIGHT, cpu: START }) });
+        const [board, cpu] = [start("board"), start("cpu")];
+        cpu.look();
+        await board.set("warm", 1);
+        const leave = board.use("cpu");
+        assert.deepEqual([cpu.heard, stack()], [[false, true], ["board"]]);
+        leave();
+        assert.deepEqual(cpu.heard, [false, true, false]);
+    });
+
+    it("says no to a program that the app in control only reads", async () => {
+        const { gate, start, stack, asked } = setup({ ...APPS, board: view({ ...LIGHT, cpu: {} }) });
+        const [board, cpu] = [start("board"), start("cpu")];
+        cpu.look();
+        await board.set("warm", 1);
+        const res = gate.calls.callAsUnit({ sessionId: board.sessionId, capabilityId: "cpu", input: {}, press: pressed(2) });
+        assert.ok(res.status === "ok");
+        res.signal$.subscribe();
+        assert.deepEqual([cpu.heard, stack()], [[false], ["board"]]);
+        assert.equal(await cpu.set("blue"), REFUSED);
+        assert.deepEqual(asked(), ["cpu"]);
+    });
+
+    it("is only there for units that change the light", () => {
+        const { gate, start } = setup({ ...APPS, reader: view({ "lighting.state": {} }) });
+        const { sessionId } = start("reader");
+        const res = gate.calls.callAsUnit({ sessionId, capabilityId: inControlId("lighting"), input: {} });
         assert.equal(res.status === "error" && res.code, "FORBIDDEN_CAPABILITY");
     });
 });
@@ -771,7 +856,7 @@ describe("What the user presses in a view", () => {
 
     it("counts for a program that the view begins to use with it", async (t) => {
         t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
-        const { start, stack, asked, color } = setup({ ...APPS, board: view({ ...LIGHT, cpu: {} }) });
+        const { start, stack, asked, color } = setup({ ...APPS, board: view({ ...LIGHT, cpu: START }) });
         const [board, cpu, build] = [start("board"), start("cpu"), start("build")];
         await build.set("yellow");
         const leave = board.use("cpu", 1);
@@ -798,7 +883,7 @@ describe("What the user presses in a view", () => {
     });
 
     it("counts for a program that also runs for itself, and keeps its place there", async () => {
-        const { start, stack, asked, color } = setup({ ...APPS, board: view({ ...LIGHT, cpu: {} }) });
+        const { start, stack, asked, color } = setup({ ...APPS, board: view({ ...LIGHT, cpu: START }) });
         const [board, cpu, modes] = [start("board"), start("cpu"), start("modes")];
         await cpu.set("blue");
         await modes.set("party", 1);
@@ -822,7 +907,7 @@ describe("What the user presses in a view", () => {
     });
 
     it("counts for a program only until that ends", async () => {
-        const { start, stack, color } = setup({ ...APPS, board: view({ cpu: {} }) });
+        const { start, stack, color } = setup({ ...APPS, board: view({ cpu: START }) });
         const [board, cpu, build] = [start("board"), start("cpu"), start("build")];
         await build.set("yellow");
         board.use("cpu", 1);
@@ -834,7 +919,7 @@ describe("What the user presses in a view", () => {
     });
 
     it("counts for both if the view also sets the light itself with it", async () => {
-        const { start, stack, asked } = setup({ ...APPS, board: view({ ...LIGHT, cpu: {} }) });
+        const { start, stack, asked } = setup({ ...APPS, board: view({ ...LIGHT, cpu: START }) });
         const [board, cpu] = [start("board"), start("cpu")];
         await start("build").set("yellow");
         await cpu.set("blue");
@@ -846,7 +931,7 @@ describe("What the user presses in a view", () => {
     });
 
     it("doesn't stay if it was only for a while, or for a program", async () => {
-        const { start, stack, color } = setup({ ...APPS, board: view({ ...LIGHT, cpu: {} }) });
+        const { start, stack, color } = setup({ ...APPS, board: view({ ...LIGHT, cpu: START }) });
         const [other, board, cpu] = [start("other"), start("board"), start("cpu")];
         const leave = other.listen(1);
         await other.set("violet");
@@ -862,8 +947,8 @@ describe("What the user presses in a view", () => {
         assert.equal(color(), "white");
     });
 
-    it("counts for a program with control() until that is done", async () => {
-        const { start, stack, color } = setup({ ...APPS, board: view({ ...LIGHT, build: {} }) });
+    it("counts for a program with takeControl() until that is done", async () => {
+        const { start, stack, color } = setup({ ...APPS, board: view({ ...LIGHT, build: START }) });
         const [cpu, board, build] = [start("cpu"), start("board"), start("build")];
         await cpu.set("blue");
         board.use("build", 1);
@@ -876,7 +961,7 @@ describe("What the user presses in a view", () => {
     });
 
     it("counts for one program and not for others that the view used before", async () => {
-        const { start, stack, asked } = setup({ ...APPS, board: view({ ...LIGHT, cpu: {}, clock: {} }) });
+        const { start, stack, asked } = setup({ ...APPS, board: view({ ...LIGHT, cpu: START, clock: START }) });
         const [board, cpu, clock] = [start("board"), start("cpu"), start("clock")];
         board.use("clock");
         board.use("cpu", 1);
@@ -885,7 +970,7 @@ describe("What the user presses in a view", () => {
     });
 
     it("asks nothing about a program that the view no longer uses, as it is about to end", async () => {
-        const { start, stack, asked } = setup({ ...APPS, board: view({ ...LIGHT, cpu: {}, clock: {} }) });
+        const { start, stack, asked } = setup({ ...APPS, board: view({ ...LIGHT, cpu: START, clock: START }) });
         const [board, cpu, clock] = [start("board"), start("cpu"), start("clock")];
         await board.set("dim", 1);
         const leaveClock = board.use("clock");
@@ -900,7 +985,7 @@ describe("What the user presses in a view", () => {
     });
 
     it("asks nothing about it while another app has the light", async () => {
-        const { start, stack, asked } = setup({ ...APPS, board: view({ ...LIGHT, cpu: {} }) });
+        const { start, stack, asked } = setup({ ...APPS, board: view({ ...LIGHT, cpu: START }) });
         const [board, cpu, modes] = [start("board"), start("cpu"), start("modes")];
         const leave = board.use("cpu", 1);
         assert.equal(await cpu.set("blue"), "ok");
@@ -912,7 +997,7 @@ describe("What the user presses in a view", () => {
     });
 
     it("asks nothing about such a program either if its app has closed, until the light is free", async () => {
-        const { start, stack, asked } = setup({ ...APPS, board: view({ ...LIGHT, cpu: {}, clock: {} }) });
+        const { start, stack, asked } = setup({ ...APPS, board: view({ ...LIGHT, cpu: START, clock: START }) });
         const [build, board, cpu, clock] = [start("build"), start("board"), start("cpu"), start("clock")];
         await build.set("yellow");
         board.use("clock");
@@ -941,7 +1026,7 @@ describe("What the user presses in a view", () => {
     });
 
     it("counts for a program that has the light already", async () => {
-        const { start, stack } = setup({ ...APPS, board: view({ ...LIGHT, cpu: {} }) });
+        const { start, stack } = setup({ ...APPS, board: view({ ...LIGHT, cpu: START }) });
         const [board, cpu] = [start("board"), start("cpu")];
         await cpu.set("blue");
         board.use("cpu", 1);
@@ -968,7 +1053,7 @@ describe("What the user presses in a view", () => {
         assert.equal(await build.set("red"), "ok");
     });
 
-    it("gives the light to a view that only asks for it with control()", async () => {
+    it("gives the light to a view that only asks for it with takeControl()", async () => {
         const { start, stack, asked, color } = setup();
         const [modes, other] = [start("modes"), start("other")];
         await modes.set("party", 1);
@@ -1019,7 +1104,7 @@ describe("What the user presses in a view", () => {
     });
 
     it("is not overwritten by a program from before, also in a view that says when it is done", async () => {
-        const { start, stack, asked, color } = setup({ ...APPS, board: view({ ...LIGHT, cpu: {} }) });
+        const { start, stack, asked, color } = setup({ ...APPS, board: view({ ...LIGHT, cpu: START }) });
         const [board, cpu] = [start("board"), start("cpu")];
         board.use("cpu");
         board.listen();
@@ -1150,7 +1235,7 @@ describe("Dropping apps from the stack", () => {
         assert.deepEqual(stack(), ["cpu"]);
     });
 
-    it("lasts until an app with control() needs the light for something new", async () => {
+    it("lasts until an app with takeControl() needs the light for something new", async () => {
         const { start, stack, control } = setup();
         const build = start("build");
         const leave = build.listen();
@@ -1165,7 +1250,7 @@ describe("Dropping apps from the stack", () => {
     });
 
     it("also drops the programs that worked for an app, but not one with a place of its own", async () => {
-        const { start, stack, asked, goBackTo } = setup({ ...APPS, board: view({ ...LIGHT, cpu: {}, clock: {} }) });
+        const { start, stack, asked, goBackTo } = setup({ ...APPS, board: view({ ...LIGHT, cpu: START, clock: START }) });
         const [build, cpu, clock, board] = [start("build"), start("cpu"), start("clock"), start("board")];
         await build.set("yellow");
         await cpu.set("blue");
@@ -1177,7 +1262,7 @@ describe("Dropping apps from the stack", () => {
         assert.deepEqual([await cpu.set("blue"), await clock.set("green")], [REFUSED, REFUSED]);
         assert.deepEqual([stack(), asked()], [["build"], []]);
 
-        const again = setup({ ...APPS, board: view({ ...LIGHT, cpu: {} }) });
+        const again = setup({ ...APPS, board: view({ ...LIGHT, cpu: START }) });
         const [program, modes, user] = [again.start("cpu"), again.start("modes"), again.start("board")];
         await program.set("blue");
         await modes.set("party", 1);
@@ -1220,7 +1305,7 @@ describe("Dropping apps from the stack", () => {
     });
 
     it("doesn't say so of a program that works for the app in control again", async () => {
-        const { start, control } = setup({ ...APPS, board: view({ ...LIGHT, cpu: {} }) });
+        const { start, control } = setup({ ...APPS, board: view({ ...LIGHT, cpu: START }) });
         const [board, cpu] = [start("board"), start("cpu")];
         await cpu.set("blue");
         control.clear();
@@ -1271,7 +1356,7 @@ describe("A light that the user locked", () => {
 
     it("can still be set by the user, but not by what the view does itself", async (t) => {
         t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
-        const { start, control, color, has } = setup({ ...APPS, board: view({ ...LIGHT, cpu: {} }) });
+        const { start, control, color, has } = setup({ ...APPS, board: view({ ...LIGHT, cpu: START }) });
         const [board, cpu] = [start("board"), start("cpu")];
         await board.set("dim", 1);
         board.use("cpu");
@@ -1546,7 +1631,7 @@ describe("Agents and the light", () => {
         }
     });
 
-    it("start one that follows control(), which hears that it is its turn", async () => {
+    it("start one that follows takeControl(), which hears that it is its turn", async () => {
         const { start, stack } = setup();
         await start("cpu").set("blue");
         const build = start("build", undefined, "unasked");
@@ -1628,12 +1713,14 @@ describe("Agents and the light", () => {
         assert.equal(color(), "blue");
     });
 
-    it("don't see control() as a capability", async () => {
+    it("don't see inControl() and takeControl() as capabilities", async () => {
         const { gate } = setup();
-        assert.equal((await call(gate, "lighting.control", {})).code, "CAPABILITY_NOT_FOUND");
-        assert.ok(!gate.registry.catalogue().some(({ id }) => id === "lighting.control"));
-        const plan = () => gate.planUnits({ units: { lamp: program({ ...LIGHT, "lighting.control": {} }) } });
-        assert.throws(plan, /Leave "lighting.control" out of uses/);
+        for (const controlId of [inControlId("lighting"), takeControlId("lighting")]) {
+            assert.equal((await call(gate, controlId, {})).code, "CAPABILITY_NOT_FOUND");
+            assert.ok(!gate.registry.catalogue().some(({ id }) => id === controlId));
+            const plan = () => gate.planUnits({ units: { lamp: program({ ...LIGHT, [controlId]: {} }) } });
+            assert.throws(plan, new RegExp(`Leave "${controlId}" out of uses`));
+        }
     });
 
     it("start a unit that may change it, because the user just allowed that", async () => {
@@ -1647,7 +1734,9 @@ describe("Agents and the light", () => {
         const environment = environmentOf(program(LIGHT), gate.registry);
         const declarations = generateDeclarations(environment);
         assert.match(declarations, /The color\. Fails with NOT_IN_CONTROL while another app is using the light/);
-        assert.match(declarations, /export function control\(\): Observable<boolean>;/);
+        for (const name of ["inControl", "takeControl"]) {
+            assert.ok(declarations.includes(`export function ${name}(): Observable<boolean>;`), name);
+        }
         assert.doesNotMatch(JSON.stringify(environmentToSave(environment)), /device|control/);
 
         const reading = environmentOf(program({ "lighting.state": {} }), gate.registry);

@@ -14,6 +14,7 @@
         "eval:manifest-checks": "tsc -p tsconfig.build.json && node dist/manifests/checks.js",
         "eval:edits": "tsc -p tsconfig.build.json && node dist/edits/run.js",
         "eval:privacy": "tsc -p tsconfig.build.json && node dist/privacy/run.js",
+        "eval:light": "tsc -p tsconfig.build.json && node dist/light/run.js",
         "eval:background": "tsc -p tsconfig.build.json && node dist/background.js"
     },
     "dependencies": {

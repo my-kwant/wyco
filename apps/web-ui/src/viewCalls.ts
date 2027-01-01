@@ -1,5 +1,5 @@
 import type { CapabilityDescriptor, ConfirmationMode, DaemonFrame, Signal } from "@wyco/core";
-import { isControl, type ReportedPress } from "@wyco/core/shell";
+import { isAnsweredByWyco, takesControl, type ReportedPress } from "@wyco/core/shell";
 import type { ViewPresses } from "./viewPresses.js";
 import type { ViewSession } from "./viewSession.js";
 
@@ -73,15 +73,15 @@ const OUTCOME_UNKNOWN: CallResult = {
 
 const RETRY_MS = 3000;
 
-/** `control()` is no capability of any source. The view only follows it. */
-const CONTROL = { shape: "stream", effect: "none" } as const;
+/** What wyco answers itself is no capability of any source. The view only follows it. */
+const ANSWERED_BY_WYCO = { shape: "stream", effect: "none" } as const;
 
 /** Makes the calls of one open view, and answers it whatever goes wrong. */
 export class ViewCalls {
     private readonly options: ViewCallsOptions;
     /** Calls that have not ended, by the view's id for them. */
     private readonly open = new Map<string, AbortController>();
-    /** Those of them that follow `control()`. */
+    /** Those of them that ask for a turn with `takeControl()`. */
     private readonly controls = new Set<string>();
 
     constructor(options: ViewCallsOptions) {
@@ -91,13 +91,13 @@ export class ViewCalls {
 
     invoke(reqId: string, capabilityId: string, input: unknown): Promise<void> {
         const { once, stream, capabilityOf, confirm, send, presses } = this.options;
-        const cap = capabilityOf(capabilityId) ?? (isControl(capabilityId) ? CONTROL : undefined);
+        const cap = capabilityOf(capabilityId) ?? (isAnsweredByWyco(capabilityId) ? ANSWERED_BY_WYCO : undefined);
         const isStream = cap?.shape === "stream";
         const isRead = cap?.effect === "none" && cap.shape !== "fire";
         let confirmationId: string | undefined;
 
         const attempt: Attempt = async (sessionId, onData, abort) => {
-            // A stream may be what the press was for, such as control() or a program that changes the light
+            // A stream may be what the press was for, such as takeControl() or a program that changes the light
             const press = isRead && !isStream ? presses.recent() : await presses.recentOrLate();
             const result = await (isStream ? stream : once)(
                 {
@@ -130,7 +130,7 @@ export class ViewCalls {
         if (!isRead) {
             return this.run(reqId, attempt, OUTCOME_UNKNOWN);
         }
-        if (isControl(capabilityId)) {
+        if (takesControl(capabilityId)) {
             this.controls.add(reqId);
         }
         return this.run(reqId, attempt, isStream ? null : GONE);
@@ -152,7 +152,7 @@ export class ViewCalls {
 
     /**
      * All other calls say themselves which press they follow. But a view that waits for its turn with
-     * `control()` makes none when the user presses something there, and should get its turn all the same.
+     * `takeControl()` makes none when the user presses something there, and should get its turn all the same.
      */
     private async reportPress(): Promise<void> {
         const { session, presses, reportPress } = this.options;

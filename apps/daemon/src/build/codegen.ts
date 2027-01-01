@@ -1,5 +1,5 @@
-import { capabilityExportName, isAction, type JsonSchema } from "@wyco/core";
-import { usesBySource, type DescribedEnvironment } from "../gate/environments.js";
+import { capabilityExportName, isAction, type JsonSchema, type UnitManifest } from "@wyco/core";
+import { usesBySource, type CapabilityUse, type ChangedDevice, type DescribedEnvironment } from "../gate/environments.js";
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
     return typeof v === "object" && v !== null && !Array.isArray(v);
@@ -221,6 +221,25 @@ export function jsonSchemaToTsType(schema: JsonSchema, indent = ""): string {
     return "unknown";
 }
 
+/** What the type of a function doesn't say about it, and its source may not either. */
+function behaviourOf(use: CapabilityUse, runs: UnitManifest["runs"], device?: ChangedDevice): string[] {
+    if (use.start !== undefined) {
+        const reading = "This only reads: it sends null while the unit doesn't run, and never starts it.";
+        return [use.start ? reading : `${reading} To start it from your code, plan it with "start": true.`];
+    }
+    if (use.shape === "request" && !isAction(use)) {
+        const once = "Answers once, when you subscribe, and not again when it changes.";
+        return [device ? `${once} To say whether what you set is still on, use inControl() instead.` : once];
+    }
+    if (device && isAction(use) && runs === "background") {
+        return [`${device.name} goes back to how it was once you end, so don't put it back yourself.`];
+    }
+    return [];
+}
+
+const STARTING_DOC =
+    "Runs it for as long as you are subscribed. It can interrupt other apps, so call this when the user wants it, and not when you open.";
+
 function isInputOptional({ type = "object", required }: JsonSchema): boolean {
     return type === "object" && !(Array.isArray(required) && required.length > 0);
 }
@@ -254,6 +273,10 @@ export function generateDeclarations({ runs, capabilities, devices, input, outpu
             const { user, unit } = use.input_limits;
             const input = mergeConstraintSchemas(mergeConstraintSchemas(use.input_schema, user), unit);
 
+            // One that following doesn't start
+            const isProgram = use.start !== undefined;
+            const description = [use.description, ...behaviourOf(use, runs, device)].filter(Boolean).join("\n");
+
             const extraTags = [`@shape ${use.shape}`, `@effect ${use.effect}`, `@tier ${use.tier}`];
             if (use.labels.length > 0) {
                 extraTags.push(`@labels ${use.labels.join(", ")}`);
@@ -262,14 +285,14 @@ export function generateDeclarations({ runs, capabilities, devices, input, outpu
                 extraTags.push(`@rateLimit ${use.max_calls_per_minute}/min`);
             }
             const fnDoc = renderJsDoc(
-                buildJsDocLines({ description: use.description }, extraTags),
+                buildJsDocLines({ description }, extraTags),
                 "    ",
             );
 
             const inputTs = jsonSchemaToTsType(input, "    ");
             const opt = isInputOptional(input) ? "?" : "";
             const outputTs = jsonSchemaToTsType(use.output_schema, "    ");
-            let retTs = `Observable<${outputTs}>`;
+            let retTs = `Observable<${outputTs}${isProgram ? " | null" : ""}>`;
             if (use.shape === "fire") {
                 retTs = "Promise<void>";
             } else if (isAction(use)) {
@@ -277,14 +300,28 @@ export function generateDeclarations({ runs, capabilities, devices, input, outpu
             }
 
             decls.push(`${fnDoc}    export function ${fnName}(input${opt}: ${inputTs}): ${retTs};`);
+            if (use.start) {
+                const runsTs = jsonSchemaToTsType(use.output_schema, "        ");
+                const start = `/** ${STARTING_DOC} */\n        function start(): Observable<${runsTs}>;`;
+                decls.push(`    export namespace ${fnName} {\n        ${start}\n    }`);
+            }
         }
 
         if (device) {
-            const description =
-                `Whether you are in control of ${device.name}. Your first change asks for that by itself, so you ` +
-                "only need this to give it back before you end, or to hear when it is your turn.";
-            const doc = renderJsDoc(buildJsDocLines({ description }), "    ");
-            decls.push(`${doc}    export function control(): Observable<boolean>;`);
+            const declare = (name: string, description: string) => {
+                const doc = renderJsDoc(buildJsDocLines({ description }), "    ");
+                decls.push(`${doc}    export function ${name}(): Observable<boolean>;`);
+            };
+            declare(
+                "inControl",
+                `Sends whether what you set is still on: true while you are in control of ${device.name}, and false ` +
+                    "once another app is. This only tells you, and never asks for it.",
+            );
+            declare(
+                "takeControl",
+                `The same, but it also asks for ${device.name}, and gives it back as it was once you unsubscribe. Your ` +
+                    "first change asks by itself, so you only need this to give it back before you end.",
+            );
         }
 
         blocks.push(`declare module "@wyco/${source}" {\n${decls.join("\n\n")}\n}`);

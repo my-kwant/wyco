@@ -2,7 +2,7 @@ import type { AskReason, CapabilityDescriptor } from "@wyco/core";
 import { runsPerCall, unitTitle } from "@wyco/core/shell";
 import { useEffect, useState } from "react";
 import { fetchUnitStatus, type DeviceStatus, type GatedErrorEntry, type UnitSummary } from "../api.js";
-import { quoted, reveal, whyClosed } from "../describe.js";
+import { quoted, reveal, startersOf, whyClosed } from "../describe.js";
 import { AskTable } from "./AskTable.js";
 import { DeviceLabels } from "./DeviceLabels.js";
 import { Access, useOrigins } from "./Disclosure.js";
@@ -41,7 +41,7 @@ export function Paused({ unit, onReview }: { unit: UnitSummary; onReview: () => 
 }
 
 function runState(unit: UnitSummary, users: UnitSummary[], isPerCall: boolean): string {
-    const names = users.map(({ id }) => unitTitle(id)).join(", ");
+    const names = startersOf(unit.id, users).map(({ id }) => unitTitle(id)).join(", ");
     if (isPerCall) {
         const now = unit.running ? "It is running for something that uses it." : "It isn't running.";
         return names
@@ -55,8 +55,8 @@ function runState(unit: UnitSummary, users: UnitSummary[], isPerCall: boolean): 
         return "It is running because something uses it, and stops after that. Switch it on to keep it running.";
     }
     return names
-        ? `It isn't running. It starts when you open what uses it: ${names}.`
-        : "It isn't running. Nothing else uses it, so it only runs when you switch it on.";
+        ? `It isn't running. It starts when one of these needs it: ${names}.`
+        : "It isn't running. Nothing else starts it, so it only runs when you switch it on.";
 }
 
 /** Tells the user about something in the list that they can't look at, such as a program. */

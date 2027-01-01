@@ -6,7 +6,7 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { describe, it, type TestContext } from "node:test";
-import { chatCompletion } from "../dist/client.js";
+import { chatCompletion, EndedEarlyError } from "../dist/client.js";
 import { measure, type Evaluation, type MeasureOptions } from "../dist/measure.js";
 
 interface Answer {
@@ -169,6 +169,17 @@ describe("A trial that goes wrong", () => {
         assert.deepEqual(idsOf(trials), ["1 a", "2 a", "2 b"]);
         assert.deepEqual(failures, [{ id: "1 b", error: "It took too long" }]);
         assert.equal(model.status, 200);
+    });
+
+    it("keeps what was said until then", async (t) => {
+        const { start, instead, cutOff } = await setup(t);
+        const messages = [{ role: "user" as const, content: "Make a mode" }];
+        instead["1 b"] = () => {
+            throw new EndedEarlyError(new Error("It took too long"), messages);
+        };
+        await cutOff();
+        const { failures } = await start();
+        assert.deepEqual(failures, [{ id: "1 b", error: "It took too long", messages }]);
     });
 });
 

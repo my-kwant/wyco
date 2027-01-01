@@ -140,6 +140,14 @@ export default function V() {
         assert.match((await send({ source: sends("1"), edits: "" })).problems, /either source or edits/);
     });
 
+    it("says only the first errors if one mistake causes many", async () => {
+        const { send } = setup();
+        // All on one line, as from an agent that escaped its line breaks twice
+        const { diagnostics } = await send({ source: sends('"a"').replace("\n", "\\n".repeat(200)) });
+        assert.equal(diagnostics!.watch.length, 11);
+        assert.match(diagnostics!.watch.at(-1)!, /^There are \d+ more/);
+    });
+
     it("is gone once the user turns the last update down", async () => {
         const { gate, send } = setup();
         await send({ source: sends('"one"') });

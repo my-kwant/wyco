@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { AskReason, CapabilityLabel, JsonSchema, UnitManifest } from "@wyco/core";
-import type { CapabilityRegistry } from "../sources/registry.js";
+import { runsPerCall } from "@wyco/core/shell";
+import type { CapabilityRegistry, SharedProgram } from "../sources/registry.js";
 import { confirmationFor, reasonsToAsk } from "./difc.js";
 import { normalTier, type CapabilityUse, type Environment } from "./environments.js";
 
@@ -51,8 +52,16 @@ export function readableBy(uses: Iterable<CapabilityUse>): Set<CapabilityLabel> 
     return new Set([...uses].flatMap(({ labels }) => labels));
 }
 
-/** The version of a unit that runs once for each call to it. Undefined for anything else. */
-export type FindRun = (id: string) => RecordedUnit | undefined;
+/** The version of a unit that counts, or undefined if there is none. */
+export type FindUnit = (id: string) => RecordedUnit | undefined;
+
+/** Finds only the units that run once for each call to them. */
+export function onlyPerCall(find: FindUnit): FindUnit {
+    return (id) => {
+        const unit = find(id);
+        return unit && runsPerCall(unit.manifest) ? unit : undefined;
+    };
+}
 
 /** A call that is made for a unit: by its own code, or in a run of another unit that it starts. */
 export interface UnitCall {
@@ -64,13 +73,14 @@ export interface UnitCall {
 }
 
 /**
- * All calls that can be made for a unit. A run that it starts may hold what the unit can read, because
- * its input could be made from that. `given` is what the unit may hold itself in this way.
+ * All calls that can be made for a unit, also in the runs that it starts of those that `findRun` finds. Such
+ * a run may hold what the unit can read, because its input could be made from that. `given` is what the unit
+ * may hold itself in this way.
  */
 export function callsOf(
     unit: RecordedUnit,
     registry: CapabilityRegistry,
-    findRun: FindRun,
+    findRun: FindUnit,
     given: ReadonlySet<CapabilityLabel> = new Set(),
     path: readonly string[] = [],
 ): UnitCall[] {
@@ -78,13 +88,47 @@ export function callsOf(
     const holds = new Set([...given, ...readableBy(access.values())]);
     return [...access].flatMap(([id, use]) => {
         // Updates that wait can make a circle, which is refused when the user allows them
-        const run = path.includes(id) ? undefined : findRun(id);
+        const run = path.includes(id) || use.start === false ? undefined : findRun(id);
         const inRun = run ? callsOf(run, registry, findRun, holds, [...path, id]) : [];
         return [
             { through: id, use, reasons: reasonsToAsk(use, holds, unit.manifest.uses[id]?.confirm) },
             ...inRun.map((call) => ({ ...call, through: id })),
         ];
     });
+}
+
+/** What can change once a unit runs: by itself, and in all that it starts. One entry for each capability. */
+export function changesOf(unit: RecordedUnit, registry: CapabilityRegistry, findUnit: FindUnit): CapabilityUse[] {
+    const uses = callsOf(unit, registry, findUnit).map(({ use }) => use);
+    const changes = uses.filter(({ effect }) => effect !== "none");
+    return [...new Map(changes.map((use) => [use.id, use])).values()];
+}
+
+/** What can change in each program that a unit may start, by the ID of the program. */
+export function changesByStart(
+    { access }: RecordedUnit,
+    registry: CapabilityRegistry,
+    findUnit: FindUnit,
+): Map<string, CapabilityUse[]> {
+    const startable = access.capabilities.filter(({ start }) => start);
+    return new Map(
+        startable.map(({ id }) => {
+            const program = findUnit(id);
+            return [id, program ? changesOf(program, registry, findUnit) : []];
+        }),
+    );
+}
+
+/** What sets a unit apart that has one run for all. Undefined for any other. */
+export function programOf(
+    unit: RecordedUnit,
+    registry: CapabilityRegistry,
+    findUnit: FindUnit,
+): SharedProgram | undefined {
+    const { manifest } = unit;
+    return manifest.runs === "background" && !runsPerCall(manifest)
+        ? { canChange: changesOf(unit, registry, findUnit).length > 0 }
+        : undefined;
 }
 
 /**

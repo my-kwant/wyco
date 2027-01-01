@@ -2,6 +2,7 @@ import { ApprovalDecisionSchema, ApprovalStageSchema, CallerChannelSchema } from
 import { catchError, concat, defer, map, of } from "rxjs";
 import { z } from "zod";
 import { SESSION_ENDED, UnitCallError, type UnitCallParams } from "../gate/calls.js";
+import { inWords } from "../problems.js";
 import { callStatus } from "./answers.js";
 import { newRoutes, type DaemonRoutes, type RouteContext } from "./context.js";
 
@@ -77,7 +78,7 @@ export function callRoutes({ gate, pages }: RouteContext): DaemonRoutes {
     routes.post("/requests/:id/decide", async (c) => {
         const parsed = DecideBodySchema.safeParse(await c.req.json());
         if (!parsed.success) {
-            return c.json({ error: parsed.error.message }, 400);
+            return c.json({ error: inWords(parsed.error) }, 400);
         }
         const { stage, decision, typed } = parsed.data;
         return c.json(await gate.decideRequest(c.req.param("id"), stage, decision, typed));
@@ -131,11 +132,11 @@ export function callRoutes({ gate, pages }: RouteContext): DaemonRoutes {
         return c.json({ ok: true });
     });
 
-    /** The user pressed something in a view that follows `control()`. */
+    /** The user pressed something in a view that waits with `takeControl()`. */
     routes.post("/sessions/:session_id/press", async (c) => {
         const parsed = PressSchema.safeParse(await c.req.json());
         if (!parsed.success) {
-            return c.json({ error: parsed.error.message }, 400);
+            return c.json({ error: inWords(parsed.error) }, 400);
         }
         gate.calls.pressIn(c.req.param("session_id"), parsed.data);
         return c.json({ ok: true });
@@ -148,7 +149,7 @@ export function callRoutes({ gate, pages }: RouteContext): DaemonRoutes {
     routes.post("/invoke/unit/stream", async (c) => {
         const parsed = UnitStreamBodySchema.safeParse(await c.req.json());
         if (!parsed.success) {
-            return c.json({ error: parsed.error.message }, 400);
+            return c.json({ error: inWords(parsed.error) }, 400);
         }
         const { stream_id: streamId, ...call } = parsed.data;
         const page = pages.ofSession(call.session_id);
@@ -180,7 +181,7 @@ export function callRoutes({ gate, pages }: RouteContext): DaemonRoutes {
     routes.post("/invoke/agent", async (c) => {
         const parsed = AgentInvokeBodySchema.safeParse(await c.req.json());
         if (!parsed.success) {
-            return c.json({ error: parsed.error.message }, 400);
+            return c.json({ error: inWords(parsed.error) }, 400);
         }
         const b = parsed.data;
         const result = await gate.calls.invokeAsAgent({
@@ -197,7 +198,7 @@ export function callRoutes({ gate, pages }: RouteContext): DaemonRoutes {
     routes.post("/invoke/unit", async (c) => {
         const parsed = UnitInvokeBodySchema.safeParse(await c.req.json());
         if (!parsed.success) {
-            return c.json({ error: parsed.error.message }, 400);
+            return c.json({ error: inWords(parsed.error) }, 400);
         }
         const result = await gate.calls.invokeAsUnit({ ...unitCall(parsed.data), left: c.req.raw.signal });
         return c.json(result, callStatus(result.status, 403));

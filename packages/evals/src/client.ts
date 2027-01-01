@@ -27,6 +27,16 @@ export interface ModelServer {
 /** The model couldn't be reached, or wasn't ready. That says nothing about how well it does. */
 export class ModelAwayError extends Error {}
 
+/** The model was there, but couldn't go on. `messages` is all that it was sent, so that one can see why. */
+export class EndedEarlyError extends Error {
+    constructor(
+        cause: unknown,
+        readonly messages: ChatMessage[],
+    ) {
+        super(cause instanceof Error ? cause.message : String(cause), { cause });
+    }
+}
+
 /** What a proxy answers while there is no model behind it. */
 const AWAY = [502, 503, 504];
 

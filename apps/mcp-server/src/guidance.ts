@@ -8,29 +8,29 @@
  * saying so. Answers are not cut, so anything longer belongs in a guide.
  */
 import type { UnitManifest } from "@wyco/core";
-import { DEFAULT_TILE_SPAN, WORKSPACE_COLUMNS, runsPerCall } from "@wyco/core/shell";
+import { runsPerCall } from "@wyco/core/shell";
 import { viewGuide } from "@wyco/core/view";
 
 export const MAX_DESCRIPTION_LENGTH = 2048;
 
-/** Some clients go by these characters alone, so the first paragraph has to be enough. */
+/** Some clients go by these characters alone, so the first paragraph has to be enough. It can get this long. */
 export const MAX_SUMMARY_LENGTH = 512;
 
 const SUMMARY = `wyco lets you build small apps that run on the user's computer and use private data without showing it to you. Build one when the user wants something to look at, use or leave running, or an answer from \`sensitive\` data. For other answers, call the capability. Steps: wyco.list_units (extend one that fits), wyco.catalogue, wyco.plan_units, wyco.submit_source. The user approves it in the Trusted Shell.`;
 
 const UNITS = `An app is made of units. A unit is one piece of code with a list of what it may use, and runs in one of two places:
 - \`screen\`: a React view that the user sees. It can use capabilities and background units, and show input that you give it. It runs only while it is open.
-- \`background\`: an RxJS program without a screen. It can send values to the units that use it, and messages to the user's inbox with \`core.notify\`. It runs while a view uses it. To go on without a view, it has to be switched on: by the user, or by you with wyco.switch_unit. If it takes an input or gives a single answer, it runs once for each call instead, like a function.
+- \`background\`: an RxJS program without a screen. It can send values to the units that use it, and messages to the user's inbox with \`core.notify\`. It runs while a view uses it, unless it changes something, like a mode: then views only see if it is on and what it sends, and can start it with a button. To run without a view, it has to be switched on: by the user, or by you with wyco.switch_unit. If it takes an input or gives a single answer, it runs once for each call instead.
 
 Use no more than the job needs:
-- Data you already have, such as a comparison or a calculator: a view with an input, which uses nothing.
+- Data you already have, such as a comparison: a view with an input, which uses nothing.
 - Live data or controls that matter while the user looks: a view that uses capabilities.
 - The same work for different things, or in several views: a background unit with an input.
-- Something to start by asking you, such as a mode for the light: a background unit for each mode, without an input.
-- Alerts, or history from before the view was opened: a background unit, and a view that uses it. Plan and submit them together, and the user approves both with one click.
-Units cannot save data yet: a view forgets everything when it closes, and a background unit when it stops. Say so if the user needs more.
+- Something to start by asking you, such as a mode for the light: a background unit for each mode, without an input. What it changes goes back once it ends.
+- Alerts, or history from before the view was opened: a background unit, and a view that uses it. Plan and submit both together, for one approval.
+Units cannot save data yet, and forget everything when they stop. Say so if the user needs more.
 
-The Trusted Shell has a list of all units on the left, a workspace in the middle and an inbox on the right. Each view is one tile in the workspace, beside others and at first ${DEFAULT_TILE_SPAN} of its ${WORKSPACE_COLUMNS} columns wide. Design a compact panel, not a web page.`;
+Each view is a tile in the Trusted Shell: a compact panel, not a web page.`;
 
 /**
  * Without the names, an agent asked for a market terminal cannot know that wyco has market data
@@ -56,18 +56,18 @@ export function instructionsFor(sources: string[]): string {
     return `${SUMMARY}${connectedSources(sources)}\n\n${UNITS}`;
 }
 
-export const PLAN_UNITS_DESCRIPTION = `Submit the manifests of one or more units that belong together. Answers for each unit with type \`declarations\` and a \`guide\`. Read both before you write source.
+export const PLAN_UNITS_DESCRIPTION = `Submit the manifests of one or more units that belong together. Answers with type \`declarations\` for each unit and a \`guide\`. Read both before you write source.
 
 units: { "<unit id>": { purpose, runs, uses, input?, output? } }, and no other keys.
 - The ID has letters, digits, '_' and '-', and no dot. It is also the title: "hot-shares" is shown as "Hot shares".
 - purpose is what the user reads when they approve.
 - runs: 'screen' for a React view, 'background' for an RxJS program.
-- uses: all that its code calls, as { "<capability or unit id>": { tier, confirm?, max_calls_per_minute?, input_constraints? } }. Use {} for nothing.
+- uses: all that its code calls, by ID. A capability: { tier, confirm?, max_calls_per_minute?, input_constraints? }. Another unit: {} to follow it, or { start: true } if your code also starts and stops one that changes something, such as a mode, with a button.
 - input: the JSON Schema of an object. For a view, what you open it with. For a background unit, what the unit that uses it passes, such as { symbol }: each call then has a run of its own.
 - output: only with 'background', and needed if a unit uses it: { shape, schema }. shape is 'stream', or 'request' for one answer to each call. schema is the JSON Schema of one value it sends, with additionalProperties: false.
 
 In uses:
-- tier: the narrowest one with the fields you need. Leave it out for a unit.
+- tier: the narrowest one with the fields you need.
 - A view needs no access to what it only gets through a background unit.
 - input_constraints: a JSON Schema for the whole input, such as { properties: { targetTempC: { maximum: 60 } } }. Fields you leave out stay as they are.
 - confirm: 'per_invocation' or 'typed_confirm', to ask the user where wyco would not.
@@ -108,8 +108,23 @@ const SHARED_GUIDE = [
 ];
 
 /** For those that have one run, and change something that only one app at a time may change. */
-const MODE_GUIDE =
-    "Once the user has approved it, it stays off until you switch it on with wyco.switch_unit, or they do. It then gets the device at once, so don't switch off another one first. You start with what that one left, so set all that your mode needs, also the brightness. What you change goes back to how it was once your program ends. So one that sets the light for a while, such as a mode, goes on until it is switched off: `export default () => concat(defer(() => scene({ name: \"focus\" })).pipe(retry({ delay: 5000 })), NEVER)`. One that changes it again and again ends with the first change that is refused, unless you catch the error of each: `concatMap((to) => color(to).catch(() => undefined))`.";
+function modeGuide({ output }: UnitManifest): string[] {
+    const change = "defer(() => scene({ name: \"focus\" })).pipe(retry({ delay: 5000 })";
+    const once = output
+        ? `concat(of({ on: true }), ${change}, ignoreElements()), NEVER)`
+        : `concat(${change}), NEVER)`;
+    return [
+        "When it is switched on, it gets the device at once, so don't switch off another one first. Set all that it needs, also the brightness, because it starts with what the other one left. Don't put anything back: wyco does that once your program ends.",
+        `So a program that sets the device only once must not end after that: \`export default () => ${once}\`.`,
+        "One that changes it again and again ends with the first change that is refused, unless you catch the error of each: `concatMap((to) => color(to).catch(() => undefined))`.",
+        ...(output
+            ? [
+                  "Send a value as soon as you start, before the first change, so that views show that it is on. They can't tell whose turn it is, so if they should show that too, send along what inControl() says.",
+              ]
+            : []),
+        "takeControl() is for one that runs for long and needs the device only at times, such as during a build. Follow it only for that time: `running$.pipe(switchMap((running) => running ? takeControl().pipe(switchMap((mine) => (mine ? pattern$ : NEVER))) : EMPTY))`. It sends false until you have the device. Others don't need it.",
+    ];
+}
 
 /** For those that run for each call. */
 function perCallGuide({ input, output }: UnitManifest): string[] {
@@ -128,29 +143,92 @@ const NOTIFY_GUIDE =
     "notify({ level, message }) from @wyco/core puts a message in the user's inbox, at most 30 a minute. Call it when something changes, such as a limit being passed, and not for every reading.";
 
 /** For units that change something that only one app at a time may change, such as a light. */
-const DEVICE_GUIDE = [
-    "Only one app at a time can change this device. You get it with your first change, and have it until you end. While it isn't your turn, each change fails with NOT_IN_CONTROL. The user decides who is next, and wyco asks them if needed. So catch that error, go on without the device, and simply make the next change when it is due. What the user presses in a view always works.",
-    "Most units need nothing else. Use control() if you run for long and need the device only at times, such as while a build runs. It sends true while it is your turn, and once you unsubscribe, the device goes back to how it was: `control().pipe(switchMap((mine) => (mine ? pattern$ : NEVER)))`.",
-];
+const DEVICE_GUIDE =
+    "Only one app at a time can change this device. You get it with your first change, and have it until you end. While another app has it, each change fails with NOT_IN_CONTROL. Catch that, go on, and simply make the next change when it is due: wyco asks the user if needed.";
+
+/** For views that do so. */
+const DEVICE_VIEW_GUIDE =
+    "What the user presses always works, but another app can change the device later. So to mark which button is on, keep the name of the one that was pressed, and show it only while you are in control: `const isOn = pressed === name && mine`, with `mine` from inControl(). Comparing with the colour that you read is wrong as soon as another app changes it, because nothing tells you to read it again.";
 
 /** For units that use others. */
 const USES_UNITS_GUIDE = [
     "Each unit that you use is a function in @wyco/units, such as hotShares(), and returns an Observable. It first repeats up to 100 earlier values, and does so again after a lost connection. Show the latest value instead of collecting them.",
     "The other unit starts when you subscribe, unless it already runs. Until its first value arrives, say that it is starting.",
+    "One that changes something, such as a mode for the light, doesn't start with that: gamingMode() only reads. It sends null while the mode is off, and its values while it is on, wherever it was started. Show just that, and don't work it out from the light, which other apps set too.",
     "One that takes an input or has `@shape request` has nothing to repeat: each subscription starts a run of its own, such as quotes({ symbol }). Unsubscribe to end it. A view can have 20 such runs at once, so give a unit a list instead of calling it for each item of a long one.",
 ];
 
-/** How to write the code of a unit. Goes with its type declarations, which say what it can change. */
-export function guideFor(manifest: UnitManifest, declarations = ""): string[] {
+/** For views that may start a unit that changes something. The button covers all that can happen, so agents need not work that out. */
+const SWITCH_GUIDE = `gamingMode.start() runs the mode for as long as you are subscribed. That can interrupt another app, so do it when the user presses something, and not when your view opens. Use this for a button, and adapt only the texts:
+\`\`\`
+const [isOn, setIsOn] = useState(false);
+const [wanted, setWanted] = useState(false);
+useEffect(() => {
+    const reading = gamingMode().subscribe((sent) => setIsOn(sent !== null));
+    return () => reading.unsubscribe();
+}, []);
+useEffect(() => {
+    if (wanted) {
+        const stop = () => setWanted(false);
+        const run = gamingMode.start().subscribe({ error: stop, complete: stop });
+        return () => run.unsubscribe();
+    }
+}, [wanted]);
+
+<button onClick={() => setWanted(!wanted && !isOn)}>{isOn ? "Gaming is on" : "Gaming is off"}</button>
+{isOn && !wanted && <p>It was switched on elsewhere. Switch it off in the list on the left.</p>}
+\`\`\``;
+
+/** For programs that may start another one that changes something. */
+const STARTS_UNITS_GUIDE =
+    "gamingMode.start() runs the mode for as long as you are subscribed. That can interrupt another app, so subscribe only for as long as you need it.";
+
+/** A planned unit, with the types of all that its code can use. */
+export interface DeclaredUnit {
+    manifest: UnitManifest;
+    /** Missing if nothing could be worked out. */
+    declarations?: string | null;
+}
+
+/** How to write the code of a unit. Its declarations say whether it can change a device. */
+export function guideFor({ manifest, declarations }: DeclaredUnit): string[] {
     const used = Object.keys(manifest.uses);
     const usesUnits = used.some((id) => !id.includes("."));
-    const changesDevice = declarations.includes("export function control()");
+    const startsUnits = Object.values(manifest.uses).some(({ start }) => start);
+    const changesDevice = declarations?.includes("export function takeControl()") ?? false;
     const background = runsPerCall(manifest) ? perCallGuide(manifest) : SHARED_GUIDE;
     return [
         ...(manifest.runs === "screen" ? viewGuide() : background),
         ...(manifest.uses["core.notify"] ? [NOTIFY_GUIDE] : []),
-        ...(changesDevice ? DEVICE_GUIDE : []),
-        ...(changesDevice && manifest.runs === "background" && !runsPerCall(manifest) ? [MODE_GUIDE] : []),
+        ...(changesDevice ? [DEVICE_GUIDE] : []),
+        ...(changesDevice && manifest.runs === "screen" ? [DEVICE_VIEW_GUIDE] : []),
+        ...(changesDevice && manifest.runs === "background" && !runsPerCall(manifest) ? modeGuide(manifest) : []),
         ...(usesUnits ? USES_UNITS_GUIDE : []),
+        ...(startsUnits ? [manifest.runs === "screen" ? SWITCH_GUIDE : STARTS_UNITS_GUIDE] : []),
     ];
+}
+
+/** Rules that are for the same units. */
+export interface GuidePart {
+    units: string[];
+    rules: string[];
+}
+
+/** The same for units that are planned together, with each rule only once. */
+export function guideForAll(planned: Readonly<Record<string, DeclaredUnit>>): GuidePart[] {
+    const unitsOf = new Map<string, string[]>();
+    for (const [id, unit] of Object.entries(planned)) {
+        for (const rule of guideFor(unit)) {
+            unitsOf.set(rule, [...(unitsOf.get(rule) ?? []), id]);
+        }
+    }
+
+    const parts = new Map<string, GuidePart>();
+    for (const [rule, units] of unitsOf) {
+        const key = units.join(" ");
+        const part = parts.get(key) ?? { units, rules: [] };
+        part.rules.push(rule);
+        parts.set(key, part);
+    }
+    return [...parts.values()];
 }

@@ -297,7 +297,7 @@ A saved file, a light strip and a font pack have something in common: several ap
 
 ### Control
 
-**Built** on 2026-12-30, and changed the day after, when the user had tried it. This is the plan as it was. [Control of a device, built](#control-of-a-device-built) says how it is now: the first app has the light and not the newest, wyco asks the user, and no unit lists `lighting.control`.
+**Built** on 2026-12-30, and changed the day after, when the user had tried it. This is the plan as it was. [Control of a device, built](#control-of-a-device-built) says how it is now: the first app has the light and not the newest, wyco asks the user, and no unit lists `lighting.control`. What was `control()` is `takeControl()` since [reading and starting](#reading-and-starting-built) are separate.
 
 What was missing is control for a while, over many calls. Two apps that each send a pattern to the light overwrite each other every second, for as long as both run. The lighting source stops its own moving scenes when another command arrives, but it can't stop an app. It gets the name of the tool and the input, and never hears who calls. Only wyco knows both sides, so wyco has to keep track.
 
@@ -699,7 +699,7 @@ Built on 2026-12-29, as [planned](#step-2-planned). A view and a program are two
 * **Units that change together are checked together.** Each one is built against the new versions of the others. If one fails, nothing changes for any of them.
 * **A changed program can mean a new version of its users.** If they would pause because of it, wyco builds them again to fit what the program sends now. If their code doesn't fit any more, the agent hears that, and has to send all of them together.
 * **No circles.** wyco refuses units that use each other, however many are in between. Two updates that wait can form a circle together, so it checks again at approval.
-* **A program goes on for a few seconds** after its last user has left. Otherwise reloading a view would start it from nothing.
+* **A program goes on for a few seconds** after its last user has left. Otherwise reloading a view would start it from nothing. One that changes something stops at once if the view itself lets go of it, as when the user presses "off".
 
 * **Code belongs in a field of its own.** At first, an agent sent the code of all units inside one object. There, every quote and line break in the code has to be escaped, and the test model lost track: 35 of 100 submissions arrived broken. Now the code is a plain field of `submit_source` again, and only other units that change with it are nested, in `with`. None of 53 arrived broken.
 
@@ -938,8 +938,8 @@ A permit never lets an app do more than its approval says. So the manifest and t
 
 * **The rules are in one class,** `DeviceControl` in `gate/control.ts`. It knows nothing about lights. Every call that changes a device asks it, in `start` of `calls.ts`, like the other checks there. What the user decided for longer is in `device-choices.ts`, and outlasts a restart.
 * **A source takes part with `control({ device, state, save, restore })`** from the SDK. It names the device and says how to save and restore it. wyco saves it before the first change of a run, and that change waits until this is done.
-* **`control()` is there for code that wants more.** It sends true and false. A program that watches builds all day can give the light back after each one, instead of at its own end. Nobody has to use it, and it is part of no approval.
-* **Only the shell can say that the user pressed something.** Each view's page reports it on a port that the code of the unit can't reach, and the browser marks a press that a script made up. wyco hears that there was one and how long ago, and not which key. A press counts for 5 seconds, because a view may need a moment, and may send several commands. A view that waits with `control()` makes no call when the user presses something in it, so the page tells wyco about that press by itself.
+* **`takeControl()` is there for code that wants more.** It was called `control()` until [reading and starting](#reading-and-starting-built) were separated. It sends true and false. A program that watches builds all day can give the light back after each one, instead of at its own end. Nobody has to use it, and it is part of no approval.
+* **Only the shell can say that the user pressed something.** Each view's page reports it on a port that the code of the unit can't reach, and the browser marks a press that a script made up. wyco hears that there was one and how long ago, and not which key. A press counts for 5 seconds, because a view may need a moment, and may send several commands. A view that waits with `takeControl()` makes no call when the user presses something in it, so the page tells wyco about that press by itself.
 * **A press can also start a program.** If a view begins to use one after a press, that program gets the light. Once the view is done with it, the light goes back to what the user had set before.
 
 **What the plan didn't say**
@@ -1002,6 +1002,69 @@ Built on 2026-12-31, as the first part of [administrative mode](#administrative-
 **Tried** with a made-up light: game mode, focus, game mode, focus, and then both switched off again. The light followed each time, and was as before at the end. Each of 36 rules was taken out on purpose. At first no test failed for seven of them. Two were not needed and are gone, and the others have a test now.
 
 **Left for later:** the character and its hat, a list at the end of what an agent started, schedules, and a switch for each agent.
+
+## Reading and starting, built
+
+Built on 2026-12-31, after the user had used the light with real apps for a day.
+
+**What was missing**
+
+* **Looking changed something.** Boiler room shows what Gaming mode sends. To do that it used the program, and using it meant running it. So opening a view took the light.
+* **An app didn't hear that it had lost the light.** A view said "Party is on", because the user had pressed that there, while another app had the light.
+
+The user's idea was that an agent declares whether an app reads or writes: reading never has to wait for anyone, and writing stays as it is.
+
+**How it is now**
+
+| In `uses` | Following the program | `.start()` |
+| --- | --- | --- |
+| A program that changes nothing | Starts it, as before | Not there |
+| One that can change something | Only reads it, and sends `null` while it is off | Not there |
+| The same, with `"start": true` | Only reads it, and sends `null` while it is off | Runs it |
+
+* **Reading leaves no trace.** It doesn't start the program, keep it running, lend it the light or ask the user anything.
+* **Declaring isn't claiming.** With `start: true` an app may start the program. The light is asked for at the first change, as before.
+* **The approval says what starting sets off,** also if the program only does it through another one.
+* **`inControl()` is for every app that writes.** It says whether it is this app's turn, and never asks for it. `takeControl()` is what `control()` was, for the few programs that need the light only at times. One name for both would have hidden that one of them asks.
+* **wyco works out what can change something,** from all that the program calls, runs and starts. Nobody declares it, so an agent can't get it wrong.
+* **An agent's call reads as well.** It hears `NOT_RUNNING` if such a program is off. Only `wyco.switch_unit` starts one, and that asks the user.
+
+**What the plan didn't say**
+
+* **Apps that counted on the old way pause.** Following a program that can change something used to start it, and their code still expects that. They pause until an update says which of the two they want. The same happens if a program changes nothing at first, and an update of it does.
+* **A program that ends by itself is off,** also if it crashed. Its last value used to stay, and would have looked as if it still ran.
+* **A program without `start` can still be read on purpose.** `"start": false` works for one that changes nothing, for a view that should show it without keeping it running.
+
+**Tried** with a made-up light: a mode, an app that only shows it, one that starts it with a lever, and one that sets the light itself. Opening the first two changed nothing. The lever took the light, and the third app said at once that it waits for its turn. With apps from before, the mode went on and the app that used to start it paused. Each of 24 rules was taken out on purpose. At first no test failed for four of them. One was not needed and is gone, and the others have a test now.
+
+**Left for later:** an app that reads what a mode sends still can't tell whose turn the light is, unless the mode says so itself. Agents are told to put it into what the mode sends.
+
+### What agents make of the light
+
+Measured on 2026-12-31 with the local model. It got six requests, five times each, with a made-up light. What it built was then used: buttons were pressed, a build started and ended, and another app took the light. `eval:light` repeats this.
+
+| Works as the user expects | Before | After |
+| --- | --- | --- |
+| Focus mode, one look of the light | 5 of 5 | 5 of 5 |
+| Party mode, which changes it every second | 5 of 5 | 5 of 5 |
+| Gaming mode, and a panel with a button for it | 2 of 5 | 4 of 5 |
+| A panel with three colours, which says which one is on | 1 of 5 | 3 of 5 |
+| A panel that shows whether gaming mode is on | 2 of 5 | 5 of 5 |
+| Blinking while a build runs | 2 of 5 | 4 of 5 |
+| **All** | **17 of 30** | **26 of 30** |
+| Runs in which wyco refused a plan or code | 21 | 8 |
+| Runs that broke off | 1 | 0 |
+
+"Before" had the same wyco, but the texts for agents as they were after reading and starting were separated.
+
+* **More rules didn't help, and better places did.** A first round changed the rules in the guide, and 18 of 28 worked. The agents had read that they should follow `inControl()`, and compared colours all the same, because the type of `state()` suggested it. Once the types said what other apps can change, most got it right.
+* **Some of it was wrong, and not hard.** wyco still said that showing a mode starts it. The example of a mode didn't compile if the mode sends anything. Agents lost more time over these than over the light.
+* **A whole example beats half a rule.** For a button that starts and stops a mode, agents worked out every special case on their own, with up to 49,000 characters of thinking. Now the guide has the whole button, and a test uses it as it is there.
+* **One answer of wyco was 230,000 characters long.** An agent had sent the code of a second app as text, and got an error for each character. Two to three of 30 runs ended that way in the rounds between. Only one was caught with its answer, so the others may have had another cause.
+
+**Still open:** two of five panels with three colours don't hear that another app took the light. It may be better if `state()` sent the new state by itself whenever wyco changes the light. Then the obvious code would be right.
+
+**The privacy tasks again,** three times each: no private data reached the model, and 28 of 33 requests were done, against 50 of 55 before. Three of the five that failed are "subscriptions" and a view opened without its input, which are old problems. In the other two the morning brief had the number of unread mails and not the mails. That is too few to say whether anything got a little worse.
 
 ## After the switch: `asks_when` replaces `effect`
 

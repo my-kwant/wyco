@@ -155,7 +155,7 @@ To run one without a terminal or an agent session, start it as a service (needs 
 WYCO_EVAL_RUNS=5 pnpm --filter @wyco/evals eval:background privacy
 ```
 
-The others are `authoring` (which is `pnpm eval`), `views`, `manifests`, `manifest-checks` and `edits`. Progress is in `results/privacy.log`. Logging out or restarting the computer still ends it, and then the same command goes on.
+The others are `authoring` (which is `pnpm eval`), `views`, `manifests`, `manifest-checks`, `edits` and `light`. Progress is in `results/privacy.log`. Logging out or restarting the computer still ends it, and then the same command goes on.
 
 To compare views written with and without Recharts and Tailwind, using wyco's own compiler and render check:
 
@@ -184,6 +184,14 @@ WYCO_EVAL_RUNS=5 pnpm --filter @wyco/evals eval:privacy
 ```
 
 `WYCO_EVAL_READS=allowed` keeps nothing from the model, to see what it would read. Compare with [the last measurement](docs/remodel.md#the-privacy-tasks-after-step-2).
+
+To see whether apps that change a light begin and end when they should, and get along with another app that wants it too, with a made-up light (needs Chrome and Deno):
+
+```sh
+WYCO_EVAL_RUNS=5 pnpm --filter @wyco/evals eval:light
+```
+
+A scripted user opens what the model made, presses its buttons, lets another app take the light and give it back, and switches modes off. The [six requests](packages/evals/src/light/tasks.ts) say what has to be true after each step.
 
 ## Running the Demo
 
@@ -341,7 +349,8 @@ An app is made of **units**. Each is one piece of code with a manifest that list
 }
 ```
 
-- `runs: "screen"` is a React view. `runs: "background"` is an RxJS program, which runs while a view uses it, or for as long as you switch it on.
+- `runs: "screen"` is a React view. `runs: "background"` is an RxJS program, which runs while a view uses it, or for as long as you switch it on. One that changes something, such as a mode for the light, doesn't start just because a view shows it: you switch it on, or an app does that you allowed to start it.
+- **Showing a program that changes something doesn't start it.** A view reads what such a program sends while it runs, and hears when it is off. To start it as well, the view needs `"start": true` next to the program in `uses`, and the approval tells you what that can change.
 - **A background unit can take an input,** such as `quotes({ symbol })`. Then it runs once for each call, like a function, and stops when the caller has what it wanted. If wyco has to ask you about something it does, the question appears in the view that it runs for.
 - **A unit uses another one like any capability.** `nas-overview` calls `hotShares()` from `@wyco/units`, and a second view can use the same program without your approving that again.
 - **Messages to your inbox** need `core.notify` in a unit's list, like any other access.
@@ -350,7 +359,7 @@ An app is made of **units**. Each is one piece of code with a manifest that list
 - **An agent can switch a background unit on and off,** with `wyco.switch_unit`. So you can ask for a mode, such as one that shows the load of your computer on the light while you play. wyco asks you each time, unless you choose "Let agents start apps" at the bottom left of the shell: for 15 minutes, 1 hour, or until wyco stops. That saves only this question, and all else still asks.
 - Units that need each other are approved with one click. If something a unit uses changes or is removed, the unit pauses.
 
-Agents are told what a unit can be, and where it appears, when they connect. Once a plan is accepted, `wyco.plan_units` answers with a `guide` for each unit, and `wyco.get_unit` does the same for an existing one. The rules for views are in [`packages/core/src/view.ts`](packages/core/src/view.ts), and everything else is in [`apps/mcp-server/src/guidance.ts`](apps/mcp-server/src/guidance.ts).
+Agents are told what a unit can be, and where it appears, when they connect. Once a plan is accepted, `wyco.plan_units` answers with a `guide` that has each rule once and says which units it is for, and `wyco.get_unit` sends the rules for an existing one. The rules for views are in [`packages/core/src/view.ts`](packages/core/src/view.ts), and everything else is in [`apps/mcp-server/src/guidance.ts`](apps/mcp-server/src/guidance.ts).
 
 ### Writing Views
 

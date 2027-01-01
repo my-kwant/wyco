@@ -3,7 +3,9 @@ import { confirmationMode } from "@wyco/core/shell";
 import type { Context } from "hono";
 import { z } from "zod";
 import type { UnitCall } from "../gate/access.js";
+import type { CapabilityUse } from "../gate/environments.js";
 import type { UnitRecord } from "../gate/gate.js";
+import { inWords } from "../problems.js";
 import { strictestEffect } from "../sources/registry.js";
 import { codeInUse } from "../units/code.js";
 import type { RunnableRevision } from "../units/slots.js";
@@ -88,18 +90,26 @@ function whyPaused({ slot, waiting }: UnitRecord): { status: string; message: st
 
 /**
  * What the shell shows of all that a unit uses, as it is enforced. The wording is in the catalogue. A unit
- * that runs for a call does what it does for its caller, so that is part of what the caller gets.
+ * that runs for a call does what it does for its caller, so that is part of what the caller gets. `starts` is
+ * what can change in the programs that it may start.
  */
-function shownAccess(revision: RunnableRevision, calls: readonly UnitCall[], unasked: readonly AskReason[]) {
+function shownAccess(
+    revision: RunnableRevision,
+    calls: readonly UnitCall[],
+    starts: ReadonlyMap<string, readonly CapabilityUse[]>,
+    unasked: readonly AskReason[],
+) {
     const used = calls.filter(({ through, use }) => use.id === through);
-    return used.map(({ use: { id, shape, tier, shows, output_schema } }) => {
+    return used.map(({ use: { id, shape, tier, start, shows, output_schema } }) => {
         const made = calls.filter(({ through }) => through === id);
+        const changes = starts.get(id) ?? [];
         const labels = [...new Set(made.flatMap(({ use }) => use.labels))];
-        const effect = made.map(({ use }) => use.effect).reduce(strictestEffect);
+        const effect = [...made.map(({ use }) => use), ...changes].map((use) => use.effect).reduce(strictestEffect);
         const reasons = [...new Set(made.flatMap((call) => call.reasons))];
         const asked = reasons.filter((reason) => !unasked.includes(reason));
         const asks = confirmationMode(asked, revision.manifest.uses[id]?.confirm);
-        return { id, shape, labels, effect, tier, shows, output_schema, reasons, asks };
+        const starting = start === undefined ? {} : { start, changes: changes.map((use) => use.id) };
+        return { id, shape, labels, effect, tier, ...starting, shows, output_schema, reasons, asks };
     });
 }
 
@@ -136,8 +146,12 @@ export function unitRoutes({
                 /** What is in force now, so the shell can show what an update changes. */
                 approved_manifest: active?.manifest ?? null,
                 /** What each capability of the shown version means. Empty while that is a plan. */
-                access: shown ? shownAccess(shown, gate.callsProposed(shown), unaskedInShown) : [],
-                approved_access: active ? shownAccess(active, gate.callsInUse(active), unasked) : null,
+                access: shown
+                    ? shownAccess(shown, gate.callsProposed(shown), gate.startsProposed(shown), unaskedInShown)
+                    : [],
+                approved_access: active
+                    ? shownAccess(active, gate.callsInUse(active), gate.startsInUse(active), unasked)
+                    : null,
                 /** What the user no longer wants to be asked about, for the same two. */
                 unasked: unaskedInShown,
                 approved_unasked: unasked,
@@ -183,7 +197,7 @@ export function unitRoutes({
     routes.post("/units/source", async (c) => {
         const parsed = SourcesSchema.safeParse(await c.req.json());
         if (!parsed.success) {
-            return c.json({ error: parsed.error.message }, 400);
+            return c.json({ error: inWords(parsed.error) }, 400);
         }
         const { units, session_id: name } = parsed.data;
         const unknown = Object.keys(units).find((id) => !gate.getUnit(id));
@@ -203,7 +217,7 @@ export function unitRoutes({
         }
         const parsed = TrialSchema.safeParse(await c.req.json());
         if (!parsed.success) {
-            return c.json({ error: parsed.error.message }, 400);
+            return c.json({ error: inWords(parsed.error) }, 400);
         }
         const answer = await submissions.tryView(unitId, parsed.data);
         return c.json(answer, answer.ok ? 200 : 400);
@@ -217,7 +231,7 @@ export function unitRoutes({
         }
         const parsed = ApprovedSchema.safeParse(await c.req.json());
         if (!parsed.success) {
-            return c.json({ error: parsed.error.message }, 400);
+            return c.json({ error: inWords(parsed.error) }, 400);
         }
         const { digest, unasked } = parsed.data;
         return c.json({ decisions: gate.approveUnit(unitId, digest, unasked) });
@@ -230,7 +244,7 @@ export function unitRoutes({
         }
         const parsed = DisplayedSchema.safeParse(await c.req.json());
         if (!parsed.success) {
-            return c.json({ error: parsed.error.message }, 400);
+            return c.json({ error: inWords(parsed.error) }, 400);
         }
         return c.json({ decisions: gate.declineUpdate(unitId, parsed.data.digest) });
     });
@@ -243,7 +257,7 @@ export function unitRoutes({
         }
         const parsed = QuestionsSchema.safeParse(await c.req.json());
         if (!parsed.success) {
-            return c.json({ error: parsed.error.message }, 400);
+            return c.json({ error: inWords(parsed.error) }, 400);
         }
         const { unasked, installation_id: shown } = parsed.data;
         if (shown !== gate.installationId(unitId)) {
@@ -305,7 +319,7 @@ export function unitRoutes({
         }
         const parsed = OpenSchema.safeParse(await c.req.json().catch(() => ({})));
         if (!parsed.success) {
-            return c.json({ error: parsed.error.message }, 400);
+            return c.json({ error: inWords(parsed.error) }, 400);
         }
         const { input, session_id: name } = parsed.data;
 
@@ -367,7 +381,7 @@ export function unitRoutes({
     routes.post("/units/:id/switch", async (c) => {
         const parsed = SwitchSchema.safeParse(await c.req.json());
         if (!parsed.success) {
-            return c.json({ error: parsed.error.message }, 400);
+            return c.json({ error: inWords(parsed.error) }, 400);
         }
         const { on, purpose, session_id: actorId } = parsed.data;
         const result = gate.switching.request({ unitId: c.req.param("id"), on, purpose, actorId });

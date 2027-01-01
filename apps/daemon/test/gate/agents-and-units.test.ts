@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
 import type { CapabilityDescriptor, UnitManifest } from "@wyco/core";
 import { NEVER, Observable, Subject, defer, of, throwError } from "rxjs";
-import { DaemonAuth, WycoGate, createDaemonApp } from "../../dist/exports.js";
-import { TEXT, install, program, submit, view, type Uses } from "../helpers.ts";
+import { DaemonAuth, WycoGate, createDaemonApp, type UnitRunner } from "../../dist/exports.js";
+import { TEXT, install, program, runner, submit, view, type Uses } from "../helpers.ts";
 
 const OFFERS = {
     "bank.read": { labels: ["sensitive"] },
@@ -51,12 +51,12 @@ function setup() {
     /** What stands in for the code of each unit, and the inputs that it was started with. */
     const programs: Record<string, Observable<unknown>> = {};
     const started: Array<[unitId: string, input: unknown]> = [];
-    gate.runUnitsWith((unitId, input) =>
+    const run: UnitRunner["run"] = (unitId, input) =>
         defer(() => {
             started.push([unitId, input]);
             return programs[unitId] ?? of({ text: "answer" });
-        }),
-    );
+        });
+    gate.runUnitsWith(runner(run, (unitId) => programs[unitId] ?? of(null)));
 
     const post = async (route: string, body: object = {}) => {
         const headers = { "Content-Type": "application/json", Authorization: `Bearer ${auth.agentToken}` };
@@ -100,7 +100,7 @@ describe("An agent that calls a unit", () => {
         ["send something", { "web.search": {} }, "per_invocation", ["external"]],
         // By a unit that it starts
         ["change something through another unit", { inner: {} }, "per_invocation", []],
-        ["change something through one that all share", { shared: {} }, "per_invocation", []],
+        ["change something through one that all share", { shared: { start: true } }, "per_invocation", []],
     ] satisfies Array<[string, Uses, string, string[]]>) {
         it(`asks the user once, with the input, before one runs that can ${what}`, async () => {
             const { gate, call, collect, asked, started } = setup();
@@ -151,13 +151,11 @@ describe("An agent that calls a unit", () => {
 
     it("is asked about one whose own questions the user switched off", async () => {
         const { gate, call, started } = setup();
-        install(gate, { wiper: program({ "home.wipe": {} }) });
-        assert.equal((await call("wiper", {})).code, "UNIT_ASKS");
+        install(gate, { uploads: program({ "bank.read": {}, "web.search": {} }) });
+        assert.equal((await call("uploads", {})).code, "UNIT_ASKS");
 
-        gate.setUnasked("wiper", ["destructive"]);
-        const { required_confirmation: required, request_id: id } = await call("wiper", {});
-        assert.equal(required, "typed_confirm");
-        await assert.rejects(gate.decideRequest(id, "confirmation", "approve"), /Type "wiper"/);
+        gate.setUnasked("uploads", ["sensitive"]);
+        assert.equal((await call("uploads", {})).required_confirmation, "per_invocation");
         assert.deepEqual(started, []);
     });
 

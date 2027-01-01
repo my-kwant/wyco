@@ -1,17 +1,22 @@
 import type { WycoMcpFrontend } from "@wyco/mcp-server";
-import type { ChatCompletionResult, ChatMessage, ToolSpec } from "../client.js";
+import { EndedEarlyError, ModelAwayError, type ChatCompletionResult, type ChatMessage, type ToolSpec } from "../client.js";
 
 /** Answers a conversation, with calls to these tools if it likes. */
 export type Model = (
     messages: ChatMessage[],
     tools: ToolSpec[],
-) => Promise<Pick<ChatCompletionResult, "content" | "toolCalls" | "completionTokens" | "promptTokens">>;
+) => Promise<
+    Pick<ChatCompletionResult, "content" | "toolCalls" | "completionTokens" | "promptTokens"> &
+        Partial<Pick<ChatCompletionResult, "reasoning">>
+>;
 
 /** What was said so far. */
 export interface Conversation {
     /** Everything the model was sent and wrote. */
     messages: ChatMessage[];
     replies: string[];
+    /** What the model thought before each step, if it says so. Shows what it puzzles over. */
+    thoughts: string[];
     steps: number;
     completionTokens: number;
     /** The longest prompt, which is also how much of the context was used. */
@@ -53,7 +58,7 @@ export async function startChat(
     const messages: ChatMessage[] = [
         { role: "system", content: `${CHAT_APP} Today is ${today}.\n\n# Connected servers\n\n## wyco\n${instructions}` },
     ];
-    const conversation: Conversation = { messages, replies: [], steps: 0, completionTokens: 0, promptTokens: 0 };
+    const conversation: Conversation = { messages, replies: [], thoughts: [], steps: 0, completionTokens: 0, promptTokens: 0 };
 
     const names = new Map<string, string>();
     const { tools } = await ask("tools/list");
@@ -73,11 +78,19 @@ export async function startChat(
         }
     };
 
+    const answerTo = async (said: ChatMessage[]) => {
+        try {
+            return await model(said, specs);
+        } catch (err) {
+            throw err instanceof ModelAwayError ? err : new EndedEarlyError(err, said);
+        }
+    };
     const send = async (request: string) => {
         messages.push({ role: "user", content: request });
         for (let step = 0; step < MAX_STEPS; step++) {
-            const { content, toolCalls, completionTokens, promptTokens } = await model(messages, specs);
+            const { content, toolCalls, reasoning, completionTokens, promptTokens } = await answerTo(messages);
             conversation.steps++;
+            conversation.thoughts.push(reasoning ?? "");
             conversation.completionTokens += completionTokens ?? 0;
             conversation.promptTokens = Math.max(conversation.promptTokens, promptTokens ?? 0);
             messages.push({ role: "assistant", content, ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}) });

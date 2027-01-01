@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it, type TestContext } from "node:test";
 import type { JsonSchema, UnitManifest } from "@wyco/core";
+import { startId } from "@wyco/core/shell";
 import { BehaviorSubject, type Observable } from "rxjs";
 import { ProgramRunner, SubmissionQueue, WorkerSupervisor, WycoGate, type Handover } from "../../dist/exports.js";
 import { connectLight, install, pressed, program, view } from "../helpers.ts";
@@ -31,8 +32,8 @@ export default () => combineLatest([load(), timer(0, 50)]).pipe(
 const BUILD = `
 import { map, of, switchMap } from "rxjs";
 import { runs } from "@wyco/ci";
-import { color, control } from "@wyco/lighting";
-const show = () => control().pipe(switchMap(async (mine) => {
+import { color, takeControl } from "@wyco/lighting";
+const show = () => takeControl().pipe(switchMap(async (mine) => {
     if (mine) await color({ to: "build" });
     return "running";
 }));
@@ -47,6 +48,14 @@ const FOCUS = `
 import { NEVER, concat, defer, retry } from "rxjs";
 import { color } from "@wyco/lighting";
 export default () => concat(defer(() => color({ to: "focus" })).pipe(retry({ delay: 50 })), NEVER);`;
+
+/** Shows the load during a build, and otherwise only says whether another app does. */
+const RELAY = `
+import { map, switchMap } from "rxjs";
+import { runs } from "@wyco/ci";
+import { cpu } from "@wyco/units";
+const others = () => cpu().pipe(map((value) => ({ text: value === null ? "nobody" : "somebody" })));
+export default () => runs().pipe(switchMap((state) => (state === "running" ? cpu.start() : others())));`;
 
 /** wyco with both programs, and a view that uses them and sets the light when the user presses something. */
 async function setup(t: TestContext) {
@@ -82,6 +91,7 @@ async function setup(t: TestContext) {
         cpu: program({ ...LIGHT, "host.load": {} }),
         build: program({ ...LIGHT, "ci.runs": {} }),
         focus: program(LIGHT, { output: undefined }),
+        relay: program({ cpu: { start: true }, "ci.runs": {} }),
     };
     const submit = async (sources: Record<string, string>) => {
         const units = Object.fromEntries(Object.keys(sources).map((id) => [id, manifests[id]!]));
@@ -96,21 +106,25 @@ async function setup(t: TestContext) {
         }
     };
     await submit({ cpu: CPU(), build: BUILD });
-    install(gate, { room: view({ "lighting.color": {}, cpu: {}, build: {} }) });
+    install(gate, { room: view({ "lighting.color": {}, cpu: { start: true }, build: { start: true } }) });
 
     const { id: sessionId } = gate.calls.openSession("room");
     let presses = 0;
-    /** Shows the values of a program in the view. */
-    const follow = (unitId: string, number?: number) => {
+    /** Shows what a call sends in the view, or "off" for null. */
+    const show = (capabilityId: string, number?: number) => {
         const shown: string[] = [];
-        const res = gate.calls.callAsUnit({ sessionId, capabilityId: unitId, input: {}, press: pressed(number) });
+        const res = gate.calls.callAsUnit({ sessionId, capabilityId, input: {}, press: pressed(number) });
         assert.ok(res.status === "ok", JSON.stringify(res));
         const following = res.signal$.subscribe({
-            next: ({ value }) => shown.push((value as { text: string }).text),
+            next: ({ value }) => shown.push((value as { text: string } | null)?.text ?? "off"),
             error: () => {},
         });
         return { shown, leave: () => following.unsubscribe() };
     };
+    /** Runs a program for the view, and shows its values there. */
+    const follow = (unitId: string, number?: number) => show(startId(unitId), number);
+    /** Only shows them while it runs. */
+    const read = (unitId: string) => show(unitId);
     const press = async (to: string) => {
         const params = { sessionId, capabilityId: "lighting.color", input: { to }, press: pressed(++presses) };
         assert.equal((await gate.calls.invokeAsUnit(params)).status, "ok");
@@ -124,7 +138,7 @@ async function setup(t: TestContext) {
         const question = light.control.status().asking.find((other) => other.unit_id === unitId)!;
         assert.ok(light.control.answer(question.id, handover));
     };
-    return { ...light, gate, load, build, runner, submit, follow, press, shows, stack, asked, answer, newPress: () => ++presses };
+    return { ...light, gate, load, build, runner, supervisor, submit, follow, read, press, shows, stack, asked, answer, newPress: () => ++presses };
 }
 
 describe("Programs that share a light", { concurrency: 3 }, () => {
@@ -258,5 +272,60 @@ describe("Programs that share a light", { concurrency: 3 }, () => {
         await until(() => shown.at(-1) === "almost", "the view to go on");
         await shows("movie");
         assert.deepEqual(stack(), ["room"], "the program is done with it");
+    });
+
+    it("are read without being started or kept running", { timeout: 60_000 }, async (t) => {
+        const { runner, supervisor, read, follow, newPress, shows, color, stack, asked } = await setup(t);
+        const { shown, leave } = read("cpu");
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        assert.deepEqual([shown, supervisor.isRunning("cpu"), color()], [["off"], false, "white"]);
+
+        await runner.switchOn("cpu");
+        await until(() => shown.at(-1) === "10%", "its values");
+        // Whoever comes later gets them too
+        assert.equal(read("cpu").shown.at(-1), "10%");
+        await runner.switchOff("cpu");
+        assert.deepEqual([shown.at(-1), supervisor.isRunning("cpu")], ["off", false]);
+        await shows("white");
+
+        const run = follow("cpu", newPress());
+        await until(() => shown.at(-1) === "10%", "the values of the next run");
+        assert.deepEqual([stack(), asked()], [["room"], []]);
+        run.leave();
+        await until(() => shown.at(-1) === "off", "its end");
+        leave();
+    });
+
+    it("are off for those who read one that fails, and back with its next run", { timeout: 60_000 }, async (t) => {
+        const { runner, build, read } = await setup(t);
+        const { shown } = read("build");
+        await runner.switchOn("build");
+        await until(() => shown.at(-1) === "none", "its first value");
+        build.next("crash");
+        await until(() => shown.at(-1) === "off", "its end");
+        build.next("calm");
+        await runner.switchOn("build");
+        await until(() => shown.at(-1) === "calm", "the next run");
+    });
+
+    it("can start others on purpose, and read them otherwise", { timeout: 60_000 }, async (t) => {
+        const { build, runner, supervisor, submit, gate, shows, color } = await setup(t);
+        await submit({ relay: RELAY });
+        install(gate, { wall: view({ relay: {} }) });
+        const { id: sessionId } = gate.calls.openSession("wall");
+        const said: string[] = [];
+        const res = gate.calls.callAsUnit({ sessionId, capabilityId: "relay", input: {} });
+        assert.ok(res.status === "ok");
+        res.signal$.subscribe(({ value }) => said.push((value as { text: string } | null)?.text ?? "off"));
+        await runner.switchOn("relay");
+        await until(() => said.at(-1) === "nobody", "the relay");
+        assert.deepEqual([said, supervisor.isRunning("cpu"), color()], [["off", "nobody"], false, "white"]);
+
+        build.next("running");
+        await shows("cpu 10");
+        await until(() => said.at(-1) === "10%", "the load");
+        build.next("none");
+        await until(() => said.at(-1) === "nobody", "the end of the load");
+        await shows("white");
     });
 });

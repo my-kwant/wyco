@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, it, type TestContext } from "node:test";
+import { startId } from "@wyco/core/shell";
 import { Subject } from "rxjs";
 import {
     DiskUnitStore,
@@ -12,7 +13,7 @@ import {
     WycoGate,
     type SlotProvider,
 } from "../../dist/exports.js";
-import { install, program, submit, view } from "../helpers.ts";
+import { connectLight, install, program, submit, view } from "../helpers.ts";
 
 const READ = "notes.list";
 
@@ -307,6 +308,30 @@ describe("Programs run while somebody uses them", () => {
         again.leave();
         await new Promise((resolve) => setTimeout(resolve, 100));
         assert.deepEqual(log, ["start one", "stop"]);
+    });
+
+    it("stops one that changes something as soon as its view lets go of it, and not when the view is gone", async (t) => {
+        const { gate, log, settled } = using(t, 60_000);
+        connectLight(gate);
+        install(gate, { mode: program({ "lighting.color": {} }), panel: view({ mode: { start: true } }) }, "one");
+        const switchOn = () => {
+            const { id: sessionId } = gate.calls.openSession("panel");
+            const res = gate.calls.callAsUnit({ sessionId, capabilityId: startId("mode"), input: {} });
+            assert.ok(res.status === "ok");
+            return { sessionId, run: res.signal$.subscribe() };
+        };
+
+        const { run } = switchOn();
+        await settled();
+        run.unsubscribe();
+        await settled();
+        assert.deepEqual(log.splice(0), ["start one", "stop"]);
+
+        const { sessionId } = switchOn();
+        await settled();
+        gate.calls.endSession(sessionId);
+        await settled();
+        assert.deepEqual(log, ["start one"]);
     });
 
     it("goes on without them if the user switched it on, and for them if they switched it off", async (t) => {

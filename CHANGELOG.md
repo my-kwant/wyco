@@ -23,6 +23,32 @@ M8 was added to 1.0 on 2026-12-27, after using the first apps that agents built 
 
 M7 comes first because the rest depend on it. An application can only be trusted with private data (M8) if an agent cannot quietly replace the code that reads it, and a template can only be reused (M9) if there is one known version to share.
 
+## Agents are told less, and more clearly, about the light (2026-12-31)
+
+What agents have to know had piled up around the light: modes, whose turn it is, and what happens when another app takes over. No evaluation covered that, so nobody knew how much of it they understood.
+
+- **A new evaluation, `eval:light`.** A model gets six requests, such as "make a gaming mode, and a panel with a button for it", with a made-up light. What it builds is then used for real: the button is pressed, and another app takes the light. See the [README](README.md#running-evaluations).
+- **A mode goes off when you press its button.** It used to keep the light for five more seconds. That pause is meant for an app that lost its connection for a moment, and now only those get it.
+- **Agents no longer hear that showing a mode starts it.** That was true until today, and wyco went on saying it. So agents guessed from the colour of the light whether a mode was on.
+- **What matters about the light is where the code is written.** The types of each function say what other apps can change, and agents get a button that works to start from.
+- **Each rule is there once.** A plan for a mode and its panel used to repeat the rules that both need. Now they come once, and say which of the two they are for.
+- **Nothing is cut off.** Some agents read only the first 2,048 characters of what wyco says about itself. All of it fits now, also with many sources.
+- **What is wrong is said in short lines, and at most ten of them.** Agents used to get the raw output of the check. One needed five tries to find a bracket in the wrong place.
+- **One wrong quotation mark no longer ends a conversation.** An agent that sends the code of a second app as text used to get an error for each character of it: 230,000 characters, more than it can read. wyco reads such text now, or says in one sentence that it can't.
+- **"No input" can be written in any way.** An agent that wrote an empty input got a program that nobody could switch on.
+
+## Remodel: an app can show a mode without starting it (2026-12-31)
+
+An app that showed how your game mode was doing also started it, just by being open. It took the light from whatever had it, and you couldn't look without changing something. Reading and starting are two things now.
+
+- **Reading is free.** An app can show what a mode sends while it runs, and that it is off while it doesn't. It never starts the mode, keeps it running, or asks for the light.
+- **Starting is part of the approval.** wyco shows one or the other: "Reads Gaming mode while it runs, and can't start it", or "Can start Gaming mode, which can then do this", with a list.
+- **Only what changes something is concerned.** A program that just reads, such as the load of your computer, still starts as soon as an app shows it.
+- **Apps hear when they lose the light.** So an app no longer has to say that its mode is on while another app has the light. Agents are told how to show that.
+- **An agent that calls a mode only reads it too.** To start it, there is `wyco.switch_unit`, and wyco asks you.
+
+**What you may notice:** an app that used to start a mode by showing it pauses, and says why. Ask an agent to update it. The mode itself goes on working, and so does any app that only changes the light.
+
 ## wyco tells you when it blocks an app in the background (2026-12-31)
 
 An app that reads what others wrote has to ask you before it changes something. An app in the background can't ask yet, so its change was blocked, and nobody told you. The app ran, and nothing happened.

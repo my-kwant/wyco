@@ -38,6 +38,7 @@ import {
     revisionOutcome,
     shownDevices,
     sinceRead,
+    startLine,
     startsOnceAllowed,
     stopOf,
     whoDecided,
@@ -106,6 +107,7 @@ const unit = (id: string, over: Partial<UnitSummary> = {}): UnitSummary =>
         id,
         manifest: manifest({}),
         approved_manifest: null,
+        access: [],
         decided_with: [],
         approval_digest: "",
         paused_by: [],
@@ -235,6 +237,21 @@ describe("disclosure descriptions", () => {
         assert.equal(reachOf(caps.get("mail.inbox")), "private");
         assert.ok(factsOf(caps.get("mail.inbox")).includes("Its source doesn't offer it right now"));
         assert.equal(reachSummary(same, caps), "Private data, missing source");
+    });
+
+    it("says whether a unit can start a program, and what that can change", () => {
+        const catalogue = new Map([["lighting.color", cap({ description: "Set the colour of the light" })]]);
+        const line = (over: Partial<UnitAccess>) => {
+            const caps = capabilitiesOf([use({ id: "gaming-mode", labels: [], ...over })], catalogue);
+            return startLine(caps.get("gaming-mode")!, catalogue);
+        };
+        assert.equal(line({}), null);
+        assert.equal(line({ start: false, changes: [] }), "Reads Gaming mode while it runs, and can't start it.");
+        assert.equal(line({ start: true, changes: [] }), "Can start Gaming mode.");
+        assert.equal(
+            line({ start: true, changes: ["lighting.color", "roku.press"] }),
+            "Can start Gaming mode, which can then do this: “Set the colour of the light”, roku.press.",
+        );
     });
 
     it("says why a unit doesn't work, unless it does or the user can still decide", () => {
@@ -619,16 +636,19 @@ describe("Who has a device", () => {
     });
 
     it("starts a program once it is allowed, but not one that changes the light, or that another one starts", () => {
-        const use = (id: string, effect: "none" | "mutating") => [{ id, effect }] as unknown as UnitAccess[];
         const starts = (over: Partial<UnitSummary>, ...others: UnitSummary[]) =>
             startsOnceAllowed(unit("cpu", { access: [], ...over }), [unit("cpu"), ...others], [light()]);
         assert.equal(starts({}), true);
-        assert.equal(starts({ access: use("lighting.state", "none") }), true);
-        assert.equal(starts({ access: use("notes.add", "mutating") }), true);
-        assert.equal(starts({ access: use("lighting.color", "mutating") }), false);
+        assert.equal(starts({ access: [use({ id: "lighting.state", effect: "none" })] }), true);
+        assert.equal(starts({ access: [use({ id: "notes.add", effect: "mutating" })] }), true);
+        assert.equal(starts({ access: [use({ id: "lighting.color", effect: "mutating" })] }), false);
+        const mode = use({ id: "mode", effect: "mutating", start: true, changes: ["lighting.color"] });
+        assert.equal(starts({ access: [mode] }), false);
 
-        const user = unit("panel");
-        assert.equal(starts({}, { ...user, manifest: { ...user.manifest, uses: { cpu: {} } } as UnitManifest }), false);
+        for (const [start, isLeftToIt] of [[undefined, true], [true, true], [false, false]] as const) {
+            const user = unit("panel", { access: [use({ id: "cpu", start })] });
+            assert.equal(starts({}, user), !isLeftToIt, String(start));
+        }
     });
 
     it("asks about each app that wants it, the first one first", () => {

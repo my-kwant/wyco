@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { capabilityExportName, isAction } from "@wyco/core";
-import { controlId } from "@wyco/core/shell";
+import { inControlId, startId, takeControlId } from "@wyco/core/shell";
 import { VIEW_COLORS, VIEW_LIBRARIES, type ViewLibrary } from "@wyco/core/view";
 import * as esbuild from "esbuild";
 import ts from "typescript";
@@ -13,6 +13,7 @@ import {
     type ChangedDevice,
     type DescribedEnvironment,
 } from "../gate/environments.js";
+import { firstOf } from "../problems.js";
 import { generateDeclarations } from "./codegen.js";
 import { tailwindFor } from "./tailwind.js";
 
@@ -155,7 +156,7 @@ export function typecheck(
             return `TS${d.code}: ${msg}`;
         });
 
-        return { ok: diagnostics.length === 0, diagnostics };
+        return { ok: diagnostics.length === 0, diagnostics: firstOf(diagnostics) };
     } finally {
         fs.rmSync(runDir, { recursive: true, force: true });
     }
@@ -372,6 +373,7 @@ function buildServerShimSource(
     const lines = [
         `import { __wycoInvokeObservable, __wycoInvokePromise } from "${bridgeImport}";`,
     ];
+    const follow = (id: string) => `() => __wycoInvokeObservable(${JSON.stringify(id)}, {})`;
     for (const cap of caps) {
         const fnName = capabilityExportName(cap.id, cap.source);
         if (isAction(cap)) {
@@ -383,10 +385,13 @@ function buildServerShimSource(
                 `export function ${fnName}(input) { return __wycoInvokeObservable(${JSON.stringify(cap.id)}, input); }`,
             );
         }
+        if (cap.start) {
+            lines.push(`${fnName}.start = ${follow(startId(cap.id))};`);
+        }
     }
     if (device) {
-        const id = JSON.stringify(controlId(device.source));
-        lines.push(`export function control() { return __wycoInvokeObservable(${id}, {}); }`);
+        lines.push(`export const inControl = ${follow(inControlId(device.source))};`);
+        lines.push(`export const takeControl = ${follow(takeControlId(device.source))};`);
     }
     return lines.join("\n");
 }

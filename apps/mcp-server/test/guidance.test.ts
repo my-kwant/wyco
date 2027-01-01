@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { MAX_DESCRIPTION_LENGTH, MAX_SUMMARY_LENGTH } from "../dist/guidance.js";
+import { MAX_DESCRIPTION_LENGTH, MAX_SUMMARY_LENGTH, type GuidePart } from "../dist/guidance.js";
 import { WycoMcpFrontend } from "../dist/index.js";
 
 /** A front-end whose daemon gives every request the same answer. */
@@ -21,6 +21,10 @@ async function call(frontend: WycoMcpFrontend, name: string, args: object): Prom
     const result = await ask(frontend, "tools/call", { name, arguments: args });
     return result.structuredContent;
 }
+
+/** The rules for one of the units in the answer to a plan. */
+const guideOf = ({ guide }: { guide: GuidePart[] }, unitId: string): string =>
+    guide.flatMap(({ units, rules }) => (units.includes(unitId) ? rules : [])).join("\n");
 
 describe("What agents are told", () => {
     it("explains the units and the workspace before the agent plans", async () => {
@@ -50,6 +54,7 @@ describe("What agents are told", () => {
                 })),
             );
             const { instructions } = await ask(frontendAnswering({ capabilities }), "initialize");
+            assert.ok(instructions.length <= MAX_DESCRIPTION_LENGTH, `${instructions.length} characters`);
             assert.doesNotMatch(instructions, /Written by the server/);
             return instructions.split("\n\n")[0];
         };
@@ -85,45 +90,57 @@ describe("What agents are told", () => {
         const units = {
             panel: { manifest: { runs: "screen", uses: {} } },
             follower: { manifest: { runs: "screen", uses: { "hot-shares": { tier: "full" } } } },
+            lever: { manifest: { runs: "screen", uses: { mode: { tier: "full", start: true } } } },
             "hot-shares": { manifest: { runs: "background", uses: { "nas.shares": { tier: "full" } } } },
             quote: { manifest: { runs: "background", uses: {}, input: {}, output: { shape: "request", schema: {} } } },
         };
         const planned = await call(frontendAnswering({ units }), "wyco.plan_units", {});
-        const guideOf = (id: string) => planned.units[id].guide.join("\n");
 
-        assert.match(guideOf("panel"), /usually 396 to 636px wide/);
-        assert.doesNotMatch(guideOf("panel"), /@wyco\/units/);
-        assert.match(guideOf("follower"), /usually 396 to 636px wide/);
-        assert.match(guideOf("follower"), /@wyco\/units/);
-        assert.match(guideOf("hot-shares"), /returns an RxJS Observable/);
-        assert.doesNotMatch(guideOf("hot-shares"), /@wyco\/units|px wide|: Input/);
-        assert.match(guideOf("quote"), /: Input[\s\S]*The first value is the answer/);
-        assert.doesNotMatch(guideOf("quote"), /last 100 values|switch it on/);
+        assert.match(guideOf(planned, "panel"), /usually 396 to 636px wide/);
+        assert.doesNotMatch(guideOf(planned, "panel"), /@wyco\/units/);
+        assert.match(guideOf(planned, "follower"), /usually 396 to 636px wide/);
+        assert.match(guideOf(planned, "follower"), /@wyco\/units/);
+        assert.doesNotMatch(guideOf(planned, "follower"), /\.start\(\)/);
+        assert.match(guideOf(planned, "lever"), /\.start\(\)/);
+        assert.match(guideOf(planned, "hot-shares"), /returns an RxJS Observable/);
+        assert.doesNotMatch(guideOf(planned, "hot-shares"), /@wyco\/units|px wide|: Input/);
+        assert.match(guideOf(planned, "quote"), /: Input[\s\S]*The first value is the answer/);
+        assert.doesNotMatch(guideOf(planned, "quote"), /last 100 values|switch it on/);
+
+        const rules = planned.guide.flatMap((part: GuidePart) => part.rules);
+        assert.equal(new Set(rules).size, rules.length);
     });
 
     it("explains whose turn it is only for a unit that changes a device", async () => {
         const guideWith = async (declarations: string | null) => {
             const unit = { manifest: { purpose: "p", runs: "background", uses: {} }, declarations };
-            const { units } = await call(frontendAnswering({ units: { lamp: unit } }), "wyco.plan_units", {});
-            return units.lamp.guide.join("\n") as string;
+            return guideOf(await call(frontendAnswering({ units: { lamp: unit } }), "wyco.plan_units", {}), "lamp");
         };
-        assert.match(await guideWith("    export function control(): Observable<boolean>;"), /NOT_IN_CONTROL/);
+        assert.match(await guideWith("    export function takeControl(): Observable<boolean>;"), /NOT_IN_CONTROL/);
         assert.doesNotMatch(await guideWith("    export function state(): Promise<string>;"), /NOT_IN_CONTROL/);
         assert.doesNotMatch(await guideWith(null), /NOT_IN_CONTROL/);
     });
 
     it("says that a program sets the light only for as long as it runs", async () => {
-        const guideOf = async (manifest: object, declarations: string) => {
+        const guideWith = async (manifest: object, declarations: string) => {
             const unit = { manifest: { purpose: "p", uses: {}, ...manifest }, declarations };
-            const { units } = await call(frontendAnswering({ units: { mode: unit } }), "wyco.plan_units", {});
-            return units.mode.guide.join("\n") as string;
+            return guideOf(await call(frontendAnswering({ units: { mode: unit } }), "wyco.plan_units", {}), "mode");
         };
-        const light = "    export function control(): Observable<boolean>;";
-        const goesOn = /goes on until it is switched off/;
-        assert.match(await guideOf({ runs: "background" }, light), goesOn);
-        assert.doesNotMatch(await guideOf({ runs: "background" }, ""), goesOn);
-        assert.doesNotMatch(await guideOf({ runs: "background", input: {} }, light), goesOn);
-        assert.doesNotMatch(await guideOf({ runs: "screen" }, light), goesOn);
+        const light = "    export function takeControl(): Observable<boolean>;";
+        const goesOn = /must not end after that/;
+        assert.match(await guideWith({ runs: "background" }, light), goesOn);
+        assert.doesNotMatch(await guideWith({ runs: "background" }, ""), goesOn);
+        assert.doesNotMatch(await guideWith({ runs: "background", input: {} }, light), goesOn);
+        assert.doesNotMatch(await guideWith({ runs: "screen" }, light), goesOn);
+
+        // Only one that others can follow has something to send them
+        const output = { shape: "stream", schema: {} };
+        assert.match(await guideWith({ runs: "background", output }, light), /of\(\{ on: true \}\)/);
+        assert.doesNotMatch(await guideWith({ runs: "background" }, light), /of\(\{ on: true \}\)/);
+
+        const marksButtons = /pressed === name && mine/;
+        assert.match(await guideWith({ runs: "screen" }, light), marksButtons);
+        assert.doesNotMatch(await guideWith({ runs: "background" }, light), marksButtons);
     });
 
     it("switches a program, and says whose turn it is if the user has to decide", async () => {
@@ -181,12 +198,23 @@ describe("What agents are told", () => {
         await call(frontend, "wyco.submit_source", { unit_id: "panel", ...panel, with: { "hot-shares": shares } });
 
         assert.deepEqual(bodies.map(({ units }) => units), [{ panel }, { panel, "hot-shares": shares }]);
+
+        // Some models write an object as text, and some of them leave out its end
+        const asText = JSON.stringify({ "hot-shares": shares });
+        await call(frontend, "wyco.submit_source", { unit_id: "panel", ...panel, with: asText });
+        assert.deepEqual(bodies.at(-1)!.units, { panel, "hot-shares": shares });
+        for (const text of [asText.slice(0, -2), "[]", "null", ""]) {
+            const args = { name: "wyco.submit_source", arguments: { unit_id: "panel", ...panel, with: text } };
+            const reply = await frontend.handleRequest({ jsonrpc: "2.0", id: 1, method: "tools/call", params: args });
+            assert.match((reply!.error as Error).message, /^"with" has to be an object, and not text/);
+        }
+        assert.equal(bodies.length, 3);
     });
 
     it("says how to go on once code was refused, unless none was kept", async () => {
         const submit = (answer: object) =>
             call(frontendAnswering({ ok: false, ...answer }, 400), "wyco.submit_source", { unit_id: "a", edits: "" });
-        assert.match((await submit({ kept: true })).next_step, /send only edits/);
+        assert.match((await submit({ kept: true })).next_step, /send only edits[\s\S]*sent an input, send it again/);
         assert.equal((await submit({})).next_step, undefined);
     });
 

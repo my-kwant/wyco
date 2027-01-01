@@ -13,6 +13,7 @@ import {
     humanField,
     quoted,
     reachOf,
+    startLine,
     type UnitCapability,
     type GrantDiff,
     type Reach,
@@ -72,14 +73,17 @@ function Grant({
     cap,
     asks,
     origin,
+    catalogue,
 }: {
     diff: GrantDiff;
     manifest: UnitManifest;
     cap: UnitCapability | undefined;
     asks: ConfirmationMode | undefined;
     origin: AccessOrigin | undefined;
+    catalogue: Caps;
 }) {
     const allowedIn = origin && accessOrigin(origin);
+    const starting = cap && startLine(cap, catalogue);
     const asking = asks && (dependsOnCaller(manifest, cap, asks) ? ASKS_FOR_CALLER : ASKS[asks]);
     const facts = [
         ...factsOf(cap),
@@ -107,8 +111,9 @@ function Grant({
                     {asking}. Before: {ASKS[previousAsks].toLowerCase()}.
                 </p>
             )}
+            {starting && <p>{starting}</p>}
             {/* What an action reports back only matters when it is private */}
-            {(!cap || cap.effect === "none" || cap.labels.includes("sensitive")) && (
+            {(!cap || cap.effect === "none" || cap.start || cap.labels.includes("sensitive")) && (
                 <Fields cap={cap} tier={grant.tier} />
             )}
             <p className="faint">
@@ -188,6 +193,7 @@ export function Access({
                                 cap={caps.get(g.grant.id)}
                                 asks={access.find(({ id }) => id === g.grant.id)?.asks}
                                 origin={origins.find((o) => o.capability_id === g.grant.id)}
+                                catalogue={catalogue}
                             />
                         ))}
                     </ul>

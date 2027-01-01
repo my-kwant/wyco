@@ -12,7 +12,7 @@ import {
     projectJsonSchema,
     projectValue,
 } from "../../dist/exports.js";
-import { install, program, view } from "../helpers.ts";
+import { install, program, runner, view } from "../helpers.ts";
 
 function buildNasGate(): WycoGate {
     const gate = new WycoGate();
@@ -394,7 +394,7 @@ describe("WycoGate runtime enforcement, rate limits, output, and wyco.yaml", () 
         const gate = buildNasGate();
         const signals: unknown[] = [];
         const values = new Subject<unknown>();
-        gate.runUnitsWith(() => values);
+        gate.runUnitsWith(runner(() => values));
         install(gate, { board: view({ alerts: {} }), alerts: program({ "nas.shares.list": { tier: "count" } }) });
 
         const sessionId = gate.calls.openSession("board").id;

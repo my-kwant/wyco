@@ -7,6 +7,7 @@ import { USER } from "../gate/audit.js";
 import { HandoverSchema } from "../gate/control.js";
 import { PrioritySchema } from "../gate/device-choices.js";
 import type { InputAppliedEvent } from "../gate/gate.js";
+import { inWords } from "../problems.js";
 import { SHELL_COOKIE, SHELL_SESSION_TTL_MS } from "./auth.js";
 import { newRoutes, type DaemonRoutes, type OpenedUnit, type RouteContext } from "./context.js";
 
@@ -67,7 +68,7 @@ export function shellRoutes({ gate, auth, supervisor, opened$, pages, sources }:
     routes.post("/devices/:source/lock", async (c) => {
         const parsed = DurationBodySchema.safeParse(await c.req.json());
         if (!parsed.success) {
-            return c.json({ error: parsed.error.message }, 400);
+            return c.json({ error: inWords(parsed.error) }, 400);
         }
         const source = c.req.param("source");
         record("lock_device", source);
@@ -87,7 +88,7 @@ export function shellRoutes({ gate, auth, supervisor, opened$, pages, sources }:
     routes.post("/devices/:source/answer", async (c) => {
         const parsed = AnswerBodySchema.safeParse(await c.req.json());
         if (!parsed.success) {
-            return c.json({ error: parsed.error.message }, 400);
+            return c.json({ error: inWords(parsed.error) }, 400);
         }
         const source = c.req.param("source");
         const { id, handover } = parsed.data;
@@ -105,7 +106,7 @@ export function shellRoutes({ gate, auth, supervisor, opened$, pages, sources }:
     routes.post("/devices/:source/return", async (c) => {
         const parsed = ReturnBodySchema.safeParse(await c.req.json());
         if (!parsed.success) {
-            return c.json({ error: parsed.error.message }, 400);
+            return c.json({ error: inWords(parsed.error) }, 400);
         }
         const source = c.req.param("source");
         const device = deviceOf(source)!;
@@ -135,7 +136,7 @@ export function shellRoutes({ gate, auth, supervisor, opened$, pages, sources }:
     routes.post("/devices/:source/drop-priority", async (c) => {
         const parsed = PrioritySchema.safeParse(await c.req.json());
         if (!parsed.success) {
-            return c.json({ error: parsed.error.message }, 400);
+            return c.json({ error: inWords(parsed.error) }, 400);
         }
         const source = c.req.param("source");
         record("drop_device_priority", source, parsed.data);
@@ -147,7 +148,7 @@ export function shellRoutes({ gate, auth, supervisor, opened$, pages, sources }:
     routes.post("/agents/free-switching", async (c) => {
         const parsed = DurationBodySchema.safeParse(await c.req.json());
         if (!parsed.success) {
-            return c.json({ error: parsed.error.message }, 400);
+            return c.json({ error: inWords(parsed.error) }, 400);
         }
         const { minutes } = parsed.data;
         gate.audit.record({ ...USER, purpose: "", action: "allow_switching:agents", outcome: "granted", details: { minutes } });

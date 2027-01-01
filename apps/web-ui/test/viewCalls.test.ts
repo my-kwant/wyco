@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import type { DaemonFrame } from "@wyco/core";
-import type { ReportedPress } from "@wyco/core/shell";
+import { inControlId, startId, takeControlId, type ReportedPress } from "@wyco/core/shell";
 import { ViewCalls, type CallResult, type CapabilityCall, type SendCall } from "../src/viewCalls.ts";
 import { ViewSession } from "../src/viewSession.ts";
 
@@ -182,15 +182,17 @@ describe("Calls of a view while wyco is away", { timeout: 10_000 }, () => {
         }
     });
 
-    it("follows control() again, although that is no capability", async () => {
-        const world = new World();
-        void world.view.invoke("1", "light.control", {});
-        await pass(0);
-        world.stop();
-        await pass(0);
-        world.isUp = true;
-        await pass(3000);
-        assert.deepEqual(world.heard, ["live", "live"]);
+    it("follows again what wyco answers itself, although that is no capability", async () => {
+        for (const id of [takeControlId("light"), inControlId("light"), startId("focus")]) {
+            const world = new World();
+            void world.view.invoke("1", id, {});
+            await pass(0);
+            world.stop();
+            await pass(0);
+            world.isUp = true;
+            await pass(3000);
+            assert.deepEqual(world.heard, ["live", "live"], id);
+        }
     });
 
     it("says which press a call follows", async () => {
@@ -203,13 +205,14 @@ describe("Calls of a view while wyco is away", { timeout: 10_000 }, () => {
         assert.deepEqual(world.presses, [undefined, press, press]);
     });
 
-    it("tells wyco about a press only while the view follows control()", async () => {
+    it("tells wyco about a press only while the view follows takeControl()", async () => {
         const world = new World();
         world.press = { number: 1, ms_ago: 150 };
         void world.view.invoke("1", "watch", {});
+        void world.view.invoke("3", inControlId("light"), {});
         await pass(0);
         world.afterPress();
-        void world.view.invoke("2", "light.control", {});
+        void world.view.invoke("2", takeControlId("light"), {});
         await pass(0);
         world.afterPress();
         await pass(0);

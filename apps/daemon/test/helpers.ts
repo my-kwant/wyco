@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { UnitManifestSchema, type CapabilityDescriptor, type ConfirmationMode, type Grant, type UnitManifest } from "@wyco/core";
 import type { ReportedPress } from "@wyco/core/shell";
+import { of } from "rxjs";
 import {
     CapabilityRegistry,
     DeviceChoices,
@@ -15,6 +16,7 @@ import {
     type DescribedEnvironment,
     type Device,
     type SubmitUpdateResult,
+    type UnitRunner,
     type WycoGate,
 } from "../dist/exports.js";
 
@@ -78,6 +80,9 @@ export function install(gate: WycoGate, units: Units, source?: string): Record<s
     }
     return results;
 }
+
+/** Stands in for what runs units in the background. No program that others read runs, unless `read` says so. */
+export const runner = (run: UnitRunner["run"], read: UnitRunner["read"] = () => of(null)): UnitRunner => ({ run, read });
 
 /** What the shell says about a press, by default one that has just happened. */
 export const pressed = (number?: number, msAgo = 0): ReportedPress | undefined =>

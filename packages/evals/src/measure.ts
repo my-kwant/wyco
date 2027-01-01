@@ -9,7 +9,7 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { ModelAwayError, isAnswering, resolveModel, type ModelServer } from "./client.js";
+import { EndedEarlyError, ModelAwayError, isAnswering, resolveModel, type ChatMessage, type ModelServer } from "./client.js";
 
 const REPOSITORY = path.join(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 export const RESULTS_DIR = path.resolve(process.env.WYCO_EVAL_RESULTS ?? path.join(REPOSITORY, "packages/evals/results"));
@@ -51,7 +51,7 @@ interface Measurement<T> {
     /** The ID of every trial, with its run. */
     planned: string[];
     /** Trials that ended early, though the model was there. They count for nothing and aren't repeated. */
-    failures: Array<{ id: string; error: string }>;
+    failures: Array<{ id: string; error: string; messages?: ChatMessage[] }>;
     trials: Array<T & { id: string }>;
 }
 
@@ -113,7 +113,7 @@ async function runTrial<T extends object>(
         } catch (err) {
             const error = err instanceof Error ? err.message : String(err);
             if (!(err instanceof ModelAwayError) && (await isAnswering(llm))) {
-                failures.push({ id, error });
+                failures.push({ id, error, ...(err instanceof EndedEarlyError ? { messages: err.messages } : {}) });
                 console.log(`${id}: FAILED ${error}`);
                 return;
             }

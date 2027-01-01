@@ -172,7 +172,7 @@ export function namesOf(review: readonly UnitSummary[], show = (title: string) =
 }
 
 /** A capability as one unit may use it. */
-export type UnitCapability = CapabilityDescriptor & { isOffline?: boolean };
+export type UnitCapability = CapabilityDescriptor & Pick<UnitAccess, "start" | "changes"> & { isOffline?: boolean };
 
 /**
  * The capabilities of a unit, with the meaning that wyco enforces. The catalogue only adds the words
@@ -183,7 +183,7 @@ export function capabilitiesOf(
     catalogue: ReadonlyMap<string, CapabilityDescriptor>,
 ): Map<string, UnitCapability> {
     return new Map(
-        access.map(({ id, shape, labels, effect, tier, shows, output_schema }) => {
+        access.map(({ id, shape, labels, effect, tier, start, changes, shows, output_schema }) => {
             const listed = catalogue.get(id);
             const known = listed ?? {
                 id,
@@ -196,7 +196,7 @@ export function capabilitiesOf(
             };
             return [
                 id,
-                { ...known, shape, labels, effect, tiers: { [tier]: shows }, tier_order: [tier] },
+                { ...known, shape, labels, effect, start, changes, tiers: { [tier]: shows }, tier_order: [tier] },
             ];
         }),
     );
@@ -246,6 +246,24 @@ export function factsOf(cap: UnitCapability | undefined): string[] {
         ...(cap.attested ? [] : ["Described by its server, not checked"]),
         ...(cap.isOffline ? ["Its source doesn't offer it right now"] : []),
     ];
+}
+
+/** Whether a unit may start a program, and what comes of that. Null if following it is all there is to it. */
+export function startLine(
+    { id, start, changes = [] }: UnitCapability,
+    catalogue: ReadonlyMap<string, CapabilityDescriptor>,
+): string | null {
+    const name = unitTitle(id);
+    if (start === undefined) {
+        return null;
+    }
+    if (!start) {
+        return `Reads ${name} while it runs, and can't start it.`;
+    }
+    const named = changes.map((change) => nameOfCall(change, catalogue));
+    return named.length > 0
+        ? `Can start ${name}, which can then do this: ${named.join(", ")}.`
+        : `Can start ${name}.`;
 }
 
 /**
@@ -441,12 +459,16 @@ export function shownDevices(devices: readonly DeviceStatus[], units: Iterable<U
     );
 }
 
+/** Whether a unit changes this device, by itself or with a program that it may start. */
 const canChange = (access: readonly UnitAccess[], { source }: DeviceStatus) =>
-    access.some(({ id, effect }) => effect !== "none" && id.startsWith(`${source}.`));
+    access.some(
+        ({ id, effect, changes = [] }) =>
+            effect !== "none" && [id, ...changes].some((changed) => changed.startsWith(`${source}.`)),
+    );
 
 /**
  * Whether a program that has no view starts as soon as the user allows it, unless they choose otherwise.
- * If another unit in the review uses it, that one starts it. And a device such as the light only changes
+ * If another unit in the review can start it, that one does. And a device such as the light only changes
  * once somebody asks for it, or allowing two modes would start both.
  */
 export function startsOnceAllowed(
@@ -454,7 +476,12 @@ export function startsOnceAllowed(
     review: readonly UnitSummary[],
     devices: readonly DeviceStatus[],
 ): boolean {
-    return !review.some(({ manifest }) => id in manifest.uses) && !devices.some((device) => canChange(access, device));
+    return startersOf(id, review).length === 0 && !devices.some((device) => canChange(access, device));
+}
+
+/** The units that run another one when they need it, and don't only read it. */
+export function startersOf(unitId: string, units: readonly UnitSummary[]): UnitSummary[] {
+    return units.filter(({ access }) => access.some(({ id, start }) => id === unitId && start !== false));
 }
 
 export interface DeviceQuestion extends DeviceRequest {

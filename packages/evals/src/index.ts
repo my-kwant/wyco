@@ -8,3 +8,6 @@ export * from "./manifests/forms.js";
 export * from "./manifests/tasks.js";
 export * from "./privacy/episode.js";
 export * from "./privacy/tasks.js";
+export type { Model } from "./episode/agent.js";
+export * from "./light/episode.js";
+export * from "./light/tasks.js";

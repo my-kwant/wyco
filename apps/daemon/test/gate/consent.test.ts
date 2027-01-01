@@ -445,7 +445,7 @@ describe("an agent that names no tier", () => {
     it("still hears what else is wrong with a plan", () => {
         const gate = gateWithNotes();
         for (const wrong of [null, "notes", {}, { units: [] }]) {
-            assert.throws(() => gate.planUnits(wrong), { name: "ZodError" }, JSON.stringify(wrong));
+            assert.throws(() => gate.planUnits(wrong), /^Error: (units: )?(Expected object|Required)/, JSON.stringify(wrong));
         }
         for (const wrong of [null, "notes", {}, { uses: [] }, { uses: { "notes.tags": null } }]) {
             assert.throws(() => gate.planUnits({ units: { notes: wrong } }), { name: "UnitError" }, JSON.stringify(wrong));

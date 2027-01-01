@@ -13,7 +13,16 @@ import {
     type TaintLabel,
     type UnitManifest,
 } from "@wyco/core";
-import { PRESS_COUNTS_MS, confirmationMode, controlId, runsPerCall, type ReportedPress } from "@wyco/core/shell";
+import {
+    PRESS_COUNTS_MS,
+    confirmationMode,
+    inControlId,
+    runsPerCall,
+    startedBy,
+    takeControlId,
+    takesControl,
+    type ReportedPress,
+} from "@wyco/core/shell";
 import {
     auditTime,
     defer,
@@ -41,7 +50,7 @@ import {
     type CapabilityInvoker,
     type CapabilityRegistry,
 } from "../sources/registry.js";
-import { accessInForce, callsOf, readableBy } from "./access.js";
+import { accessInForce, callsOf, onlyPerCall, readableBy } from "./access.js";
 import type { ApprovalBroker, DecidedRequest } from "./approvals.js";
 import type { AuditLog, RecordDecisionInput } from "./audit.js";
 import { BlockedCalls } from "./blocked.js";
@@ -307,7 +316,7 @@ export class CallGate {
         this.sessions.end(sessionId);
     }
 
-    /** The user pressed something in a view that follows `control()`. No other call may come from that. */
+    /** The user pressed something in a view that waits with `takeControl()`. No other call may come from that. */
     pressIn(sessionId: string, reported: ReportedPress): void {
         this.sessions.notePress(sessionId, reported);
         const caller = this.callerOf(sessionId);
@@ -335,8 +344,10 @@ export class CallGate {
         const { unitId } = caller;
         const { active, slot } = unit;
         const { manifest } = active;
-        const reg = this.registry.get(capabilityId);
-        const use = accessInForce(active, this.registry).get(capabilityId);
+        const program = startedBy(capabilityId);
+        const usedId = program ?? capabilityId;
+        const reg = this.registry.get(usedId);
+        const use = accessInForce(active, this.registry).get(usedId);
         const origin = originOf(caller);
         const press = origin.press && Date.now() - origin.press.at < PRESS_COUNTS_MS ? origin.press : null;
         const verb = (use ?? reg?.descriptor)?.shape === "stream" ? "stream" : "invoke";
@@ -344,22 +355,24 @@ export class CallGate {
             actor: "unit",
             actor_id: unitId,
             purpose: manifest.purpose,
-            action: `${verb}:${capabilityId}`,
-            trace: this.units.activeTrace(unitId, capabilityId),
+            action: program ? capabilityId : `${verb}:${capabilityId}`,
+            trace: this.units.activeTrace(unitId, usedId),
             details: origin === caller ? {} : { caller: origin.unitId },
         };
         const controlled = use ? undefined : this.controlledDevice(active, capabilityId);
         if (controlled) {
-            return { status: "ok", signal$: this.followControl(controlled, caller, press) };
+            return { status: "ok", signal$: this.followControl(controlled, capabilityId, caller, press) };
         }
-        if (!use) {
-            const message = `"${unitId}" is not allowed to use "${capabilityId}"`;
+        if (!use || (program && !use.start)) {
+            const message = `"${unitId}" is not allowed to ${program ? "start" : "use"} "${usedId}"`;
             return this.refuse(entry, "not_granted", "FORBIDDEN_CAPABILITY", message);
         }
         if (!reg) {
-            const message = `Capability "${capabilityId}" is not registered`;
+            const message = `Capability "${usedId}" is not registered`;
             return this.refuse(entry, "not_registered", "CAPABILITY_NOT_FOUND", message);
         }
+        // One that the unit has to start on purpose is only read by any other call
+        const onlyReads = use.start !== undefined && !program;
 
         // The session is part of it, so an update cannot use what the user confirmed for another
         const bindingFor = (required: ConfirmationMode) =>
@@ -367,7 +380,7 @@ export class CallGate {
         const started = this.start({
             entry,
             use,
-            invoker: reg.invoker,
+            invoker: onlyReads ? reg.program?.read : reg.invoker,
             caller,
             input,
             // What the source accepts now can differ from what was approved, and has to fit both
@@ -382,7 +395,7 @@ export class CallGate {
             holds: this.heldBy(caller),
             device: deviceChangedBy(use, reg.device),
             press,
-            wanted: manifest.uses[capabilityId]?.confirm,
+            wanted: manifest.uses[usedId]?.confirm,
             // What a run does for a unit is listed with that one, and so the user decides about it there
             unasked: this.units.getUnit(origin.unitId)!.unasked,
             isAllowed: (required) => this.approvals.consumeUnitConfirmation(confirmationId, bindingFor(required)),
@@ -391,10 +404,9 @@ export class CallGate {
 
         if (started.status === "ok" && !isAction(use)) {
             const signal$ = started.signal$.pipe(takeUntil(aborted(caller.ended)));
-            const used = this.units.getUnit(capabilityId)?.active;
             // One that runs only for this call is a part of the caller anyway
-            const isShared = use.source === UNITS && used && !runsPerCall(used.manifest);
-            return { status: "ok", signal$: isShared ? this.whileUsing(capabilityId, origin, press, signal$) : signal$ };
+            const runsProgram = reg.program && !onlyReads;
+            return { status: "ok", signal$: runsProgram ? this.whileUsing(usedId, origin, press, signal$) : signal$ };
         }
         if (started.status !== "ask") {
             return started;
@@ -412,7 +424,7 @@ export class CallGate {
             kind: "unit_call",
             status: "awaiting_confirmation",
             required,
-            target: capabilityId,
+            target: usedId,
             tierId: use.tier,
             labels: use.labels,
             actorId: unitId,
@@ -574,7 +586,7 @@ export class CallGate {
                 : error("CAPABILITY_NOT_FOUND", `Capability "${capabilityId}" is not registered`);
         }
 
-        const { descriptor, agentAccess, inputConstraints, invoker, device, onlyForUnits } = reg;
+        const { descriptor, agentAccess, inputConstraints, device, onlyForUnits, program } = reg;
         const tier = params.tier ?? onlyTier(descriptor);
         if (tier === undefined) {
             return error("INVALID_TIER", askForTier(descriptor));
@@ -599,11 +611,14 @@ export class CallGate {
         if (agentAccess === "deny") {
             return refuse("ACCESS_DENIED", "The user has not made this capability available to agents");
         }
-        const reach = isUnit ? this.reachOf(unit!.active!) : descriptor;
+        // An agent starts such a program with a switch of its own, and only reads it here
+        const onlyReads = program?.canChange ?? false;
+        const runs = isUnit && !onlyReads;
+        const reach = runs ? this.reachOf(unit!.active!) : descriptor;
         if (channel === "view_only" && reach.effect !== "none") {
             return refuse("VIEW_ONLY_HAS_EFFECT", "view_only is limited to capabilities with no side effects");
         }
-        const asking = isUnit && this.asksDuringRun(unit!);
+        const asking = runs && this.asksDuringRun(unit!);
         if (asking) {
             const message = `"${capabilityId}" asks the user before it calls "${asking}", which needs an open view. Open one that uses it instead`;
             return refuse("UNIT_ASKS", message);
@@ -616,7 +631,7 @@ export class CallGate {
         return {
             entry: isHeld ? { ...entry, details: { ...entry.details, held: true } } : entry,
             use: { ...descriptor, tier, shows: descriptor.tiers[tier] },
-            invoker,
+            invoker: onlyReads ? program?.read && whileRunning(capabilityId, program.read) : reg.invoker,
             input,
             checkInput: () => this.validator.validateInput(descriptor.input_schema, input, inputConstraints),
             reach,
@@ -644,10 +659,7 @@ export class CallGate {
 
     /** What a unit asks about before it calls it, if anything. Without a view, nobody is there to answer. */
     private asksDuringRun({ active, unasked }: CallingUnit): string | undefined {
-        const calls = callsOf(active!, this.registry, (id) => {
-            const used = this.units.getUnit(id)?.active;
-            return used && runsPerCall(used.manifest) ? used : undefined;
-        });
+        const calls = callsOf(active!, this.registry, onlyPerCall((id) => this.units.getUnit(id)?.active ?? undefined));
         return calls.find(({ reasons }) => reasons.some((reason) => !unasked.includes(reason)))?.use.id;
     }
 
@@ -699,17 +711,26 @@ export class CallGate {
         return { status: "ok", signal$: this.run(invoker, call) };
     }
 
-    /** What this unit can change and follow control of, if `id` stands for that. */
+    /** What this unit can change, if `id` is a call about control of that. */
     private controlledDevice(unit: RunnableRevision, id: string): DeviceControl | undefined {
-        const device = this.registry.devices().find(({ source }) => controlId(source) === id);
+        const device = this.registry
+            .devices()
+            .find(({ source }) => [inControlId(source), takeControlId(source)].includes(id));
         const uses = [...accessInForce(unit, this.registry).values()];
         return uses.some((use) => deviceChangedBy(use, this.registry.get(use.id)?.device) === device) ? device : undefined;
     }
 
-    /** What `control()` sends in the code of a unit. */
-    private followControl(device: DeviceControl, caller: Caller, press: Press | null): Observable<Signal<unknown>> {
-        const sources = [{ capability_id: controlId(device.source), disclosure_tier_id: "full", labels: [] }];
-        return device.follow(originOf(caller), press).pipe(
+    /** What `inControl()` and `takeControl()` send in the code of a unit. */
+    private followControl(
+        device: DeviceControl,
+        id: string,
+        caller: Caller,
+        press: Press | null,
+    ): Observable<Signal<unknown>> {
+        const sources = [{ capability_id: id, disclosure_tier_id: "full", labels: [] }];
+        const origin = originOf(caller);
+        const isInControl$ = takesControl(id) ? device.takeControl$(origin, press) : device.inControl$(origin);
+        return isInControl$.pipe(
             map((value) => ({ value, sources, timestamp: Date.now() })),
             takeUntil(aborted(caller.ended)),
         );
@@ -898,6 +919,19 @@ export class CallGate {
 /** Emits when the signal aborts, or at once if it already has. */
 function aborted(signal: AbortSignal): Observable<unknown> {
     return defer(() => (signal.aborted ? of(null) : fromEvent(signal, "abort")));
+}
+
+/** For an agent, which needs to hear why there is no value. */
+function whileRunning(unitId: string, read: () => Observable<unknown>): CapabilityInvoker {
+    const message = `"${unitId}" isn't running. It can change something, so only wyco.switch_unit starts it`;
+    return () =>
+        read().pipe(
+            tap((value) => {
+                if (value === null) {
+                    throw new UnitCallError("NOT_RUNNING", message);
+                }
+            }),
+        );
 }
 
 /** One that follows a unit first gets all that it kept, oldest first, and only the latest still holds. */

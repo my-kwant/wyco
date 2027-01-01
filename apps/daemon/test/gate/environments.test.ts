@@ -19,7 +19,7 @@ import {
     resolveEnvironment,
     type Environment,
 } from "../../dist/exports.js";
-import { TEXT, environmentOf, install, program, submit, view, type Units, type Uses } from "../helpers.ts";
+import { TEXT, connectLight, environmentOf, install, program, submit, view, type Units, type Uses } from "../helpers.ts";
 
 const SHARE = {
     type: "object",
@@ -311,6 +311,28 @@ describe("What is saved, and what a source says (M7.5)", () => {
   web: { command: ["web"], private: true }
 `,
     };
+
+    it("say of a read that answers once that it does, and not of a stream or a change", () => {
+        const registry = registryOf();
+        const answersOnce = (id: string) => /Answers once/.test(generateDeclarations(environmentOf(view({ [id]: {} }), registry)));
+        assert.ok(answersOnce("nas.shares"));
+        assert.ok(!answersOnce("nas.metrics"));
+        assert.ok(!answersOnce("nas.fan"));
+    });
+
+    it("say beside what sets and reads the light what else can change it", () => {
+        const gate = new WycoGate();
+        connectLight(gate);
+        const typesOf = (runs: string, uses: object) =>
+            gate.planUnits({ units: { lamp: { purpose: "Test", runs, uses } } }).lamp!.declarations;
+        const useInControl = /use inControl\(\) instead/;
+        const goesBack = /don't put it back yourself/;
+        const view = typesOf("screen", { "lighting.color": {}, "lighting.state": {} });
+        assert.match(view, useInControl);
+        assert.doesNotMatch(view, goesBack, "what the user pressed in a view stays");
+        assert.match(typesOf("background", { "lighting.color": {} }), goesBack);
+        assert.doesNotMatch(typesOf("screen", { "lighting.state": {} }), useInControl, "it isn't there");
+    });
 
     for (const [settings, yaml] of Object.entries(SETTINGS)) {
         for (const [name, uses] of Object.entries(UNITS)) {

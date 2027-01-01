@@ -93,6 +93,15 @@ export interface CapabilityTraits {
     device?: DeviceControl;
     /** It means nothing to an agent, which is not there to be told or to listen. */
     onlyForUnits?: boolean;
+    /** Set for a unit that has one run for all who use it. */
+    program?: SharedProgram;
+}
+
+/** Following a program starts it, unless that could change something. Then it has to be started on purpose. */
+export interface SharedProgram {
+    canChange: boolean;
+    /** What it sends while it runs, and null while it doesn't. Never starts it. Missing if nothing runs units. */
+    read?: () => Observable<unknown>;
 }
 
 export interface RegisteredCapability extends CapabilityTraits {
@@ -174,10 +183,11 @@ export function strictestEffect(a: CapabilityEffect, b: CapabilityEffect): Capab
 }
 
 function isSameButWording(a: RegisteredCapability | undefined, b: RegisteredCapability | undefined): boolean {
-    const meaning = ({ descriptor, assumed, declared }: RegisteredCapability) => ({
+    const meaning = ({ descriptor, assumed, declared, program }: RegisteredCapability) => ({
         descriptor: { ...descriptor, description: undefined },
         assumed,
         declared,
+        canChange: program?.canChange,
     });
     return a && b ? isDeepStrictEqual(meaning(a), meaning(b)) : a === b;
 }
@@ -240,9 +250,9 @@ export class CapabilityRegistry {
         rawDescriptor: CapabilityDescriptor,
         invoker?: CapabilityInvoker,
         declared: Declared = rawDescriptor,
-        { device, onlyForUnits }: CapabilityTraits = {},
+        traits: CapabilityTraits = {},
     ): CapabilityDescriptor {
-        const registered = { ...this.describe(rawDescriptor, invoker, declared), device, onlyForUnits };
+        const registered = { ...this.describe(rawDescriptor, invoker, declared), ...traits };
         this.connected.add(rawDescriptor.server_id);
         this.entries.set(rawDescriptor.id, registered);
         return registered.descriptor;

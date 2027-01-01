@@ -115,6 +115,10 @@ export interface AccessOrigin {
 export interface UnitAccess
     extends Pick<CapabilityDescriptor, "id" | "shape" | "labels" | "effect" | "output_schema"> {
     tier: string;
+    /** Whether it may start this program. Missing for anything that following starts, or that is no program. */
+    start?: boolean;
+    /** What the program can change then, by capability ID. Goes with `start`. */
+    changes?: string[];
     shows: DisclosureTierSpec;
     /** Why wyco would ask before every call. */
     reasons: AskReason[];
@@ -285,7 +289,7 @@ const postJson = (route: string, body: object, signal?: AbortSignal) =>
         signal,
     });
 
-/** The user pressed something in a view that follows `control()`. */
+/** The user pressed something in a view that waits with `takeControl()`. */
 export const reportPress = (sessionId: string, press: ReportedPress) =>
     postJson(`/sessions/${encodeURIComponent(sessionId)}/press`, press);
 

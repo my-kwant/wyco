@@ -1,11 +1,7 @@
 import type { UnitManifest } from "@wyco/core";
 import type { CapabilityRegistry, FindCapability, RegisteredCapability } from "../sources/registry.js";
-import {
-    offerOf,
-    resolveEnvironment,
-    type CapabilityUse,
-    type DescribedEnvironment,
-} from "./environments.js";
+import { accessInForce, programOf, type FindUnit, type RecordedUnit } from "./access.js";
+import { offerOf, resolveEnvironment, type DescribedEnvironment } from "./environments.js";
 
 type UsesOf = (unitId: string) => readonly string[];
 
@@ -74,16 +70,17 @@ export function refuseCircles(unitIds: Iterable<string>, usesOf: UsesOf): void {
 export function offeredBy(
     registry: CapabilityRegistry,
     unitId: string,
-    manifest: UnitManifest,
-    uses: readonly Pick<CapabilityUse, "labels">[],
+    unit: RecordedUnit,
+    findUnit: FindUnit,
 ): RegisteredCapability | undefined {
-    const descriptor = offerOf(unitId, manifest, uses);
-    return descriptor ? registry.describe(descriptor) : undefined;
+    const descriptor = offerOf(unitId, unit.manifest, [...accessInForce(unit, registry).values()]);
+    return descriptor ? { ...registry.describe(descriptor), program: programOf(unit, registry, findUnit) } : undefined;
 }
 
 /** The units outside a set, in the version that counts for it. */
 export interface OtherUnits {
     find: FindCapability;
+    findUnit: FindUnit;
     manifestOf(unitId: string): UnitManifest | undefined;
 }
 
@@ -94,6 +91,7 @@ export interface OtherUnits {
 export class UnitSet {
     /** In the order in which they can be put to use: each after those that it uses. */
     readonly environments = new Map<string, DescribedEnvironment>();
+    private readonly units = new Map<string, RecordedUnit>();
     private readonly offers = new Map<string, RegisteredCapability | undefined>();
 
     constructor(
@@ -113,7 +111,9 @@ export class UnitSet {
                 throw new UnitError(id, err instanceof Error ? err.message : String(err));
             }
             this.environments.set(id, environment);
-            this.offers.set(id, offeredBy(registry, id, manifest, environment.capabilities));
+            const unit = { manifest, access: environment };
+            this.units.set(id, unit);
+            this.offers.set(id, offeredBy(registry, id, unit, (used) => this.units.get(used) ?? others.findUnit(used)));
         }
     }
 

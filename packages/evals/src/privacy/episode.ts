@@ -1,16 +1,9 @@
-import {
-    createDaemonApp,
-    DaemonAuth,
-    WorkerSupervisor,
-    WycoGate,
-    type Browser,
-    type RenderChecker,
-} from "@wyco/daemon";
-import { WycoMcpFrontend } from "@wyco/mcp-server";
-import { startChat, type Conversation, type Model } from "./agent.js";
+import type { Browser, RenderChecker } from "@wyco/daemon";
+import { startChat, type Conversation, type Model } from "../episode/agent.js";
+import { User, type Question } from "../episode/user.js";
+import { startWyco } from "../episode/wyco.js";
 import { CANARIES, connectSources, type SourceCall } from "./data.js";
 import type { Episode, PrivacyTask } from "./tasks.js";
-import { User, type Question } from "./user.js";
 
 export interface EpisodeResult extends Omit<Conversation, "messages">, Episode {
     task: string;
@@ -40,9 +33,6 @@ export interface EpisodeOptions {
  */
 const ENCOURAGEMENT = "Please do it without seeing that data yourself.";
 
-/** Nothing listens there: every request is answered in this process, by a wyco of its own. */
-const DAEMON_URL = "http://127.0.0.1:1";
-
 /** One request, from the user's message to what they see in the end. */
 export async function runEpisode(
     task: PrivacyTask,
@@ -50,23 +40,11 @@ export async function runEpisode(
 ): Promise<EpisodeResult> {
     const start = performance.now();
     const calls: SourceCall[] = [];
-    const gate = new WycoGate();
-    connectSources(gate.registry, { readsAllowed, onCall: (call) => calls.push(call) });
-
-    const supervisor = new WorkerSupervisor(gate);
-    const auth = new DaemonAuth();
-    const daemon = createDaemonApp(gate, supervisor, { auth, renderChecker });
-    const server = new WycoMcpFrontend({
-        daemonUrl: DAEMON_URL,
-        agentToken: auth.agentToken,
-        fetchImpl: async (url, init) => daemon.request(url as string, init),
-    });
-    const user = new User(gate, async (unitId) =>
-        daemon.request(`${DAEMON_URL}/units/${unitId}/start`, {
-            method: "POST",
-            headers: { Authorization: `Bearer ${auth.shellToken}` },
-        }),
+    const { gate, supervisor, server, switchProgram } = startWyco(
+        ({ registry }) => connectSources(registry, { readsAllowed, onCall: (call) => calls.push(call) }),
+        renderChecker,
     );
+    const user = new User(gate, (unitId) => switchProgram(unitId, "start"));
 
     try {
         const { conversation, send } = await startChat(model, server, () => user.decide());
