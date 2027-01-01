@@ -10,7 +10,7 @@ import {
     type TrialReport,
     type TryAnswer,
 } from "../../dist/exports.js";
-import { connectLight, install, program, view } from "../helpers.ts";
+import { connectLight, install, program, view, type Uses } from "../helpers.ts";
 
 const needsBrowser = { skip: !findBrowser() && "Chrome is not installed", concurrency: 3 };
 
@@ -270,5 +270,96 @@ export default function V() {
 
         assert.equal((await post("/units/none/try", {})).status, 404);
         assert.equal((await post("/units/mood/try", { clicks: Array(11).fill("x") })).status, 400);
+    });
+});
+
+describe("A view with parts that the user can turn off", needsBrowser, () => {
+    const USES = { "home.light": { optional: true }, "home.level": { optional: true } };
+    const shows = (body: string) => `import { useEffect, useState } from "react";
+import { level, light } from "@wyco/home";
+export default function V(p: Input) {
+    const [percent, show] = useState("");
+    useEffect(() => { const s = level?.({}).subscribe((l) => show(l.percent)); return () => s?.unsubscribe(); }, []);
+    ${body}
+}`;
+    const WORKS = shows(`return <main>
+        <p>Level {level ? percent : "not shown"}</p>
+        {light && <button onClick={() => void light?.({ mode: "Movie" })}>Movie</button>}
+    </main>`);
+
+    const setupWith = (uses: Uses = USES) => {
+        const world = setup();
+        world.gate.planUnits({ units: { mood: view(uses, { input: MODE }) } });
+        const attempt = async (trial: object) => (await world.post("/units/mood/try", trial)).body;
+        return { ...world, attempt };
+    };
+
+    it("can be looked at without them", async () => {
+        const { attempt } = setupWith();
+        const sample_data = { "home.level": { percent: "40" } };
+        const whole = await attempt({ source: WORKS, sample_data });
+        assert.equal(whole.ok, true, JSON.stringify(whole));
+        assert.match(whole.view.text, /Level 40[\s\S]*Movie/);
+
+        const without = await attempt({ without: ["home.light", "home.level"], sample_data });
+        assert.deepEqual([without.ok, without.view.text, without.view.called ?? []], [true, "Level not shown", []]);
+    });
+
+    it("is refused if it breaks without one of them, and says which", async () => {
+        const { attempt, post, gate } = setupWith();
+        const source = shows(`if (!light) { throw new Error("No light"); } return <p>{percent} {p.mode}</p>;`);
+        const tried = await attempt({ source });
+        assert.equal(tried.ok, false);
+        assert.match(tried.diagnostics.join("\n"), /^Without "home\.light", which is optional: .*No light/);
+        assert.doesNotMatch(tried.diagnostics.join("\n"), /Without "home\.level"/);
+
+        // Looking at it without the other one doesn't hide that
+        assert.equal((await attempt({ without: ["home.level"] })).ok, true);
+        const submitted = (await post("/units/submit", { unit_ids: ["mood"] })).body;
+        assert.match(submitted.diagnostics.mood.join("\n"), /Without "home\.light", which is optional/);
+        assert.equal(gate.getUnit("mood")!.waiting, null);
+    });
+
+    it("has to show something without all of them too", async () => {
+        const { attempt } = setupWith();
+        const tried = await attempt({ source: shows(`return <div>{light && <b>Light</b>}{level && <b>Level</b>}</div>;`) });
+        assert.match(tried.diagnostics.join("\n"), /^Without all that is optional: Nothing is visible\./);
+    });
+
+    it("isn't blamed for what is wrong with the whole view too", async () => {
+        const { attempt } = setupWith();
+        const broken = await attempt({ source: shows(`if (percent !== "never") { throw new Error("Always"); } return <p>Hi</p>;`) });
+        assert.match(broken.diagnostics.join("\n"), /Always/);
+        assert.doesNotMatch(broken.diagnostics.join("\n"), /Without/);
+    });
+
+    it("can only be looked at without what is marked as optional", async () => {
+        const { attempt } = setupWith({ ...USES, "home.level": {} });
+        const { ok, diagnostics } = await attempt({
+            source: `export default (p: Input) => <p>{p.mode}</p>;`,
+            without: ["home.level", "home.light", "home.other"],
+        });
+        assert.equal(ok, false);
+        assert.deepEqual(
+            diagnostics.map((problem: string) => problem.match(/"(.*?)" isn't marked as optional/)?.[1]),
+            ["home.level", "home.other"],
+        );
+    });
+
+    it("isn't in control of a device that it can't change", async () => {
+        const world = setup();
+        connectLight(world.gate);
+        const uses = { "lighting.color": { optional: true } };
+        world.gate.planUnits({ units: { mood: view(uses) } });
+        const source = `import { useEffect, useState } from "react";
+import { color, inControl } from "@wyco/lighting";
+export default function V() {
+    const [mine, setMine] = useState<boolean | null>(null);
+    useEffect(() => { const s = inControl().subscribe(setMine); return () => s.unsubscribe(); }, []);
+    return <p>{String(mine)} {String(!!color)}</p>;
+}`;
+        const text = async (trial: object) => (await world.post("/units/mood/try", trial)).body.view.text;
+        assert.equal(await text({ source }), "true true");
+        assert.equal(await text({ without: ["lighting.color"] }), "false false");
     });
 });

@@ -3,6 +3,7 @@ import {
     type AsksWhen,
     type CapabilityLabel,
     type CapabilityShape,
+    type Grant,
     type JsonSchema,
     type RevisionRef,
     type UnitManifest,
@@ -138,6 +139,9 @@ export function changesAtSource(
     });
 }
 
+/** Whether the unit can do without it says nothing about what it may do. */
+const whatItAllows = ({ optional: _, ...grant }: Grant) => canonicalJson(grant);
+
 /** Why an update needs a decision by the user. Empty if it asks for no more than was approved. */
 export function escalationReasons(before: ComparedUnit, after: ComparedUnit): string[] {
     const { manifest: previous } = before;
@@ -175,7 +179,7 @@ export function escalationReasons(before: ComparedUnit, after: ComparedUnit): st
         if (nextUse.start && !prevUse.start) {
             reasons.push(`Can start "${id}" now`);
         }
-        if (nextUse.shape === "action" && canonicalJson(prevGrant) !== canonicalJson(nextGrant)) {
+        if (nextUse.shape === "action" && whatItAllows(prevGrant) !== whatItAllows(nextGrant)) {
             reasons.push(`Modified grant for the action "${id}"`);
         }
 

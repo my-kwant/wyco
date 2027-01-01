@@ -237,6 +237,8 @@ function behaviourOf(use: CapabilityUse, runs: UnitManifest["runs"], device?: Ch
     return [];
 }
 
+const OPTIONAL_DOC = "Undefined if the user has turned it off.";
+
 const STARTING_DOC =
     "Runs it for as long as you are subscribed. It can interrupt other apps, so call this when the user wants it, and not when you open.";
 
@@ -275,7 +277,13 @@ export function generateDeclarations({ runs, capabilities, devices, input, outpu
 
             // One that following doesn't start
             const isProgram = use.start !== undefined;
-            const description = [use.description, ...behaviourOf(use, runs, device)].filter(Boolean).join("\n");
+            const description = [
+                use.description,
+                ...behaviourOf(use, runs, device),
+                ...(use.optional ? [OPTIONAL_DOC] : []),
+            ]
+                .filter(Boolean)
+                .join("\n");
 
             const extraTags = [`@shape ${use.shape}`];
             if (use.asks_when) {
@@ -301,11 +309,19 @@ export function generateDeclarations({ runs, capabilities, devices, input, outpu
                 retTs = returnsNothing(use) ? "Promise<void>" : `Promise<${outputTs}>`;
             }
 
-            decls.push(`${fnDoc}    export function ${fnName}(input${opt}: ${inputTs}): ${retTs};`);
+            const signature = `(input${opt}: ${inputTs})`;
+            const start = `start(): Observable<${jsonSchemaToTsType(use.output_schema, "        ")}>;`;
+            const startDoc = `/** ${STARTING_DOC} */`;
+            if (use.optional) {
+                const type = use.start
+                    ? `{\n        ${signature}: ${retTs};\n        ${startDoc}\n        ${start}\n    }`
+                    : `(${signature} => ${retTs})`;
+                decls.push(`${fnDoc}    export const ${fnName}: ${type} | undefined;`);
+                continue;
+            }
+            decls.push(`${fnDoc}    export function ${fnName}${signature}: ${retTs};`);
             if (use.start) {
-                const runsTs = jsonSchemaToTsType(use.output_schema, "        ");
-                const start = `/** ${STARTING_DOC} */\n        function start(): Observable<${runsTs}>;`;
-                decls.push(`    export namespace ${fnName} {\n        ${start}\n    }`);
+                decls.push(`    export namespace ${fnName} {\n        ${startDoc}\n        function ${start}\n    }`);
             }
         }
 

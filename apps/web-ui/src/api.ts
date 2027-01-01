@@ -8,6 +8,7 @@ import type {
     ConfirmationMode,
     DecisionRecord,
     DisclosureTierSpec,
+    Grant,
     Signal,
     UnitLifecycle,
     UnitManifest,
@@ -101,6 +102,8 @@ export interface AccessOrigin {
     capability_id: string;
     /** Null when that is not known. */
     granted_by: Pick<RevisionSummary, "id" | "number" | "decision"> | null;
+    /** When the user turned it on again, if they had turned it off. */
+    turned_on_at?: number;
 }
 
 /** What wyco enforces for one capability of a unit, whatever its source says by now. */
@@ -118,6 +121,12 @@ export interface UnitAccess
     asks: ConfirmationMode;
 }
 
+/** An optional part of a unit that the user turned off, with what it would do if it were on. */
+export interface TurnedOffPart {
+    grant: Grant;
+    access: UnitAccess;
+}
+
 export interface UnitSummary {
     id: string;
     /** Tells it from an earlier unit with the same ID. Null if none of its updates was ever finished. */
@@ -129,6 +138,9 @@ export interface UnitSummary {
     /** Of the shown version. Empty while that is only a plan. */
     access: UnitAccess[];
     approved_access: UnitAccess[] | null;
+    /** What the user turned off of each of these two. Neither its manifest nor its access has it. */
+    turned_off: TurnedOffPart[];
+    approved_turned_off: TurnedOffPart[];
     /** What the user doesn't want to be asked about, for the shown version and for the one in force. */
     unasked: AskReason[];
     approved_unasked: AskReason[];
@@ -410,6 +422,24 @@ export const clearDevice = (source: string) => changeDevice(source, "clear", {})
 export const dropPriority = (source: string, priority: DevicePriority) =>
     changeDevice(source, "drop-priority", priority);
 
+/** What the user wants for each unit that they decide on, by unit ID and then by what it uses. */
+export type PartsByUnit = Record<string, string[]>;
+
+/** What depends on which parts of an update the user turned off. */
+export type Reviewed = Pick<
+    UnitSummary,
+    "manifest" | "access" | "turned_off" | "unasked" | "escalation_reasons" | "approval_digest"
+>;
+
+/** How the waiting update of a unit, and those that belong to it, would be with exactly these parts turned off. */
+export async function reviewWith(unitId: string, turnedOff: PartsByUnit): Promise<Record<string, Reviewed>> {
+    const res = await postJson(`/units/${encodeURIComponent(unitId)}/review`, { turned_off: turnedOff });
+    if (!res.ok) {
+        throw new Error(await res.text());
+    }
+    return ((await res.json()) as { units: Record<string, Reviewed> }).units;
+}
+
 /**
  * Allows the waiting update of a unit, and those that belong to it. `unasked` is what the user doesn't
  * want to be asked about in each of them.
@@ -417,28 +447,29 @@ export const dropPriority = (source: string, priority: DevicePriority) =>
 export async function approveUnits(
     unitId: string,
     digest: string,
-    unasked: Record<string, AskReason[]>,
+    { unasked, turnedOff }: { unasked: Record<string, AskReason[]>; turnedOff: PartsByUnit },
 ): Promise<void> {
-    const res = await postJson(`/units/${encodeURIComponent(unitId)}/approve`, { digest, unasked });
+    const res = await postJson(`/units/${encodeURIComponent(unitId)}/approve`, {
+        digest,
+        unasked,
+        turned_off: turnedOff,
+    });
     if (!res.ok) {
         throw new Error(await res.text());
     }
 }
 
 /** Says what the user doesn't want to be asked about before the calls of a unit. */
-export async function setUnasked(
-    { id, installation_id }: UnitSummary,
-    unasked: AskReason[],
-): Promise<void> {
-    const res = await postJson(`/units/${encodeURIComponent(id)}/questions`, { unasked, installation_id });
-    if (!res.ok) {
-        const answer = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(answer.error ?? `Couldn't change the questions: ${res.status}`);
-    }
-}
+export const setUnasked = ({ id, installation_id }: UnitSummary, unasked: AskReason[]) =>
+    mustWork(postJson(`/units/${encodeURIComponent(id)}/questions`, { unasked, installation_id }));
 
-export async function declineUpdates(unitId: string, digest: string): Promise<void> {
-    const res = await postJson(`/units/${encodeURIComponent(unitId)}/decline`, { digest });
+/** Turns off exactly these optional parts of a unit in use. */
+export const setTurnedOff = ({ id, installation_id }: UnitSummary, turnedOff: string[]) =>
+    mustWork(postJson(`/units/${encodeURIComponent(id)}/parts`, { turned_off: turnedOff, installation_id }));
+
+/** `unwanted` is what the user said they don't want. Their agent hears it. */
+export async function declineUpdates(unitId: string, digest: string, unwanted: PartsByUnit): Promise<void> {
+    const res = await postJson(`/units/${encodeURIComponent(unitId)}/decline`, { digest, unwanted });
     if (!res.ok) {
         throw new Error(await res.text());
     }

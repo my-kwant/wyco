@@ -1,6 +1,7 @@
 import type { Requester } from "@wyco/core";
 import { environmentId, environmentToSave, type DescribedEnvironment } from "../gate/environments.js";
 import type { Draft, SubmitUpdateResult, UnitRecord, UnitVersion, WycoGate } from "../gate/gate.js";
+import { staysOff } from "../gate/turned-off.js";
 import { UnitError, type UnitSet } from "../gate/unit-set.js";
 import type { RenderChecker, RenderReport, TrialReport } from "../preview/render-check.js";
 import { buildUnit } from "./code.js";
@@ -16,6 +17,8 @@ export interface Attempt extends Pick<Draft, "source" | "input" | "sample_data">
     edits?: string;
     /** What to click on in a view, one after the other, by its label. */
     clicks?: string[];
+    /** Optional parts to open a view without, by ID, as if the user had turned them off. */
+    without?: string[];
     screenshot?: boolean;
 }
 
@@ -62,6 +65,9 @@ const namesOf = (unitIds: readonly string[]) => unitIds.map((id) => `"${id}"`).j
 
 const UNUSABLE =
     "The view was opened with made-up data and was unusable. If it needs particular values to show anything, supply them in sample_data.";
+
+const NOT_OPTIONAL =
+    "The user can turn off what is optional, and the view has to be of use after that. Show something in its place, or leave out the mark.";
 
 interface Built {
     set: UnitSet;
@@ -164,7 +170,7 @@ export class SubmissionQueue {
     }
 
     /** Builds the latest code of a unit. If that is a view, also uses it with made-up data. */
-    private async check(unitId: string, { clicks, screenshot, ...sent }: Attempt): Promise<TryAnswer> {
+    private async check(unitId: string, { clicks, without = [], screenshot, ...sent }: Attempt): Promise<TryAnswer> {
         const { draft, latest } = this.gate.getUnit(unitId)!;
         let environment: DescribedEnvironment;
         try {
@@ -181,6 +187,8 @@ export class SubmissionQueue {
         const built = await buildUnit(environment, latest.source!);
         const isView = environment.runs === "screen";
         const problems = isView ? (this.renderChecker?.problemsWith(environment, { input, sampleData }) ?? []) : [];
+        const needed = without.filter((id) => staysOff([id], latest.manifest).length === 0);
+        problems.push(...needed.map((id) => `without: "${id}" isn't marked as optional in the plan of this unit`));
         const diagnostics = [...built.diagnostics, ...problems];
         if (!built.code || diagnostics.length > 0) {
             return { ok: false, diagnostics };
@@ -190,16 +198,15 @@ export class SubmissionQueue {
         if (!isView || !this.renderChecker) {
             return { ok: true, ...warnings };
         }
-        const view = await this.renderChecker.tryOut({
-            environment,
-            bundle: built.code,
-            input,
-            sampleData,
-            clicks,
-            screenshot,
-        });
-        return view.status === "broken"
-            ? { ok: false, diagnostics: [...(view.problems ?? []), UNUSABLE], ...warnings, view }
+        const opened = { environment, bundle: built.code, input, sampleData };
+        const view = await this.renderChecker.tryOut({ ...opened, clicks, without, screenshot });
+        if (view.status === "broken") {
+            return { ok: false, diagnostics: [...(view.problems ?? []), UNUSABLE], ...warnings, view };
+        }
+        // What an agent looks at without a part says nothing about the others
+        const missing = without.length > 0 ? [] : await this.renderChecker.problemsWithoutOptional(opened, view);
+        return missing.length > 0
+            ? { ok: false, diagnostics: [...missing, NOT_OPTIONAL], ...warnings, view }
             : { ok: true, ...warnings, view };
     }
 
@@ -344,11 +351,14 @@ export class SubmissionQueue {
                 unusable[id] = problems;
                 continue;
             }
-            const { bundle } = version;
-            const render = await this.renderChecker.check({ environment, bundle, input, sampleData });
+            const opened = { environment, bundle: version.bundle, input, sampleData };
+            const render = await this.renderChecker.check(opened);
             answers[id].render = render;
+            const missing = await this.renderChecker.problemsWithoutOptional(opened, render);
             if (render.status === "broken") {
                 unusable[id] = [...(render.problems ?? []), UNUSABLE];
+            } else if (missing.length > 0) {
+                unusable[id] = [...missing, NOT_OPTIONAL];
             } else {
                 // Other problems are only reported: made-up data can look wrong where real data would not
                 version.viewCheck = render.status;

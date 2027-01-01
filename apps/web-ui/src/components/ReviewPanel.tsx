@@ -5,20 +5,27 @@ import {
     approveUnits,
     declineUpdates,
     fetchWaitingCode,
+    reviewWith,
     startUnit,
     type DeviceStatus,
+    type PartsByUnit,
+    type Reviewed,
     type UnitSummary,
 } from "../api.js";
 import {
     asksOnlyAboutCode,
+    coveredAbove,
     isNewCode,
+    linesOf,
     mainOf,
     makesCodeWait,
+    nameOfCall,
     namesOf,
     quoted,
     reveal,
     sinceRead,
     startsOnceAllowed,
+    turnedOffWith,
     withUnasked,
 } from "../describe.js";
 import { AskTable } from "./AskTable.js";
@@ -66,6 +73,8 @@ function ReviewedUnit({
     unit,
     unasked,
     onUnasked,
+    onTurn,
+    covered,
     catalogue,
     keepsRunning,
     onKeepRunning,
@@ -73,11 +82,15 @@ function ReviewedUnit({
     unit: UnitSummary;
     unasked: AskReason[];
     onUnasked: (unasked: AskReason[]) => void;
+    onTurn: (id: string, isOn: boolean) => Promise<void>;
+    /** What says the same as a line further up, by ID. */
+    covered: ReadonlySet<string> | undefined;
     catalogue: ReadonlyMap<string, CapabilityDescriptor>;
     keepsRunning: boolean;
     onKeepRunning: (isOn: boolean) => void;
 }) {
-    const { manifest, approved_manifest: approved } = unit;
+    const { manifest, approved_manifest: approved, turned_off: turnedOff } = unit;
+    const allUses = { ...manifest.uses, ...Object.fromEntries(turnedOff.map(({ grant, access }) => [access.id, grant])) };
     // The access list below already shows these two
     const otherReasons = unit.escalation_reasons.filter(
         (reason) => !/^(Added new capability|Widened disclosure tier)/.test(reason),
@@ -111,9 +124,13 @@ function ReviewedUnit({
             <Access
                 manifest={manifest}
                 approved={approved}
-                access={withUnasked(unit.access, manifest, unasked)}
+                access={unit.access}
                 approvedAccess={unit.approved_access}
+                turnedOff={turnedOff}
+                approvedTurnedOff={unit.approved_turned_off}
+                covered={covered}
                 catalogue={catalogue}
+                onTurn={onTurn}
             />
             <AskTable
                 manifest={manifest}
@@ -144,9 +161,53 @@ function ReviewedUnit({
             )}
             <details>
                 <summary>Full manifest</summary>
-                <pre>{reveal(JSON.stringify(manifest, null, 2))}</pre>
+                <pre>{reveal(JSON.stringify({ ...manifest, uses: allUses }, null, 2))}</pre>
             </details>
         </>
+    );
+}
+
+/** Lets the user say what they don't want. They don't have to. */
+function Unwanted({
+    shown,
+    unwanted,
+    catalogue,
+    onChange,
+}: {
+    shown: UnitSummary[];
+    unwanted: PartsByUnit;
+    catalogue: ReadonlyMap<string, CapabilityDescriptor>;
+    onChange: (unwanted: PartsByUnit) => void;
+}) {
+    return (
+        <div className="review">
+            <p>
+                What don't you want? The agent hears it, and can send you a version without it. You can also just
+                decline.
+            </p>
+            <ul className="unwanted">
+                {linesOf(shown).map(({ unitId, id }) => {
+                    const ids = unwanted[unitId] ?? [];
+                    const isUnwanted = ids.includes(id);
+                    const others = ids.filter((other) => other !== id);
+                    return (
+                        <li key={`${unitId} ${id}`}>
+                            <label>
+                                <input
+                                    type="checkbox"
+                                    checked={isUnwanted}
+                                    onChange={() => onChange({ ...unwanted, [unitId]: isUnwanted ? others : [...ids, id] })}
+                                />
+                                <span>
+                                    {nameOfCall(id, catalogue)}
+                                    {shown.length > 1 && `, used by ${unitTitle(unitId)}`}
+                                </span>
+                            </label>
+                        </li>
+                    );
+                })}
+            </ul>
+        </div>
     );
 }
 
@@ -180,13 +241,28 @@ export function ReviewPanel({
     const [keep, setKeep] = useState<Record<string, boolean>>({});
     /** What they don't want to be asked about, where that isn't what they chose before. */
     const [chosen, setChosen] = useState<Record<string, AskReason[]>>({});
+    /** What comes of the parts that they turned off or on here, and which version they did that in. */
+    const [turned, setTurned] = useState<{ digest: string; units: Record<string, Reviewed> } | null>(null);
+    /** Null until they decline, and then what they say they don't want. */
+    const [unwanted, setUnwanted] = useState<PartsByUnit | null>(null);
 
     const since = sinceRead(read, latest);
-    const review = since === "same" && latest ? latest : read;
+    const waiting = since === "same" && latest ? latest : read;
+    /** The version that waits, whatever they turn off. */
+    const version = mainOf(waiting).approval_digest;
+    const review = waiting.map((unit) => ({ ...unit, ...(turned?.digest === version ? turned.units[unit.id] : {}) }));
     const main = mainOf(review);
     const keepsRunning = (unit: UnitSummary) => keep[unit.id] ?? startsOnceAllowed(unit, review, devices);
     const unaskedIn = ({ id, unasked }: UnitSummary) => chosen[id] ?? unasked;
     const view = main.manifest.runs === "screen" ? main : null;
+    const turnedOff = Object.fromEntries(
+        review.map(({ id, turned_off: parts }) => [id, parts.map(({ access }) => access.id)]),
+    );
+    /** As the user reads it, from the top. */
+    const shown = [...review]
+        .reverse()
+        .map((unit) => ({ ...unit, access: withUnasked(unit.access, unit.manifest, unaskedIn(unit)) }));
+    const covered = coveredAbove(shown);
 
     const decide = async (work: () => Promise<UnitSummary | null>) => {
         setBusy(true);
@@ -198,10 +274,21 @@ export function ReviewPanel({
             setBusy(false);
         }
     };
+    const turn = async (unit: UnitSummary, id: string, isOn: boolean) => {
+        setBusy(true);
+        setError(null);
+        try {
+            const next = { ...turnedOff, [unit.id]: turnedOffWith(unit.turned_off, id, isOn) };
+            setTurned({ digest: version, units: await reviewWith(main.id, next) });
+        } catch (err) {
+            setError(message(err));
+        }
+        setBusy(false);
+    };
     const approve = () =>
         decide(async () => {
             const unasked = Object.fromEntries(review.map((unit) => [unit.id, unaskedIn(unit)]));
-            await approveUnits(main.id, main.approval_digest, unasked);
+            await approveUnits(main.id, main.approval_digest, { unasked, turnedOff });
             for (const unit of review) {
                 if (canBeSwitchedOn(unit) && keepsRunning(unit)) {
                     await startUnit(unit.id);
@@ -211,16 +298,32 @@ export function ReviewPanel({
         });
     const decline = () =>
         decide(async () => {
-            await declineUpdates(main.id, main.approval_digest);
+            await declineUpdates(main.id, version, unwanted ?? {});
             return null;
         });
+    // There is nothing to choose if it only has other code, or uses nothing
+    const canSayWhy = !asksOnlyAboutCode(review) && linesOf(shown).length > 0;
 
-    const answers = (
+    const answers = unwanted ? (
+        <>
+            <button type="button" className="secondary" disabled={busy} onClick={() => setUnwanted(null)}>
+                Back
+            </button>
+            <button type="button" disabled={busy} onClick={() => void decline()}>
+                Decline
+            </button>
+        </>
+    ) : (
         <>
             <button type="button" className="secondary" onClick={onClose}>
                 Not now
             </button>
-            <button type="button" className="secondary" disabled={busy} onClick={() => void decline()}>
+            <button
+                type="button"
+                className="secondary"
+                disabled={busy}
+                onClick={() => (canSayWhy ? setUnwanted({}) : void decline())}
+            >
                 Decline
             </button>
             <button type="button" disabled={busy} onClick={() => void approve()}>
@@ -233,7 +336,7 @@ export function ReviewPanel({
 
     return (
         <Panel
-            title={titleOf(review)}
+            title={unwanted ? `Decline ${namesOf(review, quoted)}?` : titleOf(review)}
             onClose={onClose}
             actions={
                 <>
@@ -263,6 +366,8 @@ export function ReviewPanel({
                                 onClick={() => {
                                     setRead(latest);
                                     setChosen({});
+                                    setTurned(null);
+                                    setUnwanted(null);
                                     setError(null);
                                 }}
                             >
@@ -274,29 +379,35 @@ export function ReviewPanel({
             }
         >
             {/* A new version starts at the top, with nothing unfolded */}
-            <div className="review" key={main.approval_digest}>
-                {review.length > 1 && <p>These use each other, so you decide on them together.</p>}
-                {[...review].reverse().map((unit) => (
-                    <section key={unit.id} className="review">
-                        {review.length > 1 && <h3>{unitTitle(unit.id)}</h3>}
-                        <ReviewedUnit
-                            unit={unit}
-                            unasked={unaskedIn(unit)}
-                            onUnasked={(unasked) => setChosen((all) => ({ ...all, [unit.id]: unasked }))}
-                            catalogue={catalogue}
-                            keepsRunning={keepsRunning(unit)}
-                            onKeepRunning={(isOn) => setKeep((all) => ({ ...all, [unit.id]: isOn }))}
-                        />
-                    </section>
-                ))}
-                <p className="faint">
-                    What stands in “quotation marks” was written by the agent or a source, and wyco hasn't
-                    checked it. You are allowing this access, not one version of the code.{" "}
-                    {review.some((unit) => unaskedIn(unit).some(makesCodeWait))
-                        ? "With what you switched off above, new code waits for you even if it stays within this access."
-                        : "An agent can change the code later without asking, as long as it stays within this access."}
-                </p>
-            </div>
+            {unwanted ? (
+                <Unwanted shown={shown} unwanted={unwanted} catalogue={catalogue} onChange={setUnwanted} />
+            ) : (
+                <div className="review" key={version}>
+                    {review.length > 1 && <p>These use each other, so you decide on them together.</p>}
+                    {shown.map((unit) => (
+                        <section key={unit.id} className="review">
+                            {review.length > 1 && <h3>{unitTitle(unit.id)}</h3>}
+                            <ReviewedUnit
+                                unit={unit}
+                                unasked={unaskedIn(unit)}
+                                onUnasked={(unasked) => setChosen((all) => ({ ...all, [unit.id]: unasked }))}
+                                onTurn={(id, isOn) => turn(unit, id, isOn)}
+                                covered={covered.get(unit.id)}
+                                catalogue={catalogue}
+                                keepsRunning={keepsRunning(unit)}
+                                onKeepRunning={(isOn) => setKeep((all) => ({ ...all, [unit.id]: isOn }))}
+                            />
+                        </section>
+                    ))}
+                    <p className="faint">
+                        What stands in “quotation marks” was written by the agent or a source, and wyco hasn't
+                        checked it. You are allowing this access, not one version of the code.{" "}
+                        {review.some((unit) => unaskedIn(unit).some(makesCodeWait))
+                            ? "With what you switched off above, new code waits for you even if it stays within this access."
+                            : "An agent can change the code later without asking, as long as it stays within this access."}
+                    </p>
+                </div>
+            )}
         </Panel>
     );
 }

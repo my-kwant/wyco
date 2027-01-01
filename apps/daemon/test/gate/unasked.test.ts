@@ -191,7 +191,7 @@ describe("an update of a unit with questions switched off", () => {
         const { status } = submit(gate, { board: view(uses) }).board!;
         assert.equal(status, "awaiting_approval");
         assert.deepEqual(unaskedOf(gate, "board"), ["sensitive", "untrusted"], "Nothing is allowed yet");
-        gate.approveUnit("board", undefined, chosen);
+        gate.approveUnit("board", undefined, { unasked: chosen });
         return unaskedOf(gate, "board");
     }
 
@@ -256,7 +256,7 @@ describe("an update of a unit with questions switched off", () => {
         },
         "takes an input, and the user is said to have chosen for it": (gate) => {
             submit(gate, { watch: program({ ...USES, "clock.read": {} }, { input: TEXT }) });
-            gate.approveUnit("watch", undefined, { watch: ["sensitive"] });
+            gate.approveUnit("watch", undefined, { unasked: { watch: ["sensitive"] } });
         },
         "has questions switched off while it takes an input": (gate) => {
             submit(gate, { watch: PER_CALL });

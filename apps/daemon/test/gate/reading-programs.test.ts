@@ -137,7 +137,7 @@ describe("What the user decides about starting a program", () => {
         gate.registry.register({ ...descriptor, id: "fan.speed", server_id: "fan" }, async () => null);
         install(gate, { mode: program({ ...LIGHT, "fan.speed": {} }) });
         submit(gate, { board: view({ mode: START }) });
-        const digest = () => gate.approvalDigest(gate.getUnit("board")!);
+        const digest = () => gate.reviewOf("board").digest;
         const before = digest();
         assert.equal(digest(), before);
         // That needs no approval, as it can do less now

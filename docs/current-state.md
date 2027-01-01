@@ -66,6 +66,7 @@ An **action** runs once and to its end. Everything else can be cancelled.
 | **Output** | What a program sends to the units that use it. A view can't have one yet |
 | **Plan** | One or more units that an agent plans together |
 | **Draft** | The latest manifest and source of a unit, possibly unfinished. Never runs |
+| **Optional** | What a unit can do without, marked in its manifest. You can turn it off, and the code then finds `undefined` |
 
 ### What is installed
 
@@ -116,7 +117,7 @@ A call depends on two chains, and they are fixed at different times. What the un
 3. **Submit.** The agent names units, and sends no code. Each is built again, after those that it uses, and views are opened again ([submissions.ts:106](../apps/daemon/src/units/submissions.ts#L106)). An approved unit that uses one of these, and would stop with the new version, is built again too. If one doesn't build, or a view is broken, nothing changes for any of them.
 4. **Save.** Each becomes a revision ([gate.ts:610](../apps/daemon/src/gate/gate.ts#L610)), and its draft ends.
 5. **Compare.** `escalationReasons` lists what widened since the active revision, and what its sources mean differently since ([escalation.ts:99](../apps/daemon/src/gate/escalation.ts#L99)). A first install always waits.
-6. **Decide.** Nothing widened: it goes live. Otherwise it waits for you. One decision covers all waiting units that need each other ([gate.ts:679](../apps/daemon/src/gate/gate.ts#L679)), and your answer must carry the digest of what you were shown ([gate.ts:1520](../apps/daemon/src/gate/gate.ts#L1520)).
+6. **Decide.** Nothing widened: it goes live. Otherwise it waits for you. You can turn off what is optional, and the digest is for exactly that choice. One decision covers all waiting units that need each other ([gate.ts:679](../apps/daemon/src/gate/gate.ts#L679)), and your answer must carry the digest of what you were shown ([gate.ts:1520](../apps/daemon/src/gate/gate.ts#L1520)).
 7. **Follow.** The slots change. Programs restart, and open views reload or offer to.
 
 ### A unit calls a capability
@@ -174,7 +175,7 @@ Each value that a program sends is checked against its output schema, wrapped in
 | On disk, in `~/.wyco` | Holds |
 | --- | --- |
 | `units/<unit>/unit.json` | The input, and the draft if there is one: manifest, code, and what to open the view with |
-| `units/<unit>/installation.json` | Active and waiting revision, decisions. With each update that went live, which update gave the unit its access |
+| `units/<unit>/installation.json` | Active and waiting revision, decisions. With each update that went live, which update gave the unit its access, and what you turned off |
 | `units/<unit>/revisions/<id>/` | Each revision and who sent it, until you remove the unit |
 | `environments/<id>.json` | Each environment, named after the digest of what it holds. Deleted with the last unit that uses it |
 | `devices.json` | Which devices you locked, and until when. Which app may always interrupt which |
@@ -205,7 +206,7 @@ No file imports another in a circle. The tests are sorted the same way.
 | --- | --- | --- | --- |
 | `src` | What you run, and what others import | `index` (starts the daemon), `pair`, `secret`, `exports` | 235 |
 | `http` | Who is calling, the routes, the shell's page | `app`, `auth`, `context`, `answers`, `unit-routes`, `call-routes`, `shell-routes`, `shell-page` | 1,158 |
-| `gate` | What units may do, and every call | `gate`, `calls`, `unit-set`, `difc`, `escalation`, `tiers`, `approvals`, `audit`, `ratelimit`, `validator`, `projector`, `environments`, `access`, `inbox`, `control`, `device-choices` | 5,075 |
+| `gate` | What units may do, and every call | `gate`, `calls`, `unit-set`, `difc`, `escalation`, `tiers`, `approvals`, `audit`, `ratelimit`, `validator`, `projector`, `environments`, `access`, `turned-off`, `inbox`, `control`, `device-choices` | 5,075 |
 | `units` | Installed units, their updates and their programs | `storage`, `revisions`, `environment-store`, `slots`, `sessions`, `caller`, `submissions`, `edits`, `code`, `programs`, `supervisor`, `turns` | 2,233 |
 | `sources` | `wyco.yaml`, MCP servers and their keys | `registry`, `mcp-client`, `secrets` | 1,330 |
 | `build` | Types for agents, and compiling what they write | `codegen`, `compiler`, `tailwind` | 1,018 |

@@ -351,3 +351,24 @@ export default ({ n }: Input) => send({ n }).pipe(
         assert.deepEqual([gate.approvals.list(), sent], [[], []]);
     });
 });
+
+describe("A program with a part that the user can turn off", () => {
+    it("finds undefined in its place, and runs again with each choice", { timeout: 30_000 }, async (t) => {
+        const uses = { "web.bank": { optional: true } };
+        const feed = {
+            manifest: program(uses, { output: { shape: "stream", schema: TEXT } }),
+            source: `
+import { concat, map, NEVER, of } from "rxjs";
+import { bank } from "@wyco/web";
+export default () => concat(bank ? bank({}).pipe(map((text) => ({ text }))) : of({ text: "without" }), NEVER);`,
+        };
+        const { gate, call } = await setup(t, { feed });
+        const { values } = call("feed").got;
+        await until(() => values.length === 1, "the whole program");
+        gate.setTurnedOff("feed", ["web.bank"]);
+        await until(() => values.length === 2, "the program without it");
+        gate.setTurnedOff("feed", []);
+        await until(() => values.length === 3, "the whole program again");
+        assert.deepEqual(values, [{ text: "PRIVATE" }, { text: "without" }, { text: "PRIVATE" }]);
+    });
+});

@@ -2,26 +2,38 @@ import { AskReasonSchema, strictestAsksWhen, type AskReason } from "@wyco/core";
 import { confirmationMode } from "@wyco/core/shell";
 import type { Context } from "hono";
 import { z } from "zod";
-import { isChange, type UnitCall } from "../gate/access.js";
+import { isChange, type RecordedUnit, type UnitCall } from "../gate/access.js";
 import type { CapabilityUse } from "../gate/environments.js";
-import type { UnitRecord } from "../gate/gate.js";
+import type { Review, UnitRecord } from "../gate/gate.js";
+import { turnedOffIn } from "../gate/turned-off.js";
 import { inWords } from "../problems.js";
 import { codeInUse } from "../units/code.js";
-import type { RunnableRevision } from "../units/slots.js";
+import type { RunnableRevision, WaitingUpdate } from "../units/slots.js";
 import { callStatus } from "./answers.js";
 import { requesterOf } from "./auth.js";
 import { newRoutes, type DaemonRoutes, type RouteContext } from "./context.js";
 
 const UnaskedSchema = z.array(AskReasonSchema);
 
+/** IDs of what a unit uses. */
+const UsedSchema = z.array(z.string());
+
+/** What the user turned off, by unit ID. */
+const ReviewSchema = z.object({ turned_off: z.record(UsedSchema).optional() });
+
 /** Says what the user was looking at when they decided. */
 const DisplayedSchema = z.object({ digest: z.string() });
 
-/** By unit ID, what the user doesn't want to be asked about. */
-const ApprovedSchema = DisplayedSchema.extend({ unasked: z.record(UnaskedSchema).optional() });
+/** By unit ID, what they turned off and what they don't want to be asked about. */
+const ApprovedSchema = DisplayedSchema.merge(ReviewSchema).extend({ unasked: z.record(UnaskedSchema).optional() });
 
-/** `installation_id` says which unit the user was looking at: another one may have the ID by now. */
-const QuestionsSchema = z.object({ unasked: UnaskedSchema, installation_id: z.string().nullable() });
+/** By unit ID, what they don't want. */
+const DeclinedSchema = DisplayedSchema.extend({ unwanted: z.record(UsedSchema).optional() });
+
+/** Says which unit the user was looking at: another one may have the ID by now. */
+const ShownUnitSchema = z.object({ installation_id: z.string().nullable() });
+const QuestionsSchema = ShownUnitSchema.extend({ unasked: UnaskedSchema });
+const PartsSchema = ShownUnitSchema.extend({ turned_off: UsedSchema });
 
 const InputSchema = z.record(z.unknown());
 
@@ -33,6 +45,7 @@ const AttemptSchema = z.object({
     input: InputSchema.optional(),
     sample_data: z.record(z.unknown()).optional(),
     clicks: z.array(z.string()).max(MAX_CLICKS).optional(),
+    without: UsedSchema.optional(),
     screenshot: z.boolean().optional(),
 });
 
@@ -85,7 +98,7 @@ function whyPaused({ slot, waiting }: UnitRecord): { status: string; message: st
  * what can change in the programs that it may start.
  */
 function shownAccess(
-    revision: RunnableRevision,
+    { manifest }: RecordedUnit,
     calls: readonly UnitCall[],
     starts: ReadonlyMap<string, readonly CapabilityUse[]>,
     unasked: readonly AskReason[],
@@ -99,10 +112,36 @@ function shownAccess(
         const asksWhen = acting.map((use) => use.asks_when).reduce(strictestAsksWhen, undefined);
         const reasons = [...new Set(made.flatMap((call) => call.reasons))];
         const asked = reasons.filter((reason) => !unasked.includes(reason));
-        const asks = confirmationMode(asked, revision.manifest.uses[id]?.confirm);
+        const asks = confirmationMode(asked, manifest.uses[id]?.confirm);
         const starting = start === undefined ? {} : { start, changes: changes.map((use) => use.id) };
         return { id, shape, labels, asks_when: asksWhen, tier, ...starting, shows, output_schema, reasons, asks };
     });
+}
+
+type CallsOf = (unit: RecordedUnit) => UnitCall[];
+type StartsOf = (unit: RecordedUnit) => ReadonlyMap<string, readonly CapabilityUse[]>;
+
+/** What the shell shows of a version: all that it uses, and apart from that what the user turned off. */
+function shownVersion(
+    revision: RunnableRevision,
+    callsOf: CallsOf,
+    startsOf: StartsOf,
+    unasked: readonly AskReason[],
+) {
+    const { manifest, submitted } = revision;
+    const show = (unit: RecordedUnit) => shownAccess(unit, callsOf(unit), startsOf(unit), unasked);
+    const turnedOff = turnedOffIn(revision);
+    return {
+        manifest,
+        access: show(revision),
+        /** Each with what it would do if it were on. */
+        turned_off:
+            turnedOff.length > 0
+                ? show(submitted)
+                      .filter(({ id }) => turnedOff.includes(id))
+                      .map((access) => ({ grant: submitted.manifest.uses[access.id], access }))
+                : [],
+    };
 }
 
 /** Planning, submitting, approving, opening and running units. */
@@ -118,6 +157,26 @@ export function unitRoutes({
     const changedSince = (c: Context) =>
         c.json({ error: "The unit changed since you were asked. Close this and look at it again." }, 409);
 
+    /** What the shell shows of an update that waits. Depends on what the user turned off, also in the others. */
+    const shownUpdate = (unit: UnitRecord, { revision, reasons }: WaitingUpdate, review: Review) => {
+        const unasked = gate.unaskedAfterUpdate(unit, review);
+        const callsOf: CallsOf = (version) => gate.callsProposed(version, review.findUnit);
+        const startsOf: StartsOf = (version) => gate.startsProposed(version, review.findUnit);
+        return {
+            ...shownVersion(revision, callsOf, startsOf, unasked),
+            /** What the user no longer wants to be asked about. */
+            unasked,
+            escalation_reasons: reasons,
+            approval_digest: review.digest,
+        };
+    };
+    const shownInUse = (unit: UnitRecord, active: RunnableRevision) => {
+        const unasked = gate.unaskedOf(unit);
+        const callsOf: CallsOf = (version) => gate.callsInUse(version);
+        const startsOf: StartsOf = (version) => gate.startsInUse(version);
+        return { ...shownVersion(active, callsOf, startsOf, unasked), unasked };
+    };
+
     routes.get("/units", (c) => {
         // Agents scan this to find a unit, then read one in full with GET /units/:id
         if (c.get("role") === "agent") {
@@ -126,39 +185,32 @@ export function unitRoutes({
 
         const items = gate.listUnits().map((unit) => {
             const { id, active, waiting, slot } = unit;
-            const shown = waiting?.revision ?? active;
-            const unasked = gate.unaskedOf(unit);
-            const unaskedInShown = waiting ? gate.unaskedAfterUpdate(unit) : unasked;
+            const review = gate.reviewOf(id);
+            const inUse = active && shownInUse(unit, active);
             return {
                 id,
                 /** The history names it too, so that an earlier unit with this ID isn't taken for it. */
                 installation_id: gate.installationId(id),
                 lifecycle: unit.lifecycle,
-                manifest: gate.shownManifest(unit),
+                /** The update that waits, or else what is in use. A plan has no access yet. */
+                ...{ manifest: gate.shownManifest(unit), access: [], turned_off: [], unasked: [] },
+                ...{ escalation_reasons: [], approval_digest: review.digest },
+                ...(waiting ? shownUpdate(unit, waiting, review) : inUse),
                 /** What is in force now, so the shell can show what an update changes. */
-                approved_manifest: active?.manifest ?? null,
-                /** What each capability of the shown version means. Empty while that is a plan. */
-                access: shown
-                    ? shownAccess(shown, gate.callsProposed(shown), gate.startsProposed(shown), unaskedInShown)
-                    : [],
-                approved_access: active
-                    ? shownAccess(active, gate.callsInUse(active), gate.startsInUse(active), unasked)
-                    : null,
-                /** What the user no longer wants to be asked about, for the same two. */
-                unasked: unaskedInShown,
-                approved_unasked: unasked,
+                approved_manifest: inUse?.manifest ?? null,
+                approved_access: inUse?.access ?? null,
+                approved_turned_off: inUse?.turned_off ?? [],
+                approved_unasked: inUse?.unasked ?? [],
                 /** What its sources say now that the user never agreed to. It is paused if there is any. */
                 paused_by: slot.pausedBy,
                 /** What it couldn't do, because wyco has to ask first and can't in a program. */
                 blocked: gate.blockedCallsOf(unit),
                 /** The units that one decision covers, with this one. Empty while nothing waits. */
-                decided_with: gate.updatesWith(id),
-                approval_digest: gate.approvalDigest(unit),
+                decided_with: [...review.updates.keys()],
                 input: unit.input,
                 last_update_declined: unit.declined !== null,
                 /** What the render check said about the shown view, or null if nothing was recorded. */
-                view_check: shown?.view_check ?? null,
-                escalation_reasons: waiting?.reasons ?? [],
+                view_check: (waiting?.revision ?? active)?.view_check ?? null,
                 /** Changes when the view in use does. Null when there is none. */
                 view_key: (active?.manifest.runs === "screen" && slot.current?.key) || null,
                 running: supervisor.hasRuns(id),
@@ -215,6 +267,21 @@ export function unitRoutes({
         return c.json(answer, answer.ok ? 200 : 400);
     });
 
+    /** What the shell shows once the user turned something off or on in the updates that belong together. */
+    routes.post("/units/:id/review", async (c) => {
+        const unitId = c.req.param("id");
+        if (!gate.getUnit(unitId)) {
+            return notFound(c, unitId);
+        }
+        const parsed = ReviewSchema.safeParse(await c.req.json());
+        if (!parsed.success) {
+            return c.json({ error: inWords(parsed.error) }, 400);
+        }
+        const review = gate.reviewOf(unitId, parsed.data.turned_off);
+        const shown = [...review.updates].map(([id, update]) => [id, shownUpdate(gate.mustGetUnit(id), update, review)]);
+        return c.json({ units: Object.fromEntries(shown) });
+    });
+
     /** This and `decline` cover the updates that belong together. */
     routes.post("/units/:id/approve", async (c) => {
         const unitId = c.req.param("id");
@@ -225,8 +292,8 @@ export function unitRoutes({
         if (!parsed.success) {
             return c.json({ error: inWords(parsed.error) }, 400);
         }
-        const { digest, unasked } = parsed.data;
-        return c.json({ decisions: gate.approveUnit(unitId, digest, unasked) });
+        const { digest, unasked, turned_off: turnedOff } = parsed.data;
+        return c.json({ decisions: gate.approveUnit(unitId, digest, { unasked, turnedOff }) });
     });
 
     routes.post("/units/:id/decline", async (c) => {
@@ -234,11 +301,12 @@ export function unitRoutes({
         if (!gate.getUnit(unitId)) {
             return notFound(c, unitId);
         }
-        const parsed = DisplayedSchema.safeParse(await c.req.json());
+        const parsed = DeclinedSchema.safeParse(await c.req.json());
         if (!parsed.success) {
             return c.json({ error: inWords(parsed.error) }, 400);
         }
-        return c.json({ decisions: gate.declineUpdate(unitId, parsed.data.digest) });
+        const { digest, unwanted } = parsed.data;
+        return c.json({ decisions: gate.declineUpdate(unitId, digest, unwanted) });
     });
 
     /** Not for agents: what a unit may do without asking is for the user alone to say. */
@@ -256,6 +324,24 @@ export function unitRoutes({
             return changedSince(c);
         }
         gate.setUnasked(unitId, unasked);
+        return c.json({ ok: true });
+    });
+
+    /** Not for agents: turning a part on again gives the unit more access. */
+    routes.post("/units/:id/parts", async (c) => {
+        const unitId = c.req.param("id");
+        if (!gate.getUnit(unitId)) {
+            return notFound(c, unitId);
+        }
+        const parsed = PartsSchema.safeParse(await c.req.json());
+        if (!parsed.success) {
+            return c.json({ error: inWords(parsed.error) }, 400);
+        }
+        const { turned_off: turnedOff, installation_id: shown } = parsed.data;
+        if (shown !== gate.installationId(unitId)) {
+            return changedSince(c);
+        }
+        gate.setTurnedOff(unitId, turnedOff);
         return c.json({ ok: true });
     });
 

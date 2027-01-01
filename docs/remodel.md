@@ -103,11 +103,10 @@ This is the form that [step 1](#step-1-measured) measured. Its schema, with an e
       "runs": "screen",
       "uses": {
         "nas.shares.list": { "tier": "metadata_only" },
-        "nas.fan.setTargetTemp": { "confirm": "per_invocation" },
-        "hot-shares": {},
+        "nas.fan.setTargetTemp": { "confirm": "per_invocation", "optional": true },
+        "hot-shares": { "optional": true },
         "limits": { "tier": "write" }
-      },
-      "required": ["nas.shares.list"]
+      }
     },
     "limits": { "purpose": "When a share counts as nearly full", "file": { "type": "number" } }
   }
@@ -122,8 +121,7 @@ export default ({ min }: Input) =>
 
 * **One interface for all.** Every unit has an input and an output. For a view, the input is what is called props today.
 * **Long-lived or not is part of the interface.** A unit that transforms data once and one that watches for weeks differ only in how many values come back (`request` or `stream`).
-* **`required` works as in JSON Schema.** The unit can't do without what it lists.
-* **The rest is optional.** If the user declines it, the code gets `undefined`. The generated type says so, so the build makes the agent handle that case, and a view can hide the button.
+* **`optional` marks what the unit can do without** (changed 2027-01-01). If the user turns it off, the code gets `undefined`. The generated type says so, so the build makes the agent handle that case, and a view can hide the button. The measured form had it the other way round, with a list of what is `required`. [Why it changed](#approval-by-lines-built).
 * **`uses` replaces `used_by`.** Each unit has a manifest of its own, so nobody has to say which part uses what.
 * **An app is a view that shows others** (decided 2026-12-28). It has no access of its own. Combining two apps means adding one such unit.
 * **An answer lists only the units that are new or changed.** The others stay as they are.
@@ -213,22 +211,23 @@ Market desk
 
 The path stays as it is: plan, build, decide, activate. Each unit is approved, also if another unit has the same environment.
 
+**Built** on 2027-01-01, in [this form](#approval-by-lines-built):
+
 ```
-Home dashboard                                   [Approve all]
-  Change the fan's target temperature            [Approve]
-  See NAS share names and usage                  [Approve]
-  Hot shares
-    See NAS share names and usage                covered above
+Home dashboard
+  Change the fan's target temperature            [on]
+  See NAS share names and usage
+Hot shares
+  Covered above (1)
+                                    [Not now] [Decline] [Allow]
 ```
 
-* **All at once or line by line.** The menu follows the tree. What an outer line covers isn't asked again below.
-* **Declining something required** stops the unit. The agent hears which line it was, and can send a version without it.
-* **Declining something optional** leaves the unit running without it.
+* **All at once, and by line where there is a choice.** What an outer line covers isn't shown again below.
+* **Turning off something optional** leaves the unit running without it.
+* **Declining because of something required** stops the unit. The agent hears which line it was, and can send a version without it.
 * **The lines affect each other.** If the user approves both the NAS and the internet, there is a path between them, with [a line of its own](#allowing-a-path). With only one of them there isn't. The menu has to update with each choice, and the approval has to be tied to exactly that choice, as it is tied to a digest today.
 * **"Approve all" becomes a habit.** So whatever changes or sends something comes first, and for data from a private source it chooses "Ask each time" and never "Allow". What the user types is different: they decide each time what to type, so there it chooses "Allow".
 * **Access is yes or no at first.** Choosing a narrower access level in the menu would break code that was written for the wider one.
-
-Today an approval is all or nothing ([gate.ts:1107](../apps/daemon/src/gate/gate.ts#L1107)). wyco already works out, for each part of an app and each capability, whether access got wider ([escalation.ts:181](../apps/daemon/src/gate/escalation.ts#L181)). The same rules could compare an inner unit with its outer one.
 
 ### Allowing a path
 
@@ -452,7 +451,7 @@ The gate wasn't changed for any of these. It takes a capability as a description
 | One rule for agents, windows and background units, against today's two (2026-12-29) | The same answer on whether to ask, in all 224 combinations |
 | An app that can read private data saves through a local source, and a second app reads that and sends it out (today's rule only) | Neither step asks, if the source doesn't call that output private |
 
-**Not tried:** the tree of access, labels that follow a path, approving single lines, allowing a path, `for_agent`, `required`, and working out a file's labels from its writers. In the tests the labels were set by hand.
+**Not tried:** labels that follow a path, allowing a path, `for_agent`, and working out a file's labels from its writers. In the tests the labels were set by hand.
 
 ## Considered and dropped
 
@@ -488,7 +487,7 @@ The gate wasn't changed for any of these. It takes a capability as a description
 
 9. How are a file's labels worked out from everyone who may write to it, and what does the user see when a new writer changes them?
 10. Does an approval by lines stay short enough to read for a real app?
-11. Does the preview check a view both with and without each optional part?
+11. Does the preview check a view both with and without each optional part? **Yes,** and once without all of them ([built](#approval-by-lines-built)).
 12. Two apps that were made separately may both want a file called `limits`. Since a file is a unit, this is the same question as for any two units with the same ID, and one answer covers both. Until then, the approval has to say when something that exists is used or changed.
 13. Who gives a view its input when another view only shows it? If that value came from the outer view's code, private data could get into a unit that sends to the internet. A fixed value in the manifest would be safe.
 
@@ -542,7 +541,7 @@ Build in steps that can each be judged alone. After each one, go on unless the a
 | 1. Measure the new manifest with agents, before the daemon changes (`eval:manifests`). **[Passed](#step-1-measured) on 2026-12-29, at the third attempt.** | They write it at least as well as today's |
 | Before 2. Bring over the [privacy tasks](#where-the-ideas-come-from) of `agent-capacitor` (`eval:privacy`). **[Done](#before-step-2-measured) on 2026-12-29.** | They run against today's wyco and give a number to compare with |
 | 2. One kind of unit, with an input and an output, that others can use. One rule for every caller, with labels that name their source. [Planned](#step-2-planned), and all three parts are built: [the switch](#the-switch-built), [inputs](#inputs-built), and [messages and calls by agents](#messages-and-calls-by-agents-built). The privacy tasks [passed again](#the-privacy-tasks-after-step-2). | The simplest app got simpler to write, and the old kinds and the second set of rules are deleted |
-| 3, the last one. [`asks_when` instead of `effect`](#after-the-switch-asks_when-replaces-effect-built) and [drafts](#drafts-built) are built. Then comes approval by lines with the tree of access. Measure the manifest again if it changes. | The user understands the approval of a real app without help |
+| 3, the last one. [`asks_when` instead of `effect`](#after-the-switch-asks_when-replaces-effect-built), [drafts](#drafts-built) and [approval by lines](#approval-by-lines-built) are built. The manifest changed with the last one, so it has to be measured again. | The user understands the approval of a real app without help |
 | ~~4. Files~~ Moved to M8 | An app like a market desk works without a question for every quote, and nothing private leaves unasked |
 | ~~5.~~ Moved to M11. Background runs ([started and stopped by agents](#agents-that-switch-programs-built) already), waiting questions, schedules and the hat | A warning reaches the user's phone while they are away, and they would leave the hat on for an hour |
 
@@ -1262,6 +1261,59 @@ With the same local model and the same number of runs, before and after, both on
 * **No agent had to be reminded to submit,** and none changed its code after that. Before, 21 of 56 tried their view only after submitting it, and 4 of them then submitted again.
 * **The two that failed have nothing to do with drafts.** One agent switched the mode on without being asked, so the panel that should have said "off" said "on". In the other, a view showed a total without its cents.
 * **Two kinds of refusals were wyco's fault, and are fixed.** 11 of 20 in `eval:light` were for made-up data: agents gave a stream one value, and wyco wanted a list. Now one value counts as a list of one. And an agent that forgot `unit_id` was told that only the shell may do this. Now it hears that `unit_id` is missing. Measured again with the two tasks that had it most, `moods-panel` and `gaming-gauge`: a plan or code was refused in 1 of 6 runs, where it had been 8 of 10. Five times, an agent gave a stream one value.
+
+## Approval by lines, built
+
+Decided and built on 2027-01-01, as the second half of what was left of step 3.
+
+**The problem.** An approval was all or nothing. Somebody who liked an app but not its internet access could only decline all of it, and the agent didn't hear why.
+
+**The agent marks what the app can do without, and the user can turn that off.**
+
+```json
+"uses": {
+  "calendar.today": {},
+  "weather.forecast": { "optional": true }
+}
+```
+
+```ts
+forecast?.({ days: 1 }).subscribe(show)
+```
+
+* **Everything else stays one question.** A line without the mark has no switch. An app without any mark looks as it did before, and apps that the user has already don't change.
+* **The mark is on what is optional, and not on what is required.** An agent that forgets a list of what is required would have to handle every missing part in its code. One that forgets `optional` writes an ordinary app.
+* **A switch starts on.** Someone who doesn't care clicks once, as before.
+* **Each switch changes the other lines.** Without private data in the app, its forecast doesn't ask any more. So wyco works all of it out again for each choice, and the approval is tied to exactly that.
+* **It can be changed later,** in the access of a view or the panel of a program. Only the user can do that. What they turn on then says so, instead of naming an update.
+* **The mark alone is no change.** Adding or removing `optional` asks nothing, and marks no line as changed.
+
+**In the daemon, the version in use is the one without what is off.** What a call may do, what asks, and what an update is compared with all go by that one. So there is no second check that somebody could forget.
+
+| What happens | What comes of it |
+| --- | --- |
+| The code calls something that is off | It finds `undefined`. If it asks wyco in another way, it is refused |
+| An update still marks it as optional | It stays off, and nobody is asked |
+| An update needs it | That is new access, so the user is asked |
+| An update doesn't use it any more | wyco forgets the choice |
+| The user turns something on again | What they had switched off about questions counts only as far as [it still means the same](#what-wyco-asks-about-built) |
+
+* **Other apps don't notice a switch.** They go by all that an app asked for. Otherwise, turning on private data in one app would stop every app that uses it. The price: such an app may ask before it sends something although the private part is off.
+* **What is off is saved together with the version in use,** in one write. So it can't come back on after a crash.
+* **`inControl()` sends `false`** if all that could change the device is off. It is no extra case for the code.
+
+**An optional part that breaks the view isn't optional.** wyco opens a view once without each such part, and once without all of them. If that shows nothing, or fails where the whole view doesn't, `try_unit` says so and `submit_units` refuses it. `try_unit` also takes `without`, to look at the view in that state and click through it.
+
+**Declining can say what it was about.** "Decline" asks what the user doesn't want, and nothing has to be chosen. If something is, the agent gets its work back as a draft without these lines, and hears their names as `unwanted`. The code doesn't build like that, so the next small fix can't bring them back. Without a choice, a declined update is gone as before.
+
+**What is covered above is folded.** In one question about several units, a line that means the same as one further up is only counted. It comes out again if the user turns off the one above.
+
+**To tell that it worked**
+
+* Turning off the internet access of an app in the approval leaves an app that runs, and a call to it is refused.
+* An approval without optional parts looks the same as before.
+* No switch leads to a broken view.
+* `eval:manifests` and `eval:privacy` go at least as well as before. **Not measured yet.**
 
 ## Where the ideas come from
 

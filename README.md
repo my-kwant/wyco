@@ -362,7 +362,10 @@ An app is made of **units**. Each is one piece of code with a manifest that list
     "nas-overview": {
       "purpose": "Show which shares need attention",
       "runs": "screen",
-      "uses": { "hot-shares": { "tier": "full" } }
+      "uses": {
+        "hot-shares": { "tier": "full" },
+        "nas.fan.setTargetTemp": { "tier": "full", "optional": true }
+      }
     }
   }
 }
@@ -376,7 +379,9 @@ An app is made of **units**. Each is one piece of code with a manifest that list
 - **One app at a time changes the light,** or anything else whose source says so. If another one wants to, wyco asks you, and you can lend it the light until it's done, for an hour, or always. What you press in a view goes first. The inbox lists the apps that use the light in their order, and lets you drop some or all of them. With the lock next to it, no app changes the light for 1 hour, 3 hours, or until you unlock it.
 - **An agent can call a unit too,** if it gives an answer. If the unit can read private data, you see the answer first, and the agent doesn't even hear whether the call worked.
 - **An agent can switch a background unit on and off,** with `wyco.switch_unit`. So you can ask for a mode, such as one that shows the load of your computer on the light while you play. An agent can start a mode without asking if it could do all that the mode does without asking, such as setting the light. Otherwise wyco asks you, and it always asks before an agent stops something. You can change both on the page [Agents](#what-agents-may-do-without-asking).
-- Units that need each other are approved with one click. If something a unit uses changes or is removed, the unit pauses.
+- **You can turn off what an app does without.** An agent marks that as `"optional": true`, and it gets a switch in the approval. So you can allow an app and keep it off the internet. The rest of the app goes on, and you can change your mind later in the app's access. An update that still does without it keeps it off.
+- **If you decline an app, you can say what you didn't want.** The agent hears it and goes on without that.
+- Units that need each other are approved with one click. What is covered by a line further up is folded away. If something a unit uses changes or is removed, the unit pauses.
 
 Agents are told what a unit can be, and where it appears, when they connect. Once a plan is accepted, `wyco.plan_units` answers with a `guide` that has each rule once and says which units it is for, and `wyco.get_unit` sends the rules for an existing one. The rules for views are in [`packages/core/src/view.ts`](packages/core/src/view.ts), and everything else is in [`apps/mcp-server/src/guidance.ts`](apps/mcp-server/src/guidance.ts).
 
@@ -390,6 +395,8 @@ Agents are told what a unit can be, and where it appears, when they connect. Onc
 An agent works on a draft, which you don't have yet. With `wyco.try_unit` it sends code and hears what comes of it, as often as it needs. wyco opens a view in a hidden browser with made-up data and tells the agent what it shows: visible text, how much is drawn, and any problems, such as errors, a blank view, a chart without data, ignored input, unreadable text, text over other text, or columns that never appear. It opens the view in a tile of usual size, and then makes it narrower. Sources are never called and your data is never read. A view that shows nothing, stops responding or leaves its page is refused. Everything else in the report is advice. Without a browser it says `not_checked`.
 
 The agent also uses the view before you do. It names what to click on, and hears what each click called, with which input, and which text came or went. It can also ask for a picture. All of it runs on made-up data, so no light goes on.
+
+wyco also opens a view without each optional part, and without all of them. If nothing is left to see, or it fails, the agent has to fix that first. So a switch in the approval never gives you a broken app.
 
 To change a unit, an agent sends only the lines that change, as `edits`. wyco keeps all that it sends in the draft, also code that doesn't work, and the next edits go on from there.
 

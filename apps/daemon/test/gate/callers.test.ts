@@ -241,6 +241,6 @@ describe("Updates that wait", () => {
         install(gate, { one: taking({ two: {} }), two: taking({}) } as never);
         submit(gate, { one: taking({ "clock.read": {} }) }, "// new");
         submit(gate, { two: taking({ one: {} }) }, "// new");
-        assert.ok(gate.approvalDigest(gate.getUnit("two")!));
+        assert.ok(gate.reviewOf("two").digest);
     });
 });

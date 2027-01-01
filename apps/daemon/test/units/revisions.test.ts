@@ -541,7 +541,7 @@ describe("Declining and listing updates (M7)", () => {
         const { gate, plan, submit, asAgent } = await approvedDaemon(stateDir, view(), ONE);
         await plan(wider("2.0"));
         await submit(TWO);
-        const seen = gate.approvalDigest(gate.getUnit("probe")!);
+        const seen = gate.reviewOf("probe").digest;
         await submit(ONE);
 
         assert.equal((await asAgent("POST", "/units/probe/decline", { digest: seen })).status, 403);

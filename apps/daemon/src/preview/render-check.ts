@@ -10,6 +10,7 @@ import {
     takeControlId,
 } from "@wyco/core/shell";
 import { VIEW_SRCDOC } from "@wyco/core/view";
+import { withTurnedOff } from "../build/compiler.js";
 import type { DescribedEnvironment } from "../gate/environments.js";
 import { SchemaValidator } from "../gate/validator.js";
 import { Browser, findBrowser, type Page } from "./browser.js";
@@ -80,12 +81,16 @@ export interface RenderInput {
     input?: Record<string, unknown>;
     /** Values the agent wants to be returned, by the ID of what the view uses. */
     sampleData?: Record<string, unknown>;
+    /** What to open it without, by ID, as if the user had turned that off. */
+    without?: readonly string[];
 }
 
 const LAUNCH_TIMEOUT_MS = 10_000;
 const RUN_TIMEOUT_MS = 12_000;
 /** For opening the view once more to use it, without the clicks. */
 const USE_TIMEOUT_MS = 4000;
+/** How many copies of a view to open at the same time. */
+const OPEN_AT_ONCE = 4;
 const IDLE_MS = 60_000;
 const SETTLE_MS = 600;
 const RESIZE_MS = 150;
@@ -271,6 +276,8 @@ function isBlank({ text, other, shapes, lines }: Measured): boolean {
     return !text && !other && !shapes && !lines;
 }
 
+const errorsOf = ({ errors }: Measured) => errors.map((error) => `Error: ${error}`);
+
 /** Tells a view that does not work from a computer too busy to show any view in time. */
 function showsPlainView(starting: Promise<Browser>): Promise<boolean> {
     const open = async () => {
@@ -283,7 +290,7 @@ function showsPlainView(starting: Promise<Browser>): Promise<boolean> {
 }
 
 function findProblems({ light, dark, sizes, lateProps }: Observations): string[] {
-    const problems = light.errors.map((error) => `Error: ${error}`);
+    const problems = errorsOf(light);
 
     if (isBlank(light) && light.errors.length === 0) {
         problems.push("Nothing is visible.");
@@ -424,6 +431,42 @@ export class RenderChecker {
         return this.next(work, RUN_TIMEOUT_MS + USE_TIMEOUT_MS + clicks.length * SETTLE_MS);
     }
 
+    /**
+     * Opens a view that works without each part that the user can turn off, and then without all of them.
+     * Returns why it is of no use like that. `complete` is what the check of the whole view found.
+     */
+    async problemsWithoutOptional(input: RenderInput, complete: RenderReport): Promise<string[]> {
+        const optional = input.environment.capabilities.filter((use) => use.optional).map(({ id }) => id);
+        if (optional.length === 0 || complete.status === "broken" || complete.status === "not_checked") {
+            return [];
+        }
+
+        const work = async (browser: Browser): Promise<string[]> => {
+            const problems: string[] = [];
+            for (let at = 0; at < optional.length; at += OPEN_AT_ONCE) {
+                const some = optional.slice(at, at + OPEN_AT_ONCE);
+                const found = some.map(async (id) => {
+                    const missing = await this.openWithout(browser, input, [id], complete);
+                    return missing.map((problem) => `Without "${id}", which is optional: ${problem}`);
+                });
+                problems.push(...(await Promise.all(found)).flat());
+            }
+            if (problems.length > 0 || optional.length === 1) {
+                return problems;
+            }
+            const missing = await this.openWithout(browser, input, optional, complete);
+            return missing.map((problem) => `Without all that is optional: ${problem}`);
+        };
+        const rounds = Math.ceil(optional.length / OPEN_AT_ONCE) + 1;
+        const found = await this.next(work, RUN_TIMEOUT_MS + rounds * USE_TIMEOUT_MS);
+        if (Array.isArray(found)) {
+            return found;
+        }
+        return found.status === "broken"
+            ? (found.problems ?? []).map((problem) => `Without something that is optional: ${problem}`)
+            : [];
+    }
+
     async close(): Promise<void> {
         clearTimeout(this.idle);
         const browser = await this.browser?.catch(() => null);
@@ -431,9 +474,17 @@ export class RenderChecker {
         await browser?.kill();
     }
 
-    private sourcesOf({ capabilities, devices }: DescribedEnvironment): Map<string, Source> {
-        // Nothing else is there, so the view is in control
-        const inControl: Source = { stream: true, schema: { const: true } };
+    private sourcesOf(
+        { capabilities, devices }: DescribedEnvironment,
+        without: readonly string[] = [],
+    ): Map<string, Source> {
+        // Nothing else is there, so the view is in control of all that it can change
+        const inControlOf = (device: string): Source => {
+            const canChange = capabilities.some(
+                ({ id, source, shape }) => source === device && shape === "action" && !without.includes(id),
+            );
+            return { stream: true, schema: { const: canChange } };
+        };
         return new Map<string, Source>([
             ...capabilities.flatMap(({ id, shape, start, output_schema: schema }): Array<[string, Source]> => {
                 const source = { stream: shape === "stream", schema };
@@ -446,8 +497,8 @@ export class RenderChecker {
                       ];
             }),
             ...devices.flatMap(({ source }): Array<[string, Source]> => [
-                [inControlId(source), inControl],
-                [takeControlId(source), inControl],
+                [inControlId(source), inControlOf(source)],
+                [takeControlId(source), inControlOf(source)],
             ]),
         ]);
     }
@@ -564,7 +615,7 @@ export class RenderChecker {
 
     /** Adds to the report on a view what happens when it is used. */
     private async use(browser: Browser, input: TrialInput, opened: RenderReport): Promise<TrialReport> {
-        const view = await OpenView.open(browser, { bundle: input.bundle, ...this.madeUpFor(input) });
+        const view = await OpenView.open(browser, this.setupFor(input));
 
         let seen = await view.measure();
         const clicks: ClickReport[] = [];
@@ -596,7 +647,7 @@ export class RenderChecker {
         const isGone = isBlank(seen);
         const problems = new Set([
             ...(opened.problems ?? []),
-            ...seen.errors.map((error) => `Error: ${error}`),
+            ...errorsOf(seen),
             ...(isGone ? ["Nothing is visible any more after the clicks."] : []),
         ]);
         if (problems.size === 0) {
@@ -605,10 +656,24 @@ export class RenderChecker {
         return { ...report, status: isGone ? "broken" : "problems", problems: [...problems] };
     }
 
+    /** Why a view is of no use without some parts. What the whole view has too doesn't count. */
+    private async openWithout(
+        browser: Browser,
+        input: RenderInput,
+        without: readonly string[],
+        complete: RenderReport,
+    ): Promise<string[]> {
+        const view = await OpenView.open(browser, this.setupFor({ ...input, without }));
+        const seen = await view.measure();
+        await view.close();
+        const errors = errorsOf(seen).filter((error) => !complete.problems?.includes(error));
+        return errors.length === 0 && isBlank(seen) ? ["Nothing is visible."] : errors;
+    }
+
     /** What the view is opened with, and what it is answered. */
-    private madeUpFor(input: RenderInput): Pick<ViewSetup, "props" | "data"> {
+    private setupFor(input: RenderInput): ViewSetup {
         const data: ViewSetup["data"] = {};
-        for (const [id, source] of this.sourcesOf(input.environment)) {
+        for (const [id, source] of this.sourcesOf(input.environment, input.without)) {
             data[id] = {
                 stream: source.stream,
                 values: valuesFor(source, input.sampleData?.[id]),
@@ -620,14 +685,15 @@ export class RenderChecker {
         if (!input.input && inputSchema) {
             props = sampleFor(inputSchema) as Record<string, unknown>;
         }
-        return { props, data };
+        return { bundle: withTurnedOff(input.bundle, input.without ?? []), props, data };
     }
 
     private async observe(browser: Browser, input: RenderInput): Promise<Observations> {
-        const { props, data } = this.madeUpFor(input);
+        const setup = this.setupFor(input);
+        const { props } = setup;
 
         const openWith = (firstProps: Record<string, unknown>) =>
-            OpenView.open(browser, { bundle: input.bundle, props: firstProps, data });
+            OpenView.open(browser, { ...setup, props: firstProps });
 
         const observeNormally = async () => {
             const view = await openWith(props);

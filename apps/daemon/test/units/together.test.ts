@@ -94,7 +94,7 @@ describe("Units that belong together are decided on together", () => {
         for (const id of ["board", "watch", "feed"]) {
             assert.deepEqual(gate.updatesWith(id), ["feed", "watch", "board"]);
         }
-        const digests = ["board", "watch", "feed", "other"].map((id) => gate.approvalDigest(gate.getUnit(id)!));
+        const digests = ["board", "watch", "feed", "other"].map((id) => gate.reviewOf(id).digest);
         assert.equal(new Set(digests).size, 2);
 
         const decisions = gate.approveUnit("watch", digests[0]);
@@ -110,7 +110,7 @@ describe("Units that belong together are decided on together", () => {
         const { gate, waiting } = setup();
         const units = { board: view({ watch: {} }), watch: program() };
         submit(gate, units);
-        const shown = gate.approvalDigest(gate.getUnit("board")!);
+        const shown = gate.reviewOf("board").digest;
         submit(gate, { watch: units.watch }, "// something else");
         assert.throws(() => gate.approveUnit("board", shown), /changed since it was displayed/);
         assert.deepEqual(waiting().sort(), ["board", "watch"]);

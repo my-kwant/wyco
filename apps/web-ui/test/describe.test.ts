@@ -14,6 +14,7 @@ import {
     blockedLine,
     capabilitiesOf,
     changeLines,
+    coveredAbove,
     dependsOnCaller,
     deviceLabel,
     deviceLine,
@@ -26,6 +27,7 @@ import {
     factsOf,
     humanField,
     leafFields,
+    linesOf,
     mainOf,
     namesOf,
     quoted,
@@ -40,6 +42,7 @@ import {
     startLine,
     startsOnceAllowed,
     stopOf,
+    turnedOffWith,
     whoDecided,
     whyClosed,
     withUnasked,
@@ -106,6 +109,8 @@ const unit = (id: string, over: Partial<UnitSummary> = {}): UnitSummary =>
         approved_manifest: null,
         access: [],
         decided_with: [],
+        turned_off: [],
+        approved_turned_off: [],
         approval_digest: "",
         paused_by: [],
         blocked: [],
@@ -659,5 +664,78 @@ describe("Who has a device", () => {
         });
         assert.match(ask("build-light").text, /^Build light, open in another window, is using/);
         assert.equal(ask(null).text, `An agent changed the light, and it stays like that until you allow this.${later}`);
+    });
+});
+
+describe("what the user can turn off", () => {
+    const read = { tier: "full" };
+    const optional = { tier: "full", optional: true };
+    const access = (id: string, over: Partial<UnitAccess> = {}): UnitAccess =>
+        ({ id, source: id.split(".")[0], description: id, shape: "request", labels: [], asks: "none", reasons: [], ...over }) as UnitAccess;
+    const off = (id: string) => ({ grant: optional, access: access(id) });
+    const using = (id: string, uses: UnitManifest["uses"], over: Partial<UnitSummary> = {}) =>
+        unit(id, { manifest: manifest(uses), access: Object.keys(uses).map((used) => access(used)), ...over });
+
+    it("stays in the list, as off, and is only marked where that is a change", () => {
+        const now = manifest({ "a.read": read });
+        const shown = (approved: UnitManifest | null, before: string[], after: string[]) => {
+            const turnedOff = { before: before.map(off), after: after.map(off) };
+            const { grants, removed } = diffGrants(approved, now, undefined, turnedOff);
+            assert.deepEqual(removed, []);
+            return grants.map(({ grant, change, isOff }) => `${grant.id} ${change}${isOff ? " off" : ""}`);
+        };
+        assert.deepEqual(shown(null, [], ["b.send"]), ["a.read same", "b.send same off"]);
+        assert.deepEqual(shown(now, ["b.send"], ["b.send"]), ["a.read same", "b.send same off"]);
+        const was = manifest({ "a.read": read, "b.send": optional });
+        assert.deepEqual(shown(was, [], ["b.send"]), ["a.read same", "b.send changed off"]);
+        const nowNeeded = manifest({ "a.read": read, "b.send": read });
+        assert.deepEqual(diffGrants(was, nowNeeded).grants.map(({ change }) => change), ["same", "same"]);
+    });
+
+    it("is folded away where a unit further up says the same", () => {
+        const view = using("view", { "a.read": read, "b.send": optional });
+        const feed = using("feed", { "a.read": read, "b.send": read, "c.read": read });
+        const covered = (...shown: UnitSummary[]) => [...coveredAbove(shown).get("feed")!];
+        // Whether it is optional makes no difference to what it does
+        assert.deepEqual(covered(view, feed), ["a.read", "b.send"]);
+        assert.deepEqual(covered(feed, view), []);
+
+        const without = using("view", { "a.read": read }, { turned_off: [off("b.send")] });
+        assert.deepEqual(covered(without, feed), ["a.read"], "nothing that is off covers it");
+        const other = using("view", { "a.read": { ...read, max_calls_per_minute: 5 } });
+        assert.deepEqual(covered(other, feed), []);
+        const asks = using("view", { "b.send": read }, { access: [access("b.send", { asks: "per_invocation" })] });
+        assert.deepEqual(covered(asks, feed), []);
+    });
+
+    it("leaves each thing once to choose from for declining, and only what is asked about", () => {
+        const uses = { "a.read": read };
+        const view = using("view", { ...uses, "b.send": optional });
+        const before = { approved_manifest: manifest(uses), approved_access: [access("a.read")] };
+        const feed = using("feed", { ...uses, "b.send": read, "c.read": read }, before);
+        assert.deepEqual(linesOf([view, feed]).map(({ unitId, id }) => `${unitId} ${id}`), [
+            "view a.read",
+            "view b.send",
+            "feed c.read",
+        ]);
+        assert.deepEqual(linesOf([using("same", uses, before)]), []);
+    });
+
+    it("says that the user turned it on, whatever update that was in", () => {
+        const origin = { capability_id: "a.read", granted_by: { id: "rev_1", number: 2, decision: null }, turned_on_at: 0 };
+        assert.match(accessOrigin(origin)!, /^You turned this on, on /);
+    });
+
+    it("is changed one at a time", () => {
+        assert.deepEqual(turnedOffWith([off("a.read")], "b.send", false), ["a.read", "b.send"]);
+        assert.deepEqual(turnedOffWith([off("a.read"), off("b.send")], "a.read", true), ["b.send"]);
+    });
+
+    it("is put into words in the history", () => {
+        const linesFor = (details: Record<string, unknown>) =>
+            whoDecided({ actor: "user", outcome: "granted", details } as unknown as DecisionRecord, (id) => id).lines;
+        assert.deepEqual(linesFor({ turned_off: ["web.search", "a.read"] }), ["Without web.search, a.read"]);
+        assert.deepEqual(linesFor({ turned_off: [] }), ["With everything that it can use"]);
+        assert.deepEqual(linesFor({ unwanted: ["web.search"] }), ["You didn't want web.search"]);
     });
 });

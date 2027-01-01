@@ -631,11 +631,11 @@ describe("Calls go by what was approved (M7.5)", () => {
             const { gate } = after(t, CAPABILITIES);
             submit(gate, { board: view({ ...READS_AND_SENDS, "news.latest": {} }) });
             const unit = gate.getUnit("board")!;
-            const shown = gate.approvalDigest(unit);
+            const shown = gate.reviewOf(unit.id).digest;
             for (const [id, over] of Object.entries(capabilities)) {
                 gate.registry.register({ ...gate.registry.get(id)!.descriptor, ...over }, async () => "ok");
             }
-            return { before: shown, now: gate.approvalDigest(unit), gate };
+            return { before: shown, now: gate.reviewOf(unit.id).digest, gate };
         };
 
         const unchanged = digest({ "nas.fan": { description: "New words" } });

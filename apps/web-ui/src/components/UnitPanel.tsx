@@ -2,7 +2,7 @@ import type { AskReason, CapabilityDescriptor } from "@wyco/core";
 import { runsPerCall, unitTitle } from "@wyco/core/shell";
 import { useEffect, useState } from "react";
 import { fetchUnitStatus, type DeviceStatus, type GatedErrorEntry, type UnitSummary } from "../api.js";
-import { quoted, reveal, startersOf, whyClosed } from "../describe.js";
+import { quoted, reveal, startersOf, turnedOffWith, whyClosed } from "../describe.js";
 import { AskTable } from "./AskTable.js";
 import { DeviceLabels } from "./DeviceLabels.js";
 import { Access, useOrigins } from "./Disclosure.js";
@@ -67,6 +67,7 @@ export function UnitPanel({
     devices,
     onSwitch,
     onUnasked,
+    onTurnedOff,
     onReview,
     onShowDevice,
     onClose,
@@ -78,6 +79,7 @@ export function UnitPanel({
     devices: DeviceStatus[];
     onSwitch: () => void;
     onUnasked: (unasked: AskReason[]) => Promise<void>;
+    onTurnedOff: (ids: string[]) => Promise<void>;
     onReview: () => void;
     onShowDevice: (source: string) => void;
     onClose: () => void;
@@ -150,8 +152,10 @@ export function UnitPanel({
                     manifest={manifest}
                     approved={null}
                     access={unit.approved_access ?? unit.access}
+                    turnedOff={unit.approved_turned_off}
                     catalogue={catalogue}
                     origins={origins}
+                    onTurn={(id, isOn) => onTurnedOff(turnedOffWith(unit.approved_turned_off, id, isOn))}
                 />
             </div>
         </Panel>

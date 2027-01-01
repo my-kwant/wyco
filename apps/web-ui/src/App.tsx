@@ -9,6 +9,7 @@ import {
     fetchViewBundle,
     pairShell,
     planUnits,
+    setTurnedOff,
     setUnasked,
     startUnit,
     stopUnit,
@@ -490,10 +491,10 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
         }
         await refresh();
     };
-    const changeQuestions = async (unit: UnitSummary, unasked: AskReason[]) => {
+    const change = async (saved: Promise<void>) => {
         setError(null);
         try {
-            await setUnasked(unit, unasked);
+            await saved;
         } catch (err) {
             setError(message(err));
         }
@@ -708,7 +709,8 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
                                     }}
                                     onRequestConfirmation={onRequestConfirmation}
                                     onReload={() => loadView(id)}
-                                    onUnasked={(unasked) => changeQuestions(unit, unasked)}
+                                    onUnasked={(unasked) => change(setUnasked(unit, unasked))}
+                                    onTurnedOff={(ids) => change(setTurnedOff(unit, ids))}
                                     onReview={() => openReview(id)}
                                     onShowDevice={showDevice}
                                 />
@@ -802,7 +804,8 @@ function Shell({ onUnpaired }: { onUnpaired: () => void }) {
                     catalogue={catalogue}
                     devices={devices}
                     onSwitch={() => void switchUnit(unitMap.get(panel.unitId)!)}
-                    onUnasked={(unasked) => changeQuestions(unitMap.get(panel.unitId)!, unasked)}
+                    onUnasked={(unasked) => change(setUnasked(unitMap.get(panel.unitId)!, unasked))}
+                    onTurnedOff={(ids) => change(setTurnedOff(unitMap.get(panel.unitId)!, ids))}
                     onReview={() => openReview(panel.unitId)}
                     onShowDevice={(source) => {
                         closePanel(panel.unitId);

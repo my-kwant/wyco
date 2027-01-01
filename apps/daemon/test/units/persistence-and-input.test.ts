@@ -73,7 +73,7 @@ describe("Views that only show what an agent gives them (M6)", () => {
                 compare: { source: SOURCE, input: inputOf("First") },
             });
             assert.equal(sent.status, 200, await sent.clone().text());
-            const digest = gate.approvalDigest(gate.getUnit("compare")!);
+            const digest = gate.reviewOf("compare").digest;
             assert.equal((await shell("POST", "/units/compare/approve", { digest })).status, 200);
             const incomplete = { input: { title: "Without models" } };
             assert.equal((await agent("POST", "/units/compare/open", incomplete)).status, 400);

@@ -27,6 +27,8 @@ export const GrantSchema = z
     .object({
         /** No default: whoever says nothing must not get everything without anyone noticing. */
         tier: z.string().min(1),
+        /** Whether the unit is of use without this. Then the user can turn it off, and its code finds `undefined`. */
+        optional: z.boolean().optional(),
         confirm: ConfirmationModeSchema.optional(),
         /**
          * Only for a unit that has one run for all: whether code may start it. Without this, following it starts

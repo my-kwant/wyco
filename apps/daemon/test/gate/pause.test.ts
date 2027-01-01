@@ -259,7 +259,7 @@ describe("Going on after a source changed (M7.5)", () => {
 
         assert.deepEqual(slot.waiting?.reasons, [NOW_PRIVATE]);
         assert.throws(() => open(), isPaused, "it only waits");
-        gate.approveUnit("board", gate.approvalDigest(gate.getUnit("board")!));
+        gate.approveUnit("board", gate.reviewOf("board").digest);
 
         assert.deepEqual(slot.pausedBy, []);
         assert.equal((await call(open(), "web.search")).required_confirmation, "per_invocation");
@@ -325,7 +325,7 @@ describe("Going on after a source changed (M7.5)", () => {
         await install({ board: board("web.search") });
         await submit({ board: board() }, { board: VIEW.replace("Shares", "New") });
         const old = slotOf().waiting!;
-        const digest = gate.approvalDigest(gate.getUnit("board")!);
+        const digest = gate.reviewOf("board").digest;
 
         restart("nas", PRIVATE);
         assert.equal(slotOf().waiting, null);

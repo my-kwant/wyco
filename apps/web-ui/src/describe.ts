@@ -17,6 +17,7 @@ import type {
     DeviceStatus,
     Handover,
     RevisionSummary,
+    TurnedOffPart,
     UnitAccess,
     UnitSummary,
 } from "./api.js";
@@ -371,6 +372,8 @@ export interface GrantDiff {
     previousTier?: string;
     /** Set when its calls will ask something else, which can be because of other access. */
     previousAsks?: ConfirmationMode;
+    /** The user turned it off. Something that was off before is the same. */
+    isOff?: boolean;
 }
 
 /** What the user is told about a capability. A field that its source added is not a change to it. */
@@ -379,17 +382,34 @@ function meaningOf(access: readonly UnitAccess[] | null, id: string): string | u
     return use && JSON.stringify({ ...use, output_schema: undefined, reasons: undefined });
 }
 
-/** Compares grants with the approved manifest. On a first install nothing is marked as new. */
+/** What a grant allows, as text. That the app can do without it changes nothing about that. */
+function whatItAllows({ optional: _, ...grant }: ShownGrant): string {
+    return JSON.stringify(grant);
+}
+
+const NOTHING_OFF: Record<"before" | "after", readonly TurnedOffPart[]> = { before: [], after: [] };
+
+/**
+ * Compares grants with the approved manifest. On a first install nothing is marked as new. What the user turned
+ * off is in neither manifest, and comes last.
+ */
 export function diffGrants(
     approved: UnitManifest | null,
     next: UnitManifest,
     access: { before: readonly UnitAccess[] | null; after: readonly UnitAccess[] } = { before: null, after: [] },
+    turnedOff = NOTHING_OFF,
 ): { grants: GrantDiff[]; removed: ShownGrant[] } {
     const grantsOf = (manifest: UnitManifest | null): ShownGrant[] =>
         Object.entries(manifest?.uses ?? {}).map(([id, grant]) => ({ id, ...grant }));
     const before = new Map(grantsOf(approved).map((g) => [g.id, g]));
+    const wasOff = new Set(turnedOff.before.map((part) => part.access.id));
+    const off = turnedOff.after.map(({ grant, access: { id } }): GrantDiff => {
+        return { grant: { id, ...grant }, change: !approved || wasOff.has(id) ? "same" : "changed", isOff: true };
+    });
+    const isOff = new Set(off.map(({ grant }) => grant.id));
+
     return {
-        grants: grantsOf(next).map((grant) => {
+        grants: grantsOf(next).map((grant): GrantDiff => {
             const prev = before.get(grant.id);
             if (!approved) {
                 return { grant, change: "same" };
@@ -399,7 +419,7 @@ export function diffGrants(
             }
 
             const isSameMeaning = meaningOf(access.before, grant.id) === meaningOf(access.after, grant.id);
-            if (isSameMeaning && JSON.stringify(prev) === JSON.stringify(grant)) {
+            if (isSameMeaning && whatItAllows(prev) === whatItAllows(grant)) {
                 return { grant, change: "same" };
             }
 
@@ -413,9 +433,59 @@ export function diffGrants(
                 ...(prev.tier !== grant.tier ? { previousTier: prev.tier } : {}),
                 ...(asksElse ? { previousAsks } : {}),
             };
-        }),
-        removed: [...before.values()].filter(({ id }) => !(id in next.uses)),
+        }).concat(off),
+        removed: [...before.values()].filter(({ id }) => !(id in next.uses) && !isOff.has(id)),
     };
+}
+
+/** What a review asks about a unit: all that a new one uses, and otherwise what is different. */
+function askedAbout({ approved_manifest: approved, approved_access, manifest, access, ...unit }: UnitSummary): GrantDiff[] {
+    const { grants } = diffGrants(
+        approved,
+        manifest,
+        { before: approved_access, after: access },
+        { before: unit.approved_turned_off, after: unit.turned_off },
+    );
+    return approved ? grants.filter(({ change }) => change !== "same") : grants;
+}
+
+/**
+ * For each unit of a review, by ID, what it uses that says the same as a line further up. `shown` has the units
+ * in the order in which the user reads about them.
+ */
+export function coveredAbove(shown: readonly UnitSummary[]): Map<string, ReadonlySet<string>> {
+    const said = new Set<string>();
+    return new Map(
+        shown.map((unit) => {
+            const { manifest, access } = unit;
+            const lines = askedAbout(unit)
+                .filter(({ isOff }) => !isOff)
+                .map(({ grant }) => {
+                    const use = access.find(({ id }) => id === grant.id);
+                    const isCallersChoice = runsPerCall(manifest) && use?.asks === "none";
+                    return { id: grant.id, says: [whatItAllows(grant), meaningOf(access, grant.id), isCallersChoice].join("\n") };
+                });
+            const covered = lines.filter(({ says }) => said.has(says)).map(({ id }) => id);
+            lines.forEach(({ says }) => said.add(says));
+            return [unit.id, new Set(covered)];
+        }),
+    );
+}
+
+/** What the user may not want when they decline a review: each line that it asks about, and that is on. */
+export function linesOf(shown: readonly UnitSummary[]): Array<{ unitId: string; id: string }> {
+    const covered = coveredAbove(shown);
+    return shown.flatMap((unit) =>
+        askedAbout(unit)
+            .filter(({ grant, isOff }) => !isOff && !covered.get(unit.id)?.has(grant.id))
+            .map(({ grant }) => ({ unitId: unit.id, id: grant.id })),
+    );
+}
+
+/** What is off in a unit once the user turns one more part off, or on again. */
+export function turnedOffWith(parts: readonly TurnedOffPart[], id: string, isOn: boolean): string[] {
+    const others = parts.map(({ access }) => access.id).filter((other) => other !== id);
+    return isOn ? others : [...others, id];
 }
 
 /** Why a unit in the list doesn't work. Null if it does, or if the user can still decide on it. */
@@ -648,8 +718,12 @@ export function revisionOutcome({ status, decision }: RevisionSummary): string {
     }
 }
 
-/** Which update gave a unit its access to something. */
-export function accessOrigin({ granted_by: update }: AccessOrigin): string | null {
+/** What gave a unit its access to something: an update, or the user when they turned it on. */
+export function accessOrigin({ granted_by: update, turned_on_at: turnedOnAt }: AccessOrigin): string | null {
+    const dayOf = (time: number) => new Date(time).toLocaleDateString([], { month: "short", day: "numeric" });
+    if (turnedOnAt !== undefined) {
+        return `You turned this on, on ${dayOf(turnedOnAt)}`;
+    }
     if (!update) {
         return null;
     }
@@ -657,8 +731,7 @@ export function accessOrigin({ granted_by: update }: AccessOrigin): string | nul
         return `Part of it since update ${update.number}`;
     }
 
-    const on = new Date(update.decision.at).toLocaleDateString([], { month: "short", day: "numeric" });
-    return `You allowed this in update ${update.number}, on ${on}`;
+    return `You allowed this in update ${update.number}, on ${dayOf(update.decision.at)}`;
 }
 
 function nameActor(
@@ -726,6 +799,13 @@ export function whoDecided(
         if (unasked.length === 0) {
             lines.push("Asks about everything again");
         }
+    }
+    const turnedOff = details?.turned_off;
+    if (Array.isArray(turnedOff)) {
+        lines.push(turnedOff.length > 0 ? `Without ${turnedOff.join(", ")}` : "With everything that it can use");
+    }
+    if (Array.isArray(details?.unwanted)) {
+        lines.push(`You didn't want ${details.unwanted.join(", ")}`);
     }
     if (details?.choice) {
         lines.push(`You chose: ${choiceTitle(details.choice as AgentChoice)}`);

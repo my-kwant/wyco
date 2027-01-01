@@ -70,14 +70,14 @@ function folder(t: TestContext): string {
 describe("A draft", () => {
     it("asks the user nothing and changes nothing of theirs until it is submitted", async () => {
         const { gate, tryOut, submit, unit } = await inUse();
-        const before = gate.approvalDigest(unit());
+        const before = gate.reviewOf(unit().id).digest;
 
         assert.equal((await tryOut({ source: sends(`"two"`) })).ok, true);
         assert.deepEqual([unit().active!.code.source, unit().waiting], [sends(`"one"`), null]);
         gate.planUnits({ units: { watch: WIDER } });
         assert.equal((await tryOut({ source: sends(`"three"`) })).ok, true);
         assert.deepEqual([unit().active!.code.source, unit().waiting], [sends(`"one"`), null]);
-        assert.equal(gate.approvalDigest(unit()), before);
+        assert.equal(gate.reviewOf(unit().id).digest, before);
 
         const { units } = await submit("watch");
         assert.equal(units.watch!.update, "awaiting_approval");

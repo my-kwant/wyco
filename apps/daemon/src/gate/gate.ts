@@ -77,6 +77,7 @@ import {
 } from "./escalation.js";
 import { Inbox } from "./inbox.js";
 import { readManifest, readPlan } from "./planned.js";
+import { refuseNeeded, staysOff, turnedOffIn, turnOff, withoutAccess, withoutUses } from "./turned-off.js";
 import { UnitError, UnitSet, connectedTo, offeredBy, refuseCircles, usedFirst, type OtherUnits } from "./unit-set.js";
 import { SchemaValidator } from "./validator.js";
 
@@ -89,6 +90,14 @@ export interface Draft {
     input?: Record<string, unknown>;
     /** Made-up values for the check of a view, by the ID of what it uses. */
     sample_data?: Record<string, unknown>;
+}
+
+/** The latest update, if the user turned it down. */
+export interface DeclinedUpdate {
+    /** The ID of the environment that it asked for. */
+    environment: string;
+    /** What they said they don't want, by ID. Empty if they didn't say. */
+    unwanted: readonly string[];
 }
 
 /**
@@ -110,8 +119,7 @@ export interface UnitRecord {
     readonly slot: SlotProvider;
     readonly waiting: WaitingUpdate | null;
     readonly active: RunnableRevision | null;
-    /** The environment of the latest update, if the user turned it down. */
-    declined: string | null;
+    declined: DeclinedUpdate | null;
 
     /** What a view is given, from an agent or the user. */
     input: Record<string, unknown>;
@@ -206,6 +214,24 @@ export interface WycoGateOptions {
     agentChoicesFile?: string;
 }
 
+/** The updates that one decision covers, as they would be with what the user turned off. */
+export interface Review {
+    /** By unit ID, each after those that it uses. Empty if nothing waits. */
+    updates: ReadonlyMap<string, WaitingUpdate>;
+    /** The units as they are once the user allows these, and every other update that waits. */
+    findUnit: FindUnit;
+    /** Of exactly this, and of what its access means now. */
+    digest: string;
+}
+
+/** What the user chose while they read about updates, by unit ID. */
+export interface ReviewChoices {
+    /** The optional parts that they turned off. Where it is missing, what was off stays off. */
+    turnedOff?: Readonly<Record<string, readonly string[]>>;
+    /** What they don't want to be asked about. Where it is missing, earlier choices end where the access changed. */
+    unasked?: Readonly<Record<string, readonly AskReason[]>>;
+}
+
 /** What runs the units in the background for those that use them. */
 export interface UnitRunner {
     /** Runs a unit for a caller, for as long as that listens. */
@@ -230,19 +256,33 @@ function draftFor(manifest: UnitManifest, existing: UnitRecord | undefined): Uni
 /**
  * The next small fix must not bring back what the user turned down. So a unit in use goes back to that, unless
  * the agent has planned something else since. A new unit has nothing else to go on from.
+ *
+ * If they said what they don't want, the agent goes on from its work without that. `unwanted` is null if they
+ * didn't.
  */
-function draftAfterDecline({ draft, active }: UnitRecord, { manifest, code }: RunnableRevision): UnitRecord["draft"] {
+function draftAfterDecline(
+    { draft, active }: UnitRecord,
+    { submitted: { manifest }, code }: RunnableRevision,
+    unwanted: readonly string[] | null,
+): UnitRecord["draft"] {
+    const latest = draft ?? { manifest, source: code.source };
+    if (unwanted) {
+        return { ...latest, manifest: withoutUses(latest.manifest, unwanted) };
+    }
     if (!active) {
-        return draft ?? { manifest, source: code.source };
+        return latest;
     }
     return draft && canonicalJson(draft.manifest) !== canonicalJson(manifest) ? draft : null;
 }
 
-function versionOf({ manifest, code, view_check: viewCheck, submitted_by: submittedBy }: Pick<
-    Revision,
-    "manifest" | "code" | "view_check" | "submitted_by"
->): UnitVersion {
-    return { manifest, source: code.source, viewCheck, submittedBy };
+/** To build it again. What the user turned off belongs to it too. */
+function versionOf({ submitted, code, view_check: viewCheck, submitted_by: submittedBy }: RunnableRevision): UnitVersion {
+    return { manifest: submitted.manifest, source: code.source, viewCheck, submittedBy };
+}
+
+/** A saved version with what it asked for, where nothing is turned off. */
+function runnable(revision: Revision, access: Environment): RunnableRevision {
+    return { ...revision, access, submitted: { manifest: revision.manifest, access } };
 }
 
 function refTo({ id, number }: RunnableRevision): RevisionRef {
@@ -301,9 +341,15 @@ export class WycoGate {
     };
 
     /** The version of a unit that is in use. */
-    private readonly inUse: FindUnit = (id) => this.units.get(id)?.active ?? undefined;
+    private readonly inUse = (id: string) => this.units.get(id)?.active ?? undefined;
     /** The same, once the user allows every update that waits. */
-    private readonly proposed: FindUnit = (id) => this.units.get(id)?.waiting?.revision ?? this.inUse(id);
+    private readonly proposed = (id: string) => this.units.get(id)?.waiting?.revision ?? this.inUse(id);
+    /**
+     * These two with all that they asked for. Others are built against that, so that the user can turn off a
+     * part of one unit, or turn it on again, without stopping those that use it.
+     */
+    private readonly inUseWithAll: FindUnit = (id) => this.inUse(id)?.submitted;
+    private readonly proposedWithAll: FindUnit = (id) => this.proposed(id)?.submitted;
     /** The same, as agents work on them. */
     private readonly drafted: FindUnit = (id) => {
         const unit = this.units.get(id);
@@ -327,11 +373,11 @@ export class WycoGate {
     /** The units as they will be once the user allows every update that waits. */
     private readonly updates: OtherUnits = {
         find: (id) => {
-            const update = this.units.get(id)?.waiting?.revision;
-            return update ? offeredBy(this.registry, id, update, this.proposed) : this.registry.get(id);
+            const update = this.units.get(id)?.waiting?.revision.submitted;
+            return update ? offeredBy(this.registry, id, update, this.proposedWithAll) : this.registry.get(id);
         },
-        findUnit: this.proposed,
-        manifestOf: (id) => this.proposed(id)?.manifest,
+        findUnit: this.proposedWithAll,
+        manifestOf: (id) => this.proposedWithAll(id)?.manifest,
     };
 
     constructor(opts: WycoGateOptions = {}) {
@@ -395,7 +441,8 @@ export class WycoGate {
         }
         // Why one waits can depend on the units that use it
         for (const [{ id, active }, waiting] of updates) {
-            this.slotOf(id).publish({ active, waiting: this.waitingUpdate(id, waiting) });
+            const update = this.withWhatStaysOff(waiting, active);
+            this.slotOf(id).publish({ active, waiting: this.waitingUpdate(id, active, update) });
         }
 
         this.resolveDrafts();
@@ -415,10 +462,11 @@ export class WycoGate {
         return unasked.filter((reason) => reasons.has(reason));
     }
 
-    /** What would be left of that if the user allows the update that waits, and chooses nothing else. */
-    unaskedAfterUpdate({ active, unasked, waiting }: UnitRecord): AskReason[] {
-        return waiting && active && !runsPerCall(waiting.revision.manifest)
-            ? stillUnasked(unasked, this.callsInUse(active), this.callsProposed(waiting.revision))
+    /** What would be left of that if the user allows what they review, and chooses nothing else. */
+    unaskedAfterUpdate({ id, active, unasked }: UnitRecord, { updates, findUnit }: Review): AskReason[] {
+        const update = updates.get(id)?.revision;
+        return update && active && !runsPerCall(update.manifest)
+            ? stillUnasked(unasked, this.callsInUse(active), this.callsProposed(update, findUnit))
             : [];
     }
 
@@ -438,9 +486,9 @@ export class WycoGate {
         return callsOf(unit, this.registry, onlyPerCall(this.inUse));
     }
 
-    /** The same, once the user allows every update that waits. */
-    callsProposed(unit: RecordedUnit): UnitCall[] {
-        return callsOf(unit, this.registry, onlyPerCall(this.proposed));
+    /** The same, once the user allows every update that waits. A `Review` says how those would be. */
+    callsProposed(unit: RecordedUnit, findUnit: FindUnit = this.proposed): UnitCall[] {
+        return callsOf(unit, this.registry, onlyPerCall(findUnit));
     }
 
     /** What can change in the programs that a version of a unit may start, with the other units as they are. */
@@ -448,9 +496,9 @@ export class WycoGate {
         return changesByStart(unit, this.registry, this.inUse);
     }
 
-    /** The same, once the user allows every update that waits. */
-    startsProposed(unit: RecordedUnit): Map<string, CapabilityUse[]> {
-        return changesByStart(unit, this.registry, this.proposed);
+    /** The same, once the user allows what they review. */
+    startsProposed(unit: RecordedUnit, findUnit: FindUnit): Map<string, CapabilityUse[]> {
+        return changesByStart(unit, this.registry, findUnit);
     }
 
     /** Takes over what the user wants to be asked about before the calls of a unit. */
@@ -475,6 +523,53 @@ export class WycoGate {
         });
         record.unasked = unasked;
         record.updatedAt = updatedAt;
+    }
+
+    /** Turns off exactly these optional parts of the version in use, and every other one on. */
+    setTurnedOff(unitId: string, turnedOff: readonly string[]): void {
+        const record = this.mustGetUnit(unitId);
+        const { active, slot } = record;
+        if (!active) {
+            throw new ApprovalError("CONFLICT", "The unit has to be allowed first");
+        }
+        refuseNeeded(active, turnedOff);
+
+        const next = turnOff(active, turnedOff);
+        const turnedOn = turnedOffIn(active).filter((id) => !turnedOff.includes(id));
+        const changed = changesAtSource(next, this.registry).filter((reason) => !slot.pausedBy.includes(reason));
+        if (turnedOn.length > 0 && changed.length > 0) {
+            const message = `That changed since the app was made, so its agent has to update the app first: ${changed.join(". ")}`;
+            throw new ApprovalError("CONFLICT", message);
+        }
+
+        const unasked =
+            turnedOn.length > 0
+                ? stillUnasked(record.unasked, this.callsInUse(active), this.callsInUse(next))
+                : record.unasked;
+        const kept = this.grantsOf(unitId, active).filter(({ capability_id: id }) => Object.hasOwn(next.manifest.uses, id));
+        const now = Date.now();
+        const grants = [...kept, ...turnedOn.map((id) => ({ capability_id: id, ...refTo(active), turned_on_at: now }))];
+
+        // All that asks has to be in place before more is allowed
+        this.askUsersAgain(unitId, next);
+        record.unasked = this.unaskedOf({ ...record, active: next, unasked });
+        record.updatedAt = now;
+        this.persistUnit(record);
+        this.revisions?.setTurnedOff(unitId, turnedOff, grants);
+        this.grants.set(active.id, grants);
+
+        const update = slot.proposed?.revision;
+        const waiting = update ? this.waitingUpdate(unitId, next, this.withWhatStaysOff(update, next)) : null;
+        this.slotOf(unitId).publish({ active: next, waiting });
+        this.offerUnits();
+        this.audit.record({
+            ...USER,
+            purpose: active.manifest.purpose,
+            action: `turn_off:${unitId}`,
+            outcome: "granted",
+            trace: this.traceOf(unitId, active),
+            details: { turned_off: turnedOffIn(next) },
+        });
     }
 
     /** What the calls of a unit go by now, by capability ID. */
@@ -506,10 +601,13 @@ export class WycoGate {
             return version;
         }
         const access = environmentToSave(resolveEnvironment(version.manifest, this.updates.find));
-        return environmentId(access) === declined ? null : version;
+        return environmentId(access) === declined.environment ? null : version;
     }
 
-    /** The manifest to show for a unit: the one waiting for a decision, or else the one in force. */
+    /**
+     * The manifest to show for a unit: the one waiting for a decision, or else the one in force. Without what
+     * the user turned off.
+     */
     shownManifest(record: UnitRecord): UnitManifest {
         const shown = record.waiting?.revision ?? record.active;
         return shown?.manifest ?? record.latest.manifest;
@@ -521,24 +619,41 @@ export class WycoGate {
      */
     updatesWith(unitId: string): string[] {
         const waiting = this.listUnits().flatMap(({ id, waiting: update }) =>
-            update ? [[id, update.revision.manifest] as const] : [],
+            update ? [[id, update.revision.submitted.manifest] as const] : [],
         );
         return connectedTo(unitId, new Map(waiting));
     }
 
     /**
-     * Digest of exactly what the shell displays for approval, including which revisions it is about,
-     * and what their access means now.
+     * The updates that one decision about a unit covers, with exactly these parts turned off. Where nothing is
+     * said about a unit, what was off stays off.
      */
-    approvalDigest({ id }: UnitRecord): string {
-        const together = this.updatesWith(id);
-        const shown = (together.length > 0 ? together : [id]).map((unitId) => {
-            const record = this.mustGetUnit(unitId);
-            const revision = record.waiting?.revision;
-            const access = revision && [this.callsProposed(revision), [...this.startsProposed(revision)]];
-            return [unitId, revision?.id ?? null, this.shownManifest(record), access ?? [], record.input];
+    reviewOf(unitId: string, turnedOff: NonNullable<ReviewChoices["turnedOff"]> = {}): Review {
+        const updates = new Map(
+            this.updatesWith(unitId).map((id): [string, WaitingUpdate] => {
+                const waiting = this.mustGetUnit(id).waiting!;
+                if (!Object.hasOwn(turnedOff, id)) {
+                    return [id, waiting];
+                }
+                refuseNeeded(waiting.revision, turnedOff[id]);
+                const { active } = this.mustGetUnit(id);
+                return [id, this.waitingUpdate(id, active, turnOff(waiting.revision, turnedOff[id]))];
+            }),
+        );
+        const findUnit: FindUnit = (id) => updates.get(id)?.revision ?? this.proposed(id);
+
+        const shown = (updates.size > 0 ? [...updates.keys()] : [unitId]).map((id) => {
+            const record = this.mustGetUnit(id);
+            const revision = updates.get(id)?.revision;
+            const access = revision && [
+                this.callsProposed(revision, findUnit),
+                [...this.startsProposed(revision, findUnit)],
+            ];
+            const manifest = revision?.manifest ?? this.shownManifest(record);
+            return [id, revision?.id ?? null, manifest, access ?? [], record.input];
         });
-        return crypto.createHash("sha256").update(JSON.stringify(shown)).digest("hex");
+        const digest = crypto.createHash("sha256").update(JSON.stringify(shown)).digest("hex");
+        return { updates, findUnit, digest };
     }
 
     onInputApplied(listener: (ev: InputAppliedEvent) => void): () => void {
@@ -647,6 +762,7 @@ export class WycoGate {
                           decision: shownDecision(decisions[grant.revision_id]),
                       }
                     : null,
+                ...(grant?.turned_on_at === undefined ? {} : { turned_on_at: grant.turned_on_at }),
             };
         });
     }
@@ -709,7 +825,8 @@ export class WycoGate {
     /** Short listing for agents: enough to pick a unit, without its whole manifest or runtime state. */
     listUnitsForAgent() {
         return this.listUnits().map((record) => {
-            const { purpose, runs, uses, input, output } = this.shownManifest(record);
+            const submitted = (record.waiting?.revision ?? record.active)?.submitted ?? record.latest;
+            const { purpose, runs, uses, input, output } = submitted.manifest;
             return {
                 id: record.id,
                 purpose,
@@ -721,6 +838,7 @@ export class WycoGate {
                 // The listed access is only proposed until the user approves it
                 ...(record.waiting ? { awaiting_approval: true } : {}),
                 ...(record.draft ? { draft: true } : {}),
+                ...this.choicesForAgents(record),
                 ...(record.declined ? { last_update_declined: true } : {}),
                 ...(record.slot.pausedBy.length > 0 ? { paused_by: record.slot.pausedBy } : {}),
             };
@@ -744,6 +862,7 @@ export class WycoGate {
             lifecycle: this.lifecycleForAgents(record),
             approved: record.active !== null,
             last_update_declined: record.declined !== null,
+            ...this.choicesForAgents(record),
             /** What its sources say now that the user never agreed to. It is paused if there is any. */
             paused_by: record.slot.pausedBy,
             input_asks: this.inputAsks(record),
@@ -789,8 +908,9 @@ export class WycoGate {
             const manifest = manifests.get(id)!;
             const existing = this.units.get(id);
             const active = existing?.active ?? null;
+            const planned = { manifest, access: environmentToSave(environment) };
             const reasons = active
-                ? this.reasonsBetween(active, { manifest, access: environmentToSave(environment) })
+                ? this.reasonsBetween(active, withoutAccess(planned, staysOff(turnedOffIn(active), manifest)))
                 : [];
             const record = this.recordOf({
                 id,
@@ -821,27 +941,20 @@ export class WycoGate {
     }
 
     /**
-     * Activates the waiting update, with the others that belong to it. Pass the digest the user was
-     * shown so an update swapped in between display and click is rejected. `chosen` is what they don't
-     * want to be asked about, by unit ID. Without it, earlier choices end where the access changed.
+     * Activates the waiting update, with the others that belong to it. Pass the digest of the review that the
+     * user was shown, so that an update swapped in between display and click is rejected.
      */
-    approveUnit(
-        unitId: string,
-        expectedDigest?: string,
-        chosen: Readonly<Record<string, readonly AskReason[]>> = {},
-    ): DecisionRecord[] {
-        const updates = this.updatesToDecide(unitId, expectedDigest);
+    approveUnit(unitId: string, expectedDigest?: string, { turnedOff, unasked: chosen = {} }: ReviewChoices = {}): DecisionRecord[] {
+        const review = this.reviewToDecide(unitId, expectedDigest, turnedOff);
         // An update that kept them from using each other may be gone since they were made
-        const manifests = new Map(updates.map(([{ id }, { manifest }]) => [id, manifest]));
-        const usesOf = (id: string) =>
-            Object.keys((manifests.get(id) ?? this.units.get(id)?.active?.manifest)?.uses ?? {});
-        refuseCircles(manifests.keys(), usesOf);
+        const manifestOf = (id: string) => review.updates.get(id)?.revision.submitted.manifest ?? this.inUseWithAll(id)?.manifest;
+        refuseCircles(review.updates.keys(), (id) => Object.keys(manifestOf(id)?.uses ?? {}));
 
-        return updates.map(([record, revision]) => {
-            const unasked = Object.hasOwn(chosen, record.id)
-                ? chosen[record.id]
-                : this.unaskedAfterUpdate(record);
+        return [...review.updates].map(([id, { revision }]) => {
+            const record = this.mustGetUnit(id);
+            const unasked = Object.hasOwn(chosen, id) ? chosen[id] : this.unaskedAfterUpdate(record, review);
             this.activate(record, revision, "user", unasked);
+            const turnedOffNow = turnedOffIn(revision);
             return this.audit.record({
                 ...USER,
                 purpose: revision.manifest.purpose,
@@ -851,6 +964,7 @@ export class WycoGate {
                 trace: this.traceOf(record.id, revision),
                 details: {
                     uses: Object.entries(revision.manifest.uses).map(([id, { tier }]) => `${id}@${tier}`),
+                    ...(turnedOffNow.length > 0 ? { turned_off: turnedOffNow } : {}),
                     ...(record.unasked.length > 0 ? { unasked: record.unasked } : {}),
                 },
             });
@@ -860,13 +974,25 @@ export class WycoGate {
     /**
      * Turns down the waiting update, with the others that belong to it, and leaves what runs as it is.
      * The saved revisions stay in the lists of updates. Takes the digest the user was shown, like
-     * `approveUnit`.
+     * `approveUnit`, and what they said they don't want, by unit ID.
      */
-    declineUpdate(unitId: string, expectedDigest?: string): DecisionRecord[] {
-        const declined = this.updatesToDecide(unitId, expectedDigest).map(([record, revision]) => {
-            this.revisions?.decline(record.id, revision.id);
-            record.declined = environmentId(revision.access);
-            record.draft = draftAfterDecline(record, revision);
+    declineUpdate(
+        unitId: string,
+        expectedDigest?: string,
+        unwanted: Readonly<Record<string, readonly string[]>> = {},
+    ): DecisionRecord[] {
+        const { updates } = this.reviewToDecide(unitId, expectedDigest);
+        const unwantedOf = (id: string, { submitted }: RunnableRevision) =>
+            Object.keys(submitted.manifest.uses).filter((used) => Object.hasOwn(unwanted, id) && unwanted[id].includes(used));
+        // What they said about one of them is also why they turned down the others
+        const isSaid = [...updates].some(([id, { revision }]) => unwantedOf(id, revision).length > 0);
+
+        const declined = [...updates].map(([id, { revision }]) => {
+            const record = this.mustGetUnit(id);
+            const unwantedHere = unwantedOf(id, revision);
+            this.revisions?.decline(id, revision.id, unwantedHere);
+            record.declined = { environment: environmentId(revision.submitted.access), unwanted: unwantedHere };
+            record.draft = draftAfterDecline(record, revision, isSaid ? unwantedHere : null);
             record.updatedAt = Date.now();
             this.persistUnit(record);
             this.slotOf(record.id).publish({ active: record.active, waiting: null });
@@ -877,6 +1003,7 @@ export class WycoGate {
                 outcome: "denied",
                 requested_by: revision.submitted_by,
                 trace: this.traceOf(record.id, revision),
+                ...(unwantedHere.length > 0 ? { details: { unwanted: unwantedHere } } : {}),
             });
         });
         this.resolveDrafts();
@@ -951,6 +1078,7 @@ export class WycoGate {
             return revision;
         };
 
+        const decisions = revisions.installation(unitId)?.decisions ?? {};
         return revisions.list(unitId).slice(0, limit).map((listing) => {
             const revision = contentsOf(listing.id);
             const parent = listing.parent_id ? contentsOf(listing.parent_id) : null;
@@ -962,7 +1090,8 @@ export class WycoGate {
                 decision: shownDecision(listing.decision),
                 view_check: listing.view_check ?? null,
                 is_damaged: revision === null,
-                changes: revision && parent && this.changesBetween(parent, revision),
+                changes:
+                    revision && parent && this.changesBetween(parent, decisions[parent.id]?.turned_off ?? [], revision),
             };
         });
     }
@@ -1034,7 +1163,7 @@ export class WycoGate {
             if (!active || slot.pausedBy.length > 0) {
                 return [];
             }
-            const offer = offeredBy(this.registry, id, active, this.inUse);
+            const offer = offeredBy(this.registry, id, active.submitted, this.inUseWithAll);
             if (!offer) {
                 return [];
             }
@@ -1073,19 +1202,23 @@ export class WycoGate {
 
         try {
             const saved = revisions.active(unitId);
-            const active = saved && this.runnableOrNull(saved);
             const proposed = revisions.waiting(unitId);
             const listings = revisions.list(unitId);
             const [latest] = listings;
             const submitted = proposed ?? saved;
-            const grants = listings.find(({ status }) => status === "active")?.decision?.access_from;
+            const { access_from: grants, turned_off: turnedOff = [] } =
+                listings.find(({ status }) => status === "active")?.decision ?? {};
             if (saved && grants) {
                 this.grants.set(saved.id, grants);
             }
+            const active = saved && this.runnableOrNull(saved);
             return {
-                active,
+                active: active && turnOff(active, turnedOff),
                 waiting: proposed && this.runnableOrNull(proposed),
-                declined: latest?.status === "declined" ? this.todaysId(latest) : null,
+                declined:
+                    latest?.status === "declined"
+                        ? { environment: this.todaysId(latest), unwanted: latest.decision?.unwanted ?? [] }
+                        : null,
                 latest: submitted && { manifest: submitted.manifest, source: submitted.code.source },
             };
         } catch (err) {
@@ -1108,7 +1241,7 @@ export class WycoGate {
             console.error(`wyco daemon can't run "${revision.unit_id}": ${access.message}`);
             return null;
         }
-        return { ...revision, access };
+        return runnable(revision, access);
     }
 
     /**
@@ -1142,9 +1275,13 @@ export class WycoGate {
         return access instanceof RevisionError ? revision.environment : environmentId(access);
     }
 
+    /** An update as it follows a version in use: what the user turned off there stays off, where it can. */
+    private withWhatStaysOff(update: RunnableRevision, active: RunnableRevision | null): RunnableRevision {
+        return turnOff(update, active ? staysOff(turnedOffIn(active), update.submitted.manifest) : []);
+    }
+
     /** Works out the reasons each time, so a restart cannot hide one from the user. */
-    private waitingUpdate(unitId: string, revision: RunnableRevision): WaitingUpdate {
-        const { active } = this.mustGetUnit(unitId);
+    private waitingUpdate(unitId: string, active: RunnableRevision | null, revision: RunnableRevision): WaitingUpdate {
         if (!active) {
             return { revision, reasons: [] };
         }
@@ -1258,12 +1395,12 @@ export class WycoGate {
         access: Environment,
     ): SubmitUpdateResult {
         const { id: unitId, active: parent } = record;
-        const revision = this.saveRevision(record, update, access);
-        const waiting = this.waitingUpdate(unitId, revision);
+        const revision = this.withWhatStaysOff(this.saveRevision(record, update, access), parent);
+        const waiting = this.waitingUpdate(unitId, parent, revision);
         record.declined = null;
 
         // Its code was built for what that one is going to be
-        const usesWaiting = Object.keys(revision.manifest.uses).some((id) => this.units.get(id)?.waiting);
+        const usesWaiting = Object.keys(revision.submitted.manifest.uses).some((id) => this.units.get(id)?.waiting);
         if (parent === null || waiting.reasons.length > 0 || usesWaiting) {
             record.updatedAt = Date.now();
             this.persistUnit(record);
@@ -1291,18 +1428,20 @@ export class WycoGate {
     ): RunnableRevision {
         if (this.revisions && this.environments) {
             this.environments.save(access);
-            return { ...this.revisions.propose(record.id, proposal), access };
+            return runnable(this.revisions.propose(record.id, proposal), access);
         }
 
         const { slot } = record;
+        const manifest = structuredClone(proposal.manifest);
         return {
             id: `rev_${crypto.randomUUID()}`,
             installation_id: "inst_unsaved",
             number: Math.max(slot.active?.number ?? 0, slot.waiting?.revision.number ?? 0) + 1,
             parent_id: proposal.parentId,
-            manifest: structuredClone(proposal.manifest),
+            manifest,
             code: structuredClone(proposal.code),
             access,
+            submitted: { manifest, access },
             view_check: proposal.viewCheck,
             submitted_by: proposal.submittedBy,
         };
@@ -1315,9 +1454,12 @@ export class WycoGate {
         by: RevisionDecision["by"],
         unasked = record.unasked,
     ): void {
+        // They depend on what the user turned off, which they can choose until now
+        this.grants.delete(revision.id);
+        const grants = this.grantsOf(record.id, revision);
         try {
             // First, because this fails if the saved revision was damaged or replaced
-            this.revisions?.activate(record.id, revision.id, by, this.grantsOf(record.id, revision));
+            this.revisions?.activate(record.id, revision.id, by, grants, turnedOffIn(revision));
         } catch (err) {
             this.audit.record({
                 // Also when the user allowed it: wyco is what refused. `by` says who allowed it
@@ -1434,8 +1576,8 @@ export class WycoGate {
                     return this.draft;
                 }
                 // Without a draft, there is always something that was submitted
-                const { manifest, code } = (slot.proposed?.revision ?? slot.active)!;
-                return { manifest, source: code.source };
+                const { submitted, code } = (slot.proposed?.revision ?? slot.active)!;
+                return { manifest: submitted.manifest, source: code.source };
             },
             get active() {
                 return slot.active;
@@ -1512,22 +1654,28 @@ export class WycoGate {
         }
     }
 
-    private updatesToDecide(
+    private reviewToDecide(
         unitId: string,
         expectedDigest: string | undefined,
-    ): Array<[UnitRecord, RunnableRevision]> {
-        const record = this.mustGetUnit(unitId);
-        if (expectedDigest !== undefined && expectedDigest !== this.approvalDigest(record)) {
+        turnedOff?: ReviewChoices["turnedOff"],
+    ): Review {
+        const review = this.reviewOf(unitId, turnedOff);
+        if (expectedDigest !== undefined && expectedDigest !== review.digest) {
             throw new ApprovalError("CONFLICT", "The unit changed since it was displayed");
         }
-        const updates = this.updatesWith(unitId).map((id): [UnitRecord, RunnableRevision] => {
-            const member = this.mustGetUnit(id);
-            return [member, member.waiting!.revision];
-        });
-        if (updates.length === 0) {
+        if (review.updates.size === 0) {
             throw new ApprovalError("CONFLICT", "The unit has no finished update to decide on");
         }
-        return updates;
+        return review;
+    }
+
+    /** What an agent hears of the user's decisions about single parts, so that it can go on without them. */
+    private choicesForAgents({ active, declined }: UnitRecord): { turned_off?: string[]; unwanted?: readonly string[] } {
+        const turnedOff = active ? turnedOffIn(active) : [];
+        return {
+            ...(turnedOff.length > 0 ? { turned_off: turnedOff } : {}),
+            ...(declined && declined.unwanted.length > 0 ? { unwanted: declined.unwanted } : {}),
+        };
     }
 
     private readRevision(revisions: RevisionStore, unitId: string, revisionId: string): Revision | null {
@@ -1546,15 +1694,19 @@ export class WycoGate {
         return isOutdated ? "outdated" : listing.status;
     }
 
-    /** Null if there is no record of what one of them may use. */
-    private changesBetween(before: Revision, after: Revision): RevisionChanges | null {
+    /**
+     * `turnedOff` is what the user had turned off of the earlier one. Null if there is no record of what one of
+     * them may use.
+     */
+    private changesBetween(before: Revision, turnedOff: readonly string[], after: Revision): RevisionChanges | null {
         const [was, is] = [this.savedAccess(before), this.savedAccess(after)];
         if (was instanceof RevisionError || is instanceof RevisionError) {
             return null;
         }
 
+        const inUse = turnOff(runnable(before, was), turnedOff);
         return {
-            reasons: this.reasonsBetween({ ...before, access: was }, { ...after, access: is }),
+            reasons: this.reasonsBetween(inUse, this.withWhatStaysOff(runnable(after, is), inUse)),
             removed: Object.keys(before.manifest.uses).filter((id) => !(id in after.manifest.uses)),
             code: before.code.source !== after.code.source,
         };

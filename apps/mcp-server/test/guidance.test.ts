@@ -110,6 +110,15 @@ describe("What agents are told", () => {
         assert.equal(new Set(rules).size, rules.length);
     });
 
+    it("says how to do without a part only to a unit that has an optional one", async () => {
+        const guideWith = async (grant: object) => {
+            const unit = { manifest: { purpose: "p", runs: "screen", uses: { "home.light": { tier: "full", ...grant } } } };
+            return guideOf(await call(frontendAnswering({ units: { lamp: unit } }), "wyco.plan_units", { units: {} }), "lamp");
+        };
+        assert.match(await guideWith({ optional: true }), /undefined while the user has turned it off[\s\S]*scene\?\.\(/);
+        assert.doesNotMatch(await guideWith({}), /turned it off/);
+    });
+
     it("explains whose turn it is only for a unit that changes a device", async () => {
         const guideWith = async (declarations: string | null) => {
             const unit = { manifest: { purpose: "p", runs: "background", uses: {} }, declarations };

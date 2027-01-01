@@ -25,11 +25,13 @@ import {
 } from "@wyco/core/shell";
 import {
     auditTime,
+    concat,
     defer,
     finalize,
     firstValueFrom,
     fromEvent,
     map,
+    NEVER,
     of,
     ReplaySubject,
     share,
@@ -49,7 +51,7 @@ import {
     type CapabilityInvoker,
     type CapabilityRegistry,
 } from "../sources/registry.js";
-import { accessInForce, callsOf, onlyPerCall, readableBy } from "./access.js";
+import { accessInForce, callsOf, onlyPerCall, readableBy, type RecordedUnit } from "./access.js";
 import { MAX_UNASKED_PER_MINUTE, type AgentPermissions } from "./agent-permissions.js";
 import type { ApprovalBroker, DecidedRequest } from "./approvals.js";
 import type { AuditLog, RecordDecisionInput } from "./audit.js";
@@ -363,9 +365,13 @@ export class CallGate {
             trace: this.units.activeTrace(unitId, usedId),
             details: origin === caller ? {} : { caller: origin.unitId },
         };
-        const controlled = use ? undefined : this.controlledDevice(active, capabilityId);
+        const controlled = use ? undefined : this.controlledDevice(active.submitted, capabilityId);
         if (controlled) {
-            return { status: "ok", signal$: this.followControl(controlled, capabilityId, caller, press) };
+            const canChange = this.controlledDevice(active, capabilityId) !== undefined;
+            // It has nothing to change the device with, so it never gets it
+            const never$ = concat(of(this.controlSignal(capabilityId, false)), NEVER).pipe(takeUntil(aborted(caller.ended)));
+            const signal$ = canChange ? this.followControl(controlled, capabilityId, caller, press) : never$;
+            return { status: "ok", signal$ };
         }
         if (!use || (program && !use.start)) {
             const message = `"${unitId}" is not allowed to ${program ? "start" : "use"} "${usedId}"`;
@@ -718,7 +724,7 @@ export class CallGate {
     }
 
     /** What this unit can change, if `id` is a call about control of that. */
-    private controlledDevice(unit: RunnableRevision, id: string): DeviceControl | undefined {
+    private controlledDevice(unit: RecordedUnit, id: string): DeviceControl | undefined {
         const device = this.registry
             .devices()
             .find(({ source }) => [inControlId(source), takeControlId(source)].includes(id));
@@ -733,13 +739,16 @@ export class CallGate {
         caller: Caller,
         press: Press | null,
     ): Observable<Signal<unknown>> {
-        const sources = [{ capability_id: id, disclosure_tier_id: "full", labels: [] }];
         const origin = originOf(caller);
         const isInControl$ = takesControl(id) ? device.takeControl$(origin, press) : device.inControl$(origin);
         return isInControl$.pipe(
-            map((value) => ({ value, sources, timestamp: Date.now() })),
+            map((value) => this.controlSignal(id, value)),
             takeUntil(aborted(caller.ended)),
         );
+    }
+
+    private controlSignal(id: string, value: boolean): Signal<boolean> {
+        return { value, sources: [{ capability_id: id, disclosure_tier_id: "full", labels: [] }], timestamp: Date.now() };
     }
 
     /** Lets the program that all share change what its user is in control of, for as long as that one follows it. */

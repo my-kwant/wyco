@@ -10,7 +10,11 @@ import {
 } from "@wyco/core";
 import { z } from "zod";
 
-const AccessGrantSchema = RevisionRefSchema.extend({ capability_id: z.string().min(1) });
+const AccessGrantSchema = RevisionRefSchema.extend({
+    capability_id: z.string().min(1),
+    /** Set if the user turned it on again while that update was in use. */
+    turned_on_at: z.number().int().nonnegative().optional(),
+});
 
 /** Which update gave a unit its access to one capability. */
 export type AccessGrant = z.infer<typeof AccessGrantSchema>;
@@ -25,6 +29,10 @@ const DecisionSchema = z.object({
      * An entry is left out if that was not known. Missing on refusals, which give no access.
      */
     access_from: z.array(AccessGrantSchema).optional(),
+    /** What the user turned off of an activated update, by ID. They can change it while that is active. */
+    turned_off: z.array(z.string()).optional(),
+    /** What they said they don't want of one that they declined, by ID. */
+    unwanted: z.array(z.string()).optional(),
 });
 
 export type RevisionDecision = z.infer<typeof DecisionSchema>;
@@ -192,6 +200,7 @@ export class RevisionStore {
         revisionId: string,
         by: RevisionDecision["by"],
         accessFrom?: AccessGrant[],
+        turnedOff: readonly string[] = [],
     ): Installation {
         const installation = this.installationWaitingOn(unitId, revisionId);
 
@@ -204,15 +213,34 @@ export class RevisionStore {
             waiting_revision: null,
             decisions: {
                 ...installation.decisions,
-                [revision.id]: { outcome: "activated", by, at: Date.now(), access_from: accessFrom },
+                [revision.id]: {
+                    outcome: "activated",
+                    by,
+                    at: Date.now(),
+                    access_from: accessFrom,
+                    ...(turnedOff.length > 0 ? { turned_off: [...turnedOff] } : {}),
+                },
             },
         };
         this.saveInstallation(next);
         return next;
     }
 
+    /** Changes what is off in the active revision. */
+    setTurnedOff(unitId: string, turnedOff: readonly string[], accessFrom: AccessGrant[]): void {
+        const installation = this.installation(unitId);
+        const active = installation?.active_revision;
+        const decision = active && installation.decisions[active];
+        if (!decision) {
+            throw new RevisionError("NOT_FOUND", `Unit "${unitId}" has no version in use`);
+        }
+        const { turned_off: _, ...rest } = decision;
+        const next = { ...rest, access_from: accessFrom, ...(turnedOff.length > 0 ? { turned_off: [...turnedOff] } : {}) };
+        this.saveInstallation({ ...installation, decisions: { ...installation.decisions, [active]: next } });
+    }
+
     /** Drops the waiting update. It stays in the list, and the active revision is untouched. */
-    decline(unitId: string, revisionId: string): Installation {
+    decline(unitId: string, revisionId: string, unwanted: readonly string[] = []): Installation {
         const installation = this.installationWaitingOn(unitId, revisionId);
 
         const next: Installation = {
@@ -220,7 +248,12 @@ export class RevisionStore {
             waiting_revision: null,
             decisions: {
                 ...installation.decisions,
-                [revisionId]: { outcome: "declined", by: "user", at: Date.now() },
+                [revisionId]: {
+                    outcome: "declined",
+                    by: "user",
+                    at: Date.now(),
+                    ...(unwanted.length > 0 ? { unwanted: [...unwanted] } : {}),
+                },
             },
         };
         this.saveInstallation(next);

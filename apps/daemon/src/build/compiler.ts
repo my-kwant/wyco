@@ -162,6 +162,14 @@ export function typecheck(
     }
 }
 
+/** Where the code that runs finds the IDs of what the user turned off. */
+const TURNED_OFF = "__wycoTurnedOff";
+
+/** The code of a unit for a user who turned these off. In their place, it finds `undefined`. */
+export function withTurnedOff(bundle: string, ids: readonly string[]): string {
+    return ids.length > 0 ? `globalThis.${TURNED_OFF} = ${JSON.stringify(ids)};\n${bundle}` : bundle;
+}
+
 const DENO_IPC_BRIDGE_SOURCE = `
 import { Observable } from "rxjs";
 
@@ -375,19 +383,13 @@ function buildServerShimSource(
     ];
     const follow = (id: string) => `() => __wycoInvokeObservable(${JSON.stringify(id)}, {})`;
     for (const cap of caps) {
-        const fnName = capabilityExportName(cap.id, cap.source);
-        if (cap.shape === "action") {
-            lines.push(
-                `export function ${fnName}(input) { return __wycoInvokePromise(${JSON.stringify(cap.id)}, input); }`,
-            );
-        } else {
-            lines.push(
-                `export function ${fnName}(input) { return __wycoInvokeObservable(${JSON.stringify(cap.id)}, input); }`,
-            );
-        }
-        if (cap.start) {
-            lines.push(`${fnName}.start = ${follow(startId(cap.id))};`);
-        }
+        const name = capabilityExportName(cap.id, cap.source);
+        const id = JSON.stringify(cap.id);
+        const invoke = cap.shape === "action" ? "__wycoInvokePromise" : "__wycoInvokeObservable";
+        const start = cap.start ? `, { start: ${follow(startId(cap.id))} }` : "";
+        const call = `Object.assign((input) => ${invoke}(${id}, input)${start})`;
+        const isOff = `globalThis.${TURNED_OFF}?.includes(${id})`;
+        lines.push(`export const ${name} = ${cap.optional ? `${isOff} ? undefined : ` : ""}${call};`);
     }
     if (device) {
         lines.push(`export const inControl = ${follow(inControlId(device.source))};`);

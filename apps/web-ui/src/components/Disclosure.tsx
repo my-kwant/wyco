@@ -1,7 +1,7 @@
 import type { CapabilityDescriptor, ConfirmationMode, UnitManifest } from "@wyco/core";
 import { runsPerCall } from "@wyco/core/shell";
 import { useEffect, useState } from "react";
-import { fetchAccess, type AccessOrigin, type UnitAccess, type UnitSummary } from "../api.js";
+import { fetchAccess, type AccessOrigin, type TurnedOffPart, type UnitAccess, type UnitSummary } from "../api.js";
 import {
     REACH_TITLE,
     accessOrigin,
@@ -67,13 +67,17 @@ const ASKS: Record<ConfirmationMode, string> = {
 };
 const ASKS_FOR_CALLER = "Whether it asks you depends on the app that uses it. A call by an agent always does";
 
+/** Turns an optional part of a unit off, or on again. */
+type Turn = (id: string, isOn: boolean) => Promise<void>;
+
 function Grant({
-    diff: { grant, change, previousTier, previousAsks },
+    diff: { grant, change, previousTier, previousAsks, isOff = false },
     manifest,
     cap,
     asks,
     origin,
     catalogue,
+    onTurn,
 }: {
     diff: GrantDiff;
     manifest: UnitManifest;
@@ -81,7 +85,38 @@ function Grant({
     asks: ConfirmationMode | undefined;
     origin: AccessOrigin | undefined;
     catalogue: Caps;
+    /** Missing while the last choice is being saved. */
+    onTurn?: Turn;
 }) {
+    const name = cap?.description ? quoted(cap.description) : grant.id;
+    const title = (
+        <div className="grant-title">
+            <strong>{name}</strong>
+            {change !== "same" && !isOff && <span className="change">{change === "new" ? "New" : "Changed"}</span>}
+            {grant.optional && (
+                <span className="switch">
+                    <input
+                        type="checkbox"
+                        role="switch"
+                        aria-label={`Allow ${name}`}
+                        checked={!isOff}
+                        onChange={() => void onTurn?.(grant.id, isOff)}
+                    />
+                </span>
+            )}
+        </div>
+    );
+    if (isOff) {
+        return (
+            <li className="grant" data-off>
+                {title}
+                <p className="faint">
+                    You turned this off, and the app does without it. <code>{grant.id}</code>
+                </p>
+            </li>
+        );
+    }
+
     const allowedIn = origin && accessOrigin(origin);
     const starting = cap && startLine(cap, catalogue);
     const asking = asks && (dependsOnCaller(manifest, cap, asks) ? ASKS_FOR_CALLER : ASKS[asks]);
@@ -95,12 +130,7 @@ function Grant({
     ];
     return (
         <li className="grant" data-change={change}>
-            <div className="grant-title">
-                <strong>{cap?.description ? quoted(cap.description) : grant.id}</strong>
-                {change !== "same" && (
-                    <span className="change">{change === "new" ? "New" : "Changed"}</span>
-                )}
-            </div>
+            {title}
             {previousTier && (
                 <p>
                     Was {quoted(previousTier)}, now {quoted(grant.tier)}.
@@ -157,23 +187,41 @@ export function Access({
     approved,
     access,
     approvedAccess = null,
+    turnedOff = [],
+    approvedTurnedOff = [],
+    covered,
     catalogue,
     origins = [],
+    onTurn,
 }: {
     manifest: UnitManifest;
     approved: UnitManifest | null;
     access: UnitAccess[];
     /** What it may do now, to point out what an update changes. */
     approvedAccess?: UnitAccess[] | null;
+    /** What the user turned off, which is in neither its manifest nor its access. */
+    turnedOff?: TurnedOffPart[];
+    approvedTurnedOff?: TurnedOffPart[];
+    /** What says the same as a line further up, by ID. */
+    covered?: ReadonlySet<string>;
     catalogue: Caps;
     /** Which update gave it each kind of access, when it already has it. */
     origins?: AccessOrigin[];
+    onTurn: Turn;
 }) {
-    const caps = capabilitiesOf(access, catalogue);
-    const { grants, removed } = diffGrants(approved, manifest, {
-        before: approvedAccess,
-        after: access,
-    });
+    const [busy, setBusy] = useState(false);
+    const turn: Turn = async (id, isOn) => {
+        setBusy(true);
+        await onTurn(id, isOn);
+        setBusy(false);
+    };
+    const caps = capabilitiesOf([...access, ...turnedOff.map((part) => part.access)], catalogue);
+    const { grants, removed } = diffGrants(
+        approved,
+        manifest,
+        { before: approvedAccess, after: access },
+        { before: approvedTurnedOff, after: turnedOff },
+    );
 
     const sections = (shown: GrantDiff[]) =>
         ORDER.map((reach) => {
@@ -194,6 +242,7 @@ export function Access({
                                 asks={access.find(({ id }) => id === g.grant.id)?.asks}
                                 origin={origins.find((o) => o.capability_id === g.grant.id)}
                                 catalogue={catalogue}
+                                onTurn={busy ? undefined : turn}
                             />
                         ))}
                     </ul>
@@ -201,13 +250,25 @@ export function Access({
             );
         });
     const unchanged = approved ? grants.filter((g) => g.change === "same") : [];
+    const asked = approved ? grants.filter((g) => g.change !== "same") : grants;
+    const isCovered = ({ grant }: GrantDiff) => covered?.has(grant.id) ?? false;
+    const repeated = asked.filter(isCovered);
 
     return (
         <div className="access">
             {grants.length === 0 && (
                 <p>It has no access to your data or services. It only shows what the agent gave it.</p>
             )}
-            {sections(approved ? grants.filter((g) => g.change !== "same") : grants)}
+            {grants.some(({ grant }) => grant.optional) && (
+                <p className="faint">You can turn off whatever has a switch, and the app does without it.</p>
+            )}
+            {sections(asked.filter((diff) => !isCovered(diff)))}
+            {repeated.length > 0 && (
+                <details>
+                    <summary>Covered above ({repeated.length})</summary>
+                    <div className="access">{sections(repeated)}</div>
+                </details>
+            )}
             {removed.length > 0 && (
                 <section>
                     <h4>No longer used</h4>

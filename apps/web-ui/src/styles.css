@@ -151,6 +151,10 @@ summary { cursor: pointer; }
 .grant { display: grid; gap: 5px; padding-top: 10px; border-top: 1px solid var(--line); }
 .grant-title { display: flex; justify-content: space-between; gap: 12px; }
 .grant strong { font-weight: 600; }
+.grant-title strong { flex: 1; }
+.grant[data-off] strong { color: var(--muted); }
+.unwanted { display: grid; gap: 10px; }
+.unwanted label { display: flex; align-items: start; gap: 10px; overflow-wrap: anywhere; cursor: pointer; }
 .change { font-size: 13px; font-weight: 600; background: var(--ink); color: var(--card, var(--panel)); border-radius: 5px; padding: 1px 7px; height: fit-content; flex: none; }
 .access details .access { margin-top: 14px; }
 .ask-table { display: grid; gap: 8px; }

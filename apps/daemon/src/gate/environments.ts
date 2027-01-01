@@ -43,6 +43,8 @@ const CapabilityUseSchema = z
          * following it starts it, because that changed nothing when this was worked out.
          */
         start: z.boolean().optional(),
+        /** The code was built to work without it. */
+        optional: z.literal(true).optional(),
         /** What the tier passed on when it was approved. The source may give its name to more. */
         shows: DisclosureTierSpecSchema,
         input_schema: JsonSchemaSchema,
@@ -222,6 +224,7 @@ function termsOf(registered: RegisteredCapability, grant: Grant): Omit<Capabilit
         ...meaning,
         tier: grant.tier,
         ...(start === undefined ? {} : { start }),
+        ...(grant.optional ? { optional: true as const } : {}),
         shows: normalTier(shows),
         input_schema: descriptor.input_schema,
         output_schema: projectJsonSchema(descriptor.output_schema, shows),

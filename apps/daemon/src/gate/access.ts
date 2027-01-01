@@ -151,7 +151,7 @@ export function stillUnasked(
             (reason === "sensitive" || reason === "untrusted") && labels.includes(reason);
         return calls
             .filter(({ use, reasons }) => isSource(use) || reasons.includes(reason))
-            .map(({ through, use: { asks: _, ...use } }) => [through, use]);
+            .map(({ through, use: { asks: _, optional: _mark, ...use } }) => [through, use]);
     };
     return unasked.filter((reason) => isDeepStrictEqual(concerned(before, reason), concerned(after, reason)));
 }

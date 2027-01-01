@@ -11,7 +11,7 @@ import {
 } from "@wyco/core/shell";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { DeviceStatus, UnitSummary, ViewBundle, ViewJsonEntry } from "../api.js";
-import { capabilitiesOf, reachSummary, reveal } from "../describe.js";
+import { capabilitiesOf, reachSummary, reveal, turnedOffWith } from "../describe.js";
 import { useViewUpdates } from "../useViewUpdates.js";
 import { AskTable } from "./AskTable.js";
 import { DeviceLabels } from "./DeviceLabels.js";
@@ -219,6 +219,7 @@ export function UnitTile({
     onRequestConfirmation,
     onReload,
     onUnasked,
+    onTurnedOff,
     onReview,
     onShowDevice,
 }: {
@@ -240,6 +241,7 @@ export function UnitTile({
     /** Replaces the view with the one now in use. */
     onReload: () => Promise<void>;
     onUnasked: (unasked: AskReason[]) => Promise<void>;
+    onTurnedOff: (ids: string[]) => Promise<void>;
     onReview: () => void;
     onShowDevice: (source: string) => void;
 }) {
@@ -322,8 +324,10 @@ export function UnitTile({
                                 manifest={manifest}
                                 approved={null}
                                 access={access}
+                                turnedOff={unit.approved_turned_off}
                                 catalogue={catalogue}
                                 origins={origins}
+                                onTurn={(id, isOn) => onTurnedOff(turnedOffWith(unit.approved_turned_off, id, isOn))}
                             />
                         </div>
                     )}

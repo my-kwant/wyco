@@ -100,7 +100,7 @@ describe("M6.5 forged approval", () => {
     it("requires the shell role for every route that decides or reads runtime data", async () => {
         const { agent, shell, client, gate } = setup();
         submit(gate, unitUsing());
-        const digest = gate.approvalDigest(gate.getUnit("board")!);
+        const digest = gate.reviewOf("board").digest;
         const anonymous = client(null);
         const wrong = client("not-a-token");
 
@@ -158,7 +158,7 @@ describe("M6.5 forged approval", () => {
     it("rejects an approval when the plan changed after it was displayed", async () => {
         const { shell, gate } = setup();
         submit(gate, unitUsing());
-        const seen = gate.approvalDigest(gate.getUnit("board")!);
+        const seen = gate.reviewOf("board").digest;
         submit(gate, unitUsing("t.read"));
         assert.equal((await shell("POST", "/units/board/approve", { digest: seen })).status, 409);
         assert.equal((await shell("POST", "/units/board/approve", {})).status, 400);

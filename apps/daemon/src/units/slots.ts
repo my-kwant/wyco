@@ -4,14 +4,18 @@ import type { RecordedUnit } from "../gate/access.js";
 import type { CapabilityUse, Environment } from "../gate/environments.js";
 import { canonicalJson, type Revision } from "./revisions.js";
 
-/** The parts of a revision needed to run it. */
+/**
+ * The parts of a revision needed to run it. `manifest` and `access` are without what the user turned off, so
+ * that everything which goes by them goes by that too.
+ */
 export interface RunnableRevision
     extends Pick<
         Revision,
         "id" | "installation_id" | "number" | "parent_id" | "submitted_by" | "manifest" | "code" | "view_check"
     > {
-    /** What it may use, as it was saved with the revision. */
     access: Environment;
+    /** The same two as they were submitted and saved, with all that it asked for. */
+    submitted: RecordedUnit;
 }
 
 export interface WaitingUpdate {
@@ -81,7 +85,7 @@ export interface SourceRules {
 
 /** Whether two revisions differ only in what their sources said when each was made. */
 function isSameUnit(a: RunnableRevision, b: RunnableRevision): boolean {
-    const [first, second] = [a, b].map(({ manifest, code }) => canonicalJson([manifest, code.source]));
+    const [first, second] = [a, b].map(({ submitted, code }) => canonicalJson([submitted.manifest, code.source]));
     return first === second;
 }
 

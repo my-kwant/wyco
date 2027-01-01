@@ -56,29 +56,30 @@ export function instructionsFor(sources: string[]): string {
     return `${SUMMARY}${connectedSources(sources)}\n\n${UNITS}`;
 }
 
-export const PLAN_UNITS_DESCRIPTION = `Submit the manifests of one or more units that belong together. Answers with type \`declarations\` for each unit and a \`guide\`. Read both before you write source.
+export const PLAN_UNITS_DESCRIPTION = `Plan one or more units that belong together. Answers with type \`declarations\` and a \`guide\`: read both before you write source.
 
 units: { "<unit id>": { purpose, runs, uses, input?, output? } }, and no other keys.
-- The ID has letters, digits, '_' and '-', and no dot. It is also the title: "hot-shares" is shown as "Hot shares".
+- The ID has letters, digits, '_' and '-', and is also the title: "hot-shares" is shown as "Hot shares".
 - purpose is what the user reads when they approve.
 - runs: 'screen' for a React view, 'background' for an RxJS program.
-- uses: all that its code calls, by ID. A capability: { tier, confirm?, max_calls_per_minute?, input_constraints? }. Another unit: {} to follow it, or { start: true } if your code also starts and stops one that changes something, such as a mode, with a button.
+- uses: all that its code calls, by ID. A capability: { tier, optional?, confirm?, max_calls_per_minute?, input_constraints? }. Another unit: {} to follow it, or { start: true } if your code also starts one that changes something, such as a mode.
 - input: the JSON Schema of an object. For a view, what you open it with. For a background unit, what the unit that uses it passes, such as { symbol }: each call then has a run of its own.
-- output: only with 'background', and needed if a unit uses it: { shape, schema }. shape is 'stream', or 'request' for one answer to each call. schema is the JSON Schema of one value it sends, with additionalProperties: false.
+- output: only with 'background', and needed if a unit uses it: { shape, schema }. shape is 'stream', or 'request' for one answer to each call. schema is the JSON Schema of one value, with additionalProperties: false.
 
 In uses:
 - tier: the narrowest one with the fields you need.
+- optional: true if the unit is still of use without it. The user can turn it off, and your code then finds undefined.
 - A view needs no access to what it only gets through a background unit.
 - input_constraints: a JSON Schema for the whole input, such as { properties: { targetTempC: { maximum: 60 } } }. Fields you leave out stay as they are.
 - confirm: 'per_invocation' or 'typed_confirm', to ask the user where wyco would not.
 
-wyco itself asks the user before every action whose \`asks_when\` is \`always\`, before a \`tainted\` one if the unit can read \`untrusted\` output, and before every \`external\` call if it can read \`sensitive\` output. What a unit gets from another, as output or as input, counts as everything that the other can read. In the background, wyco can only ask during a run for a view. Elsewhere a call that asks fails, so make it from the view. Only the user can switch such a question off for a unit, in the shell.`;
+wyco itself asks the user before every action whose \`asks_when\` is \`always\`, before a \`tainted\` one if the unit can read \`untrusted\` output, and before every \`external\` call if it can read \`sensitive\` output. What a unit gets from another, as output or as input, counts as everything that the other can read. In the background, wyco can only ask during a run for a view. Elsewhere such a call fails, so make it from the view. Only the user can switch that off.`;
 
 export const TRY_UNIT_DESCRIPTION = `Send the code of a planned unit, and see what comes of it, as often as you need. It stays a draft, which only you can use: the user isn't asked, and what they have open doesn't change, until you call wyco.submit_units. Write it against the declarations and the \`guide\` from wyco.plan_units or wyco.get_unit. If the unit has code already, send only \`edits\` to it.
 
 Answers with { ok, diagnostics?, warnings?, view?, next_step }, and never with user data. \`diagnostics\` say why the code can't be used yet. wyco keeps all that you send, so after that send only what changes. Without source and edits, it tries the latest code, which also shows how an existing view looks before you change it. Units that use each other are tried one by one, each with the latest plan of the others.
 
-A view is opened with made-up data in a tile of usual size. \`view\` says what it shows: visible text, shapes drawn, and problems, also those at smaller widths and in the dark. Fix the problems. A \`broken\` view shows nothing, stops responding or leaves its page. If a view only shows something for particular values, supply them in sample_data. \`not_checked\` means it was not opened.
+A view is opened with made-up data in a tile of usual size. \`view\` says what it shows: visible text, shapes drawn, and problems, also those at smaller widths and in the dark. Fix the problems. A \`broken\` view shows nothing, stops responding or leaves its page. If a view only shows something for particular values, supply them in sample_data. \`not_checked\` means it was not opened. wyco also opens it without each part that is \`optional\`, because the user can turn that off. Use \`without\` to look at that yourself.
 
 Name its buttons in \`clicks\`, to see what they do before the user finds out. \`view.clicks\` says for each what the view called, with which input, and which text came or went. Nothing real is called or changed.
 
@@ -91,7 +92,9 @@ The code is what you last sent with wyco.try_unit, and a view opens with the inp
 - \`awaiting_approval\`: the user has to allow it.
 \`rebuilt\` lists other units that use these, and were built again to fit them.
 
-If wyco.list_units shows \`last_update_declined\`, the user turned the last update down, and the code of a unit that they already use is the version in use again. Ask what they want before submitting it again.
+If wyco.list_units shows \`last_update_declined\`, the user turned the last update down, and the code of a unit that they already use is the version in use again. Ask what they want before submitting it again. \`unwanted\` lists what they said they don't want, and then your draft is that update without these parts: change the code to go on without them.
+
+\`turned_off\` lists optional parts that the user has turned off. Leave them optional: they stay off without a question.
 
 If it shows \`paused_by\`, something that the unit uses changed, and the unit has stopped. The user may be able to let it go on as it is, so ask them first. Otherwise plan it again with what wyco.catalogue offers now, and submit code that fits.`;
 
@@ -146,6 +149,10 @@ function perCallGuide({ input, output }: UnitManifest): string[] {
 const NOTIFY_GUIDE =
     "notify({ level, message }) from @wyco/core puts a message in the user's inbox, at most 30 a minute. Call it when something changes, such as a limit being passed, and not for every reading.";
 
+/** For units with parts that the user can turn off. */
+const OPTIONAL_GUIDE =
+    "What is marked as optional is undefined while the user has turned it off. So call it with `?.`, also after you have checked it: `{scene && <button onClick={() => void scene?.({ name: \"focus\" })}>Focus</button>}`, or `forecast?.() ?? EMPTY` for an Observable. Leave out its button or its part of the screen then, and keep the rest working.";
+
 /** For units that change something that only one app at a time may change, such as a light. */
 const DEVICE_GUIDE =
     "Only one app at a time can change this device. You get it with your first change, and have it until you end. While another app has it, each change fails with NOT_IN_CONTROL. Catch that, go on, and simply make the next change when it is due: wyco asks the user if needed.";
@@ -199,10 +206,12 @@ export function guideFor({ manifest, declarations }: DeclaredUnit): string[] {
     const used = Object.keys(manifest.uses);
     const usesUnits = used.some((id) => !id.includes("."));
     const startsUnits = Object.values(manifest.uses).some(({ start }) => start);
+    const hasOptional = Object.values(manifest.uses).some(({ optional }) => optional);
     const changesDevice = declarations?.includes("export function takeControl()") ?? false;
     const background = runsPerCall(manifest) ? perCallGuide(manifest) : SHARED_GUIDE;
     return [
         ...(manifest.runs === "screen" ? viewGuide() : background),
+        ...(hasOptional ? [OPTIONAL_GUIDE] : []),
         ...(manifest.uses["core.notify"] ? [NOTIFY_GUIDE] : []),
         ...(changesDevice ? [DEVICE_GUIDE] : []),
         ...(changesDevice && manifest.runs === "screen" ? [DEVICE_VIEW_GUIDE] : []),

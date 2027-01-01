@@ -73,6 +73,11 @@ const ATTEMPT_PROPERTIES = {
         maxItems: 10,
         description: "For a view: labels of what to click on, one after the other, such as [\"Start\", \"Stop\"]",
     },
+    without: {
+        type: "array",
+        items: { type: "string" },
+        description: "For a view: IDs of optional parts, to open it as if the user had turned these off",
+    },
     screenshot: {
         type: "boolean",
         description: "For a view: adds a picture of it after the last click. Only if you can see images.",
@@ -89,7 +94,7 @@ const CORE_MCP_TOOLS = [
     {
         name: "wyco.list_units",
         description:
-            "Recall all approved/planned wyco units (id, purpose, runs, lifecycle, uses, input, output, and `draft` if it has changes that were not submitted) so you can reuse, open, or extend existing local software across sessions. Returns metadata only (0 bytes of private runtime data).",
+            "Recall all approved/planned wyco units (id, purpose, runs, lifecycle, uses, input, output, `draft` if it has changes that were not submitted, and `turned_off` or `unwanted` for what the user doesn't want it to use) so you can reuse, open, or extend existing local software across sessions. Returns metadata only (0 bytes of private runtime data).",
         inputSchema: { type: "object", properties: {} },
     },
     {
