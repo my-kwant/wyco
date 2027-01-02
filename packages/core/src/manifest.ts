@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { JsonSchemaSchema } from "./capability.js";
+import { LookSchema } from "./look.js";
 
 /** Confirmation escalation levels enforced by the daemon gate. */
 export const ConfirmationModeSchema = z.enum([
@@ -63,14 +64,19 @@ export const UnitManifestSchema = z
         input: JsonSchemaSchema.optional(),
         /** Only a unit with an output can be used by others. */
         output: UnitOutputSchema.optional(),
+        /** How the tile of a view looks. Gives no access, so a change of it needs no approval. */
+        look: LookSchema.optional(),
     })
     .strict()
-    .superRefine(({ runs, input, output }, ctx) => {
+    .superRefine(({ runs, input, output, look }, ctx) => {
         const refuse = (path: string, message: string) => {
             ctx.addIssue({ code: z.ZodIssueCode.custom, path: [path], message });
         };
         if (runs === "screen" && output) {
             refuse("output", "A unit that runs on the screen can't have an output yet");
+        }
+        if (runs === "background" && look) {
+            refuse("look", "Only a unit that runs on the screen has a look");
         }
         if (runs === "background" && input && !output) {
             refuse("output", "Its input comes from the units that use it, and they can only use one with an output");

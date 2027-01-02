@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { after, describe, it } from "node:test";
+import { inflateSync } from "node:zlib";
 import {
     DaemonAuth,
     RenderChecker,
@@ -17,6 +18,34 @@ const needsBrowser = { skip: !findBrowser() && "Chrome is not installed", concur
 const SECRET = "REAL_VALUE_71c3";
 const MODE = { type: "object", properties: { mode: { type: "string", enum: ["Movie", "Deep work"] } }, required: ["mode"] };
 
+/** Colors in a picture that Chrome took: a PNG with 8 bits for each channel, and no interlacing. */
+function pixels(base64: string, places: number[][]): string[] {
+    const png = Buffer.from(base64, "base64");
+    const width = png.readUInt32BE(16);
+    const size = png[25] === 6 ? 4 : 3;
+    const parts: Buffer[] = [];
+    for (let at = 8; at < png.length; at += png.readUInt32BE(at) + 12) {
+        if (png.toString("latin1", at + 4, at + 8) === "IDAT") {
+            parts.push(png.subarray(at + 8, at + 8 + png.readUInt32BE(at)));
+        }
+    }
+    const data = inflateSync(Buffer.concat(parts));
+    const stride = width * size;
+    const rows: Buffer[] = [];
+    for (let at = 0; at < data.length; at += stride + 1) {
+        const above = rows.at(-1) ?? Buffer.alloc(stride);
+        const row = Buffer.from(data.subarray(at + 1, at + 1 + stride));
+        row.forEach((value, i) => {
+            const [a, b, c] = [i < size ? 0 : row[i - size]!, above[i]!, i < size ? 0 : above[i - size]!];
+            const [pa, pb, pc] = [Math.abs(b - c), Math.abs(a - c), Math.abs(a + b - 2 * c)];
+            const paeth = pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+            row[i] = value + [0, a, b, (a + b) >> 1, paeth][data[at]!]!;
+        });
+        rows.push(row);
+    }
+    return places.map(([x, y]) => `#${rows[y!]!.toString("hex", x! * size, x! * size + 3)}`);
+}
+
 /** What a source is asked for real. Trying a view must never add to it. */
 let calls = 0;
 const checkers: RenderChecker[] = [];
@@ -26,7 +55,7 @@ after(async () => {
 });
 
 /** A daemon with one view, which has a light to switch. `code` is the body of the component. */
-function setup(code?: string) {
+function setup(code?: string, look?: object) {
     const checker = new RenderChecker();
     checkers.push(checker);
     const gate = new WycoGate();
@@ -69,7 +98,7 @@ function setup(code?: string) {
         return body.view as TrialReport;
     };
 
-    gate.planUnits({ units: { mood: view({ "home.light": {}, "home.level": {} }, { input: MODE }) } });
+    gate.planUnits({ units: { mood: view({ "home.light": {}, "home.level": {} }, { input: MODE, ...(look ? { look } : {}) }) } });
     if (code) {
         gate.changeDraft("mood", {
             source: `import { useEffect, useState } from "react";
@@ -83,7 +112,7 @@ export default function V(p: Input) {
     return { gate, post, tryView };
 }
 
-const tryOut = (code: string, trial: object) => setup(code).tryView(trial);
+const tryOut = (code: string, trial: object, look?: object) => setup(code, look).tryView(trial);
 
 const MODES = `
     const set = (mode: "Movie" | "Deep work") => () => { light({ mode }).then(() => setOn(mode)); };
@@ -246,6 +275,26 @@ export default function V() {
         assert.ok(width! > 400 && sameWidth === width, `${width} and ${sameWidth}`);
         assert.ok(height! < 300 && higher! > 500, `${height} and ${higher}`);
         assert.ok(!("screenshot" in (await tryOut(code, {}))));
+    });
+
+    it("shows the title bar in the picture, in the colors of the view", async () => {
+        const code = `return <p>Hi</p>;`;
+        const colors = { background: "#1c120b", text: "#f3dfc1", line: "#6b4a2b", accent: "#e0a458" };
+        const colorsAt = async (look: object | undefined, places: number[][]) => {
+            const { screenshot } = await tryOut(code, { screenshot: true }, look);
+            return pixels(screenshot!, places);
+        };
+        // In the title bar, in the view, and between them
+        const places = [[300, 5], [300, 120], [300, 44]];
+        assert.deepEqual(await colorsAt({ colors }, places), ["#1c120b", "#1c120b", "#6b4a2b"]);
+        assert.deepEqual((await colorsAt(undefined, places)).slice(0, 2), ["#ffffff", "#ffffff"]);
+    });
+
+    it("lets a view reach the edges of its tile", async () => {
+        const code = `return <div style={{ background: "#ff0000", height: 200 }}>Hi</div>;`;
+        const cornerOf = async (look?: object) => pixels((await tryOut(code, { screenshot: true }, look)).screenshot!, [[2, 48]]);
+        assert.deepEqual(await cornerOf({ edge_to_edge: true }), ["#ff0000"]);
+        assert.deepEqual(await cornerOf(), ["#ffffff"]);
     });
 
     it("holds nothing real: neither data nor what the user has the view opened with", async () => {

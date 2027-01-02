@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { PRESS_COUNTS_MS, type ReportedPress } from "@wyco/core/shell";
-import { VIEW_SRCDOC } from "@wyco/core/view";
+import { viewDocument } from "@wyco/core/view";
 import type { Browser } from "@wyco/daemon";
 import type { ClientFrame, DaemonFrame } from "@wyco/core";
 import type { Observable, Subscription } from "rxjs";
@@ -36,7 +36,7 @@ const IN_FRAME = `addEventListener("message", ({ data, source }) => {
     source.postMessage({ type: "eval:seen", text, pressed: Boolean(button) }, "*");
 });`;
 
-const DOCUMENT = VIEW_SRCDOC.replace("<body>", () => `<body><script>${IN_FRAME}</script>`);
+const DOCUMENT = viewDocument().replace("<body>", () => `<body><script>${IN_FRAME}</script>`);
 
 /** Runs in the page around it, in place of the shell. */
 const HOST = `(({ doc, bundle, props }) => {

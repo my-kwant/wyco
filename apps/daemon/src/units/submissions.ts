@@ -1,4 +1,5 @@
 import type { Requester } from "@wyco/core";
+import { unitTitle } from "@wyco/core/shell";
 import { environmentId, environmentToSave, type DescribedEnvironment } from "../gate/environments.js";
 import type { Draft, SubmitUpdateResult, UnitRecord, UnitVersion, WycoGate } from "../gate/gate.js";
 import { staysOff } from "../gate/turned-off.js";
@@ -198,7 +199,8 @@ export class SubmissionQueue {
         if (!isView || !this.renderChecker) {
             return { ok: true, ...warnings };
         }
-        const opened = { environment, bundle: built.code, input, sampleData };
+        const { look } = latest.manifest;
+        const opened = { environment, bundle: built.code, title: unitTitle(unitId), look, input, sampleData };
         const view = await this.renderChecker.tryOut({ ...opened, clicks, without, screenshot });
         if (view.status === "broken") {
             return { ok: false, diagnostics: [...(view.problems ?? []), UNUSABLE], ...warnings, view };
@@ -351,7 +353,8 @@ export class SubmissionQueue {
                 unusable[id] = problems;
                 continue;
             }
-            const opened = { environment, bundle: version.bundle, input, sampleData };
+            const { look } = version.manifest;
+            const opened = { environment, bundle: version.bundle, title: unitTitle(id), look, input, sampleData };
             const render = await this.renderChecker.check(opened);
             answers[id].render = render;
             const missing = await this.renderChecker.problemsWithoutOptional(opened, render);

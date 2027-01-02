@@ -502,10 +502,20 @@ export const PROBE = `(() => {
  * Runs in the hosting page, in place of the shell: the same sandbox and message channel, but
  * every answer comes from the made-up `data`.
  */
-export const HOST = `(({ doc, bundle, props, data, width }) => {
+export const HOST = `(({ doc, bundle, props, data, width, title, barStyle }) => {
+    // Only for pictures. As high as that of the shell, which also has what the app can reach in it
+    const bar = document.createElement("header");
+    bar.style.cssText = "box-sizing:border-box;display:flex;align-items:center;height:45px;padding:0 14px;" +
+        "font:650 15px system-ui,sans-serif;" + barStyle;
+    bar.style.width = width + "px";
+    const tools = document.createElement("span");
+    tools.style.cssText = "margin-left:auto;font-weight:400;letter-spacing:10px;opacity:.7";
+    tools.textContent = "↔⤢×";
+    bar.append(title, tools);
+
     const iframe = document.createElement("iframe");
     iframe.sandbox = "allow-scripts";
-    iframe.style.cssText = "height:800px;border:0";
+    iframe.style.cssText = "display:block;height:800px;border:0";
     iframe.style.width = width + "px";
     iframe.srcdoc = doc;
 
@@ -598,7 +608,7 @@ export const HOST = `(({ doc, bundle, props, data, width }) => {
     const loaded = nextLoad().then(() => {
         iframe.contentWindow.postMessage({ type: "wyco:init", bundle, props }, "*", [viewPort]);
     });
-    document.body.append(iframe);
+    document.body.append(bar, iframe);
 
     // A second load means the view tried to leave, which ends it here and in the shell
     const left = loaded.then(nextLoad).then(() => ({ left: true }));
@@ -635,7 +645,7 @@ export const HOST = `(({ doc, bundle, props, data, width }) => {
         },
         measure: () => Promise.race([left, probe()]),
         click: (clickOn) => Promise.race([left, probe({ clickOn })]),
-        place: () => iframe.getBoundingClientRect().toJSON(),
+        placeOfBar: () => bar.getBoundingClientRect().toJSON(),
     };
 
     return loaded;

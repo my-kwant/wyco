@@ -14,6 +14,10 @@
             "types": "./dist/shell.d.ts",
             "default": "./dist/shell.js"
         },
+        "./look": {
+            "types": "./dist/look.d.ts",
+            "default": "./dist/look.js"
+        },
         "./view": {
             "types": "./dist/view.d.ts",
             "default": "./dist/view.js"

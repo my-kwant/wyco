@@ -58,22 +58,23 @@ export function instructionsFor(sources: string[]): string {
 
 export const PLAN_UNITS_DESCRIPTION = `Plan one or more units that belong together. Answers with type \`declarations\` and a \`guide\`: read both before you write source.
 
-units: { "<unit id>": { purpose, runs, uses, input?, output? } }, and no other keys.
-- The ID has letters, digits, '_' and '-', and is also the title: "hot-shares" is shown as "Hot shares".
-- purpose is what the user reads when they approve.
-- runs: 'screen' for a React view, 'background' for an RxJS program.
-- uses: all that its code calls, by ID. A capability: { tier, optional?, confirm?, max_calls_per_minute?, input_constraints? }. Another unit: {} to follow it, or { start: true } if your code also starts one that changes something, such as a mode.
+units: { "<unit id>": { purpose, runs, uses, input?, output?, look? } }, and no other keys.
+- The ID is also the title: "hot-shares" is shown as "Hot shares".
+- purpose: the user reads it to approve.
+- runs: 'screen' for a React view, 'background' for RxJS.
+- uses: all it calls, by ID. A capability: { tier, optional?, confirm?, max_calls_per_minute?, input_constraints? }. Another unit: {} to follow it, or { start: true } if your code also starts one that changes something, such as a mode.
 - input: the JSON Schema of an object. For a view, what you open it with. For a background unit, what the unit that uses it passes, such as { symbol }: each call then has a run of its own.
 - output: only with 'background', and needed if a unit uses it: { shape, schema }. shape is 'stream', or 'request' for one answer to each call. schema is the JSON Schema of one value, with additionalProperties: false.
+- look: only for a view with a style of its own: { colors: { background, text, line, accent }, dark_colors?, edge_to_edge? }, such as "#1c120b". Its title bar gets them too.
 
 In uses:
 - tier: the narrowest one with the fields you need.
 - optional: true if the unit is still of use without it. The user can turn it off, and your code then finds undefined.
 - A view needs no access to what it only gets through a background unit.
-- input_constraints: a JSON Schema for the whole input, such as { properties: { targetTempC: { maximum: 60 } } }. Fields you leave out stay as they are.
+- input_constraints: a JSON Schema that narrows the input.
 - confirm: 'per_invocation' or 'typed_confirm', to ask the user where wyco would not.
 
-wyco itself asks the user before every action whose \`asks_when\` is \`always\`, before a \`tainted\` one if the unit can read \`untrusted\` output, and before every \`external\` call if it can read \`sensitive\` output. What a unit gets from another, as output or as input, counts as everything that the other can read. In the background, wyco can only ask during a run for a view. Elsewhere such a call fails, so make it from the view. Only the user can switch that off.`;
+wyco itself asks the user before every action whose \`asks_when\` is \`always\`, before a \`tainted\` one if the unit can read \`untrusted\` output, and before every \`external\` call if it can read \`sensitive\` output. What a unit gets from another counts as everything that the other can read. In the background, wyco can only ask during a run for a view. Elsewhere such a call fails, so make it from the view. Only the user can switch that off.`;
 
 export const TRY_UNIT_DESCRIPTION = `Send the code of a planned unit, and see what comes of it, as often as you need. It stays a draft, which only you can use: the user isn't asked, and what they have open doesn't change, until you call wyco.submit_units. Write it against the declarations and the \`guide\` from wyco.plan_units or wyco.get_unit. If the unit has code already, send only \`edits\` to it.
 

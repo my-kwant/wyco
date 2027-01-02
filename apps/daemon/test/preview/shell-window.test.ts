@@ -9,7 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { VIEW_SRCDOC } from "@wyco/core/view";
+import { viewDocument } from "@wyco/core/view";
 import { transform } from "esbuild";
 import { Browser, findBrowser, shellCommands, shellFlags } from "../../dist/exports.js";
 
@@ -59,7 +59,7 @@ async function openShell(t: TestContext, code: string, flagsFor: FlagsFor): Prom
         port1.onmessage = ({ data }) => data === "done" && fetch("/done?");
         const bundle = ${JSON.stringify(`${code}\n__wycoPort.postMessage("done");`)};
         frame.onload = () => frame.contentWindow.postMessage({ type: "wyco:init", bundle }, "*", [port2]);
-        frame.srcdoc = ${JSON.stringify(VIEW_SRCDOC).replaceAll("</", "<\\/")};
+        frame.srcdoc = ${JSON.stringify(viewDocument()).replaceAll("</", "<\\/")};
         document.body.append(frame);`;
     await openPage(t, script, flagsFor);
 }

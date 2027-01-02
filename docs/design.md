@@ -1033,6 +1033,18 @@ The risk is often in a combination: reading private files is fine, and so is sen
 | Change during a build | A source changes while an update is built. The update isn't offered, and submitting it again builds it against the new meaning. |
 | Removed app | The user removes an app while it is being built and while its program runs. Both end. An agent that plans an app with the same ID finds nothing of the old one, and an agent can't remove an app. |
 
+### The look of a tile
+
+**Built on 2027-01-01, before M8.** However an app looked, the title bar above it stayed white or gray, so it never seemed to belong to it. Agents only knew of the title bar from a sentence, and their pictures ended at the edge of the view.
+
+* **A view can name four colors** in `look` of its manifest: background, text, line and accent. wyco paints the title bar with them, and the base styles of the view follow from them. With `dark_colors`, there is a second set for dark mode. With `edge_to_edge`, the view loses the space around it.
+* **wyco still draws the title bar.** A view supplies colors and nothing else: no code, picture or title. Questions, a paused app and the labels that say who has the light keep the colors of wyco.
+* **Some colors are refused:** those that are hard to read, and backgrounds too close to the yellow of a question, the red of a stopped app or the orange of the warning about agents.
+* **A new look needs no approval.** It gives no access.
+* **The picture from `wyco.try_unit` shows the whole tile.**
+
+**Not part of it:** fonts, pictures in the title bar, a look that changes while the app runs, and a theme for the app list and the inbox. That last one belongs to the user, because these show all apps.
+
 ### Private State (M8)
 
 **Status — planned for 1.0,** apart from step 4 of the order of work. To be worked out again for units, where a saved document is [a unit of its own](remodel.md#files). An application can remember what its user enters. An agent can build and later revise it without seeing that information. The manifest defines what the application may retain. Private values belong to the installation and survive changes of revision, daemon restart, and change of authoring agent.

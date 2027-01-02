@@ -1,3 +1,4 @@
+import { stylesOf, type Look } from "./look.js";
 import { MAX_AUTO_TILE_HEIGHT, NARROWEST_TILE_WIDTH, USUAL_TILE_WIDTHS } from "./shell.js";
 
 /** Libraries a view may use besides React and RxJS. */
@@ -28,9 +29,10 @@ export function viewGuide(libraries: readonly ViewLibrary[] = VIEW_LIBRARIES): s
         "Capabilities that read, and other units, return an Observable, which makes the call when it is subscribed to. Subscribe in useEffect and unsubscribe in its cleanup. Actions return a Promise: call them from a click.",
         "wyco asks the user to confirm a call by itself, above the view, so do not build your own confirmation. Disable the button until the Promise settles. It rejects if the user declines or the call fails.",
         `The view is one tile among others. It is usually ${USUAL_TILE_WIDTHS.from} to ${USUAL_TILE_WIDTHS.to}px wide, and has to work from ${NARROWEST_TILE_WIDTH}px up to the whole window. It grows with its content up to ${MAX_AUTO_TILE_HEIGHT}px high and then scrolls, so put what matters most at the top.`,
-        "The title bar above the view shows the unit's name, what it can reach, and buttons to resize, maximize and close. Do not repeat them, and add a header of your own only if the user wants one.",
+        "The title bar above the view shows the unit's name, what it can reach, and buttons to resize, maximize and close. Do not repeat them, and add a header of your own only if the user wants one. wyco draws it in the colors of `look` in the manifest, and a picture from wyco.try_unit shows it too, so that you see the whole tile.",
         `Let the number of columns follow the width: the class grid alone makes as many columns of at least ${MIN_COLUMN_WIDTH}px as fit. Do not add a fixed number of columns to it.`,
-        "Do not set a page background, a min-height, or a height that depends on the window.",
+        "Do not set a page background, a min-height, or a height that depends on the window. If the view should have a background of its own, put it into `look` of the manifest: then the title bar has it too, and --bg, --surface, --ink, --muted, --line, --accent and --accent-ink follow from it. To change it later, plan the unit again with another `look`.",
+        "The view has 18px of space around it, unless `look` says edge_to_edge. Then give what needs space a padding of its own.",
         "Views already have base styles that follow the user's light or dark setting, so write plain HTML elements and few inline styles. Classes: row, grid, card, big (large number), muted, good, warn, bad; on buttons: quiet, danger.",
         `Colours are CSS variables: ${VIEW_COLORS.map((c) => `--${c}`).join(", ")}. Use only these, so the view is readable in light and dark.`,
         "Forms cannot be submitted in the sandbox: use onClick and onKeyDown.",
@@ -101,21 +103,29 @@ ul,ol{padding-inline-start:20px;margin:0 0 12px}
 }
 `;
 
+/** Replaces some of the base styles. Later in the same layer, so that they win. */
+function cssFor(look: Look): string {
+    const styles = stylesOf(look);
+    const variables = Object.entries(styles?.variables ?? {}).map(([name, value]) => `--${name}:${value};`);
+    const root = styles ? `:root{color-scheme:${styles.scheme};${variables.join("")}}` : "";
+    return `@layer base{${root}${look.edge_to_edge ? "#root{padding:0}" : ""}}`;
+}
+
 /**
- * Strict-CSP iframe bootstrap document.
+ * Strict-CSP iframe bootstrap document, with the look of the view.
  * - sandbox="allow-scripts" (opaque null origin; NO allow-same-origin/allow-popups/allow-top-navigation)
  * - The shell page's own `frame-src 'none'` stops the view navigating its frame to a URL.
  * - CSP default-src 'none' blocks fetch, WebSocket, <img>, <link>, CSS url(), and <form> egress.
  * - No policy stops WebRTC, `preconnect` or DNS lookups. Only the browser can: `noNetwork` in the daemon.
  * - Dedicated MessageChannel port transferred from Trusted Shell tells for certain which view a call comes from.
  */
-export const VIEW_SRCDOC = `<!doctype html>
+export const viewDocument = (look: Look = {}): string => `<!doctype html>
 <html>
 <head>
   <meta charset="utf-8" />
   <meta http-equiv="Content-Security-Policy"
         content="default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline'; img-src data: blob:; form-action 'none';" />
-  <style>${VIEW_CSS}</style>
+  <style>${VIEW_CSS}${cssFor(look)}</style>
 </head>
 <body>
   <div id="root"></div>

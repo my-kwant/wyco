@@ -1,4 +1,5 @@
-import type { ApprovalRequest, AskReason, CapabilityDescriptor, ConfirmationMode } from "@wyco/core";
+import type { ApprovalRequest, AskReason, CapabilityDescriptor, ConfirmationMode, Look } from "@wyco/core";
+import { stylesOf } from "@wyco/core/look";
 import {
     DEFAULT_TILE_SPAN,
     MAX_AUTO_TILE_HEIGHT,
@@ -9,7 +10,7 @@ import {
     WORKSPACE_COLUMNS,
     unitTitle,
 } from "@wyco/core/shell";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { DeviceStatus, UnitSummary, ViewBundle, ViewJsonEntry } from "../api.js";
 import { capabilitiesOf, reachSummary, reveal, turnedOffWith } from "../describe.js";
 import { useViewUpdates } from "../useViewUpdates.js";
@@ -49,6 +50,24 @@ export interface TileFrameProps {
     onDragEnd: () => void;
 }
 
+/** The title bar takes the colors of the view below it. Their names in the stylesheet of the shell differ. */
+function barStyle(look: Look): CSSProperties | undefined {
+    const styles = stylesOf(look);
+    if (!styles) {
+        return undefined;
+    }
+    const { bg, surface, ink, muted, line, accent } = styles.variables;
+    return {
+        colorScheme: styles.scheme,
+        "--panel": bg,
+        "--hover": surface,
+        "--ink": ink,
+        "--muted": muted,
+        "--line": line,
+        "--accent": accent,
+    } as CSSProperties;
+}
+
 /**
  * A movable, resizable panel. Position uses CSS `order`, because moving an iframe in the DOM
  * would reload it.
@@ -57,6 +76,7 @@ function TileFrame({
     frame,
     title,
     isPaused = false,
+    look = {},
     aside,
     above,
     children,
@@ -65,6 +85,7 @@ function TileFrame({
     frame: TileFrameProps;
     title: string;
     isPaused?: boolean;
+    look?: Look;
     aside?: ReactNode;
     /** Trusted content between the title bar and the body, where a view cannot draw. */
     above?: ReactNode;
@@ -143,6 +164,7 @@ function TileFrame({
         >
             <header
                 className="tile-bar"
+                style={isPaused ? undefined : barStyle(look)}
                 draggable={!maximized}
                 onDragStart={(e) => {
                     e.dataTransfer.effectAllowed = "move";
@@ -270,6 +292,7 @@ export function UnitTile({
             frame={frame}
             title={title}
             isPaused={isPaused}
+            look={manifest.look}
             contentHeight={isPaused ? undefined : contentHeight}
             aside={
                 <>
@@ -346,6 +369,7 @@ export function UnitTile({
                     title={title}
                     bundleCode={bundle.code}
                     bundleKey={bundle.key}
+                    look={manifest.look}
                     viewProps={input}
                     capabilities={caps}
                     onRequestConfirmation={onRequestConfirmation}

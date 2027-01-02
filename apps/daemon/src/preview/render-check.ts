@@ -1,5 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import type { JsonSchema } from "@wyco/core";
+import type { JsonSchema, Look } from "@wyco/core";
+import { stylesOf } from "@wyco/core/look";
 import {
     MAX_AUTO_TILE_HEIGHT,
     MIN_TILE_HEIGHT,
@@ -9,7 +10,7 @@ import {
     startId,
     takeControlId,
 } from "@wyco/core/shell";
-import { VIEW_SRCDOC } from "@wyco/core/view";
+import { viewDocument } from "@wyco/core/view";
 import { withTurnedOff } from "../build/compiler.js";
 import type { DescribedEnvironment } from "../gate/environments.js";
 import { SchemaValidator } from "../gate/validator.js";
@@ -77,6 +78,9 @@ export interface RenderInput {
     environment: DescribedEnvironment;
     /** Compiled view, from `compileView`. */
     bundle: string;
+    /** Name in the title bar. */
+    title?: string;
+    look?: Look;
     /** What the agent opens it with. Made up from the unit's own schema when missing. */
     input?: Record<string, unknown>;
     /** Values the agent wants to be returned, by the ID of what the view uses. */
@@ -159,6 +163,8 @@ function valuesFor(source: Source, supplied: unknown): unknown[] {
 }
 
 interface ViewSetup {
+    title?: string;
+    look?: Look;
     bundle: string;
     props: Record<string, unknown>;
     /** Made-up values, by the ID of what the view uses. */
@@ -166,18 +172,36 @@ interface ViewSetup {
 }
 
 /** The document the shell uses, with the probe added. */
-const CHECKED_DOC = VIEW_SRCDOC.replace("<body>", () => `<body><script>${PROBE}</script>`);
+const checkedDocument = (look?: Look) => viewDocument(look).replace("<body>", () => `<body><script>${PROBE}</script>`);
+
+/** Paints the title bar as the shell does. Without colors of the view, these are those of the shell. */
+function barStyleFor(look: Look = {}): string {
+    const { scheme, variables } = stylesOf(look) ?? {
+        scheme: "light dark",
+        variables: { bg: "light-dark(#fff,#1e1e1f)", ink: "light-dark(#161616,#efefee)", line: "light-dark(#d5d5d3,#353538)" },
+    };
+    return `color-scheme:${scheme};background:${variables.bg};color:${variables.ink};border-bottom:1px solid ${variables.line}`;
+}
+
+/** In the page, in pixels. */
+type Place = Record<"x" | "y" | "width" | "height", number>;
 
 /** One open copy of the view, answered with made-up data. */
 class OpenView {
     private constructor(private readonly page: Page) {}
 
-    static async open(browser: Browser, setup: ViewSetup): Promise<OpenView> {
+    static async open(browser: Browser, { look, title = "", ...setup }: ViewSetup): Promise<OpenView> {
         const page = await browser.open();
         await page.setTheme("light");
 
         await page.evaluate(
-            `${HOST}(${JSON.stringify({ doc: CHECKED_DOC, width: USUAL_TILE_WIDTHS.to, ...setup })})`,
+            `${HOST}(${JSON.stringify({
+                doc: checkedDocument(look),
+                width: USUAL_TILE_WIDTHS.to,
+                title,
+                barStyle: barStyleFor(look),
+                ...setup,
+            })})`,
         );
 
         const view = new OpenView(page);
@@ -195,13 +219,13 @@ class OpenView {
         return clicked;
     }
 
-    /** As high as the shell would make the tile. */
+    /** The whole tile with its title bar, as high as the shell would make it. */
     async takePicture(height: number): Promise<string> {
-        const { x, y, width } = await this.page.evaluate<{ x: number; y: number; width: number }>(
-            "wycoCheck.place()",
+        const { x, y, width, height: barHeight } = await this.page.evaluate<Place>(
+            "wycoCheck.placeOfBar()",
         );
         const shown = Math.min(Math.max(height, MIN_TILE_HEIGHT), MAX_AUTO_TILE_HEIGHT);
-        return this.page.takePicture({ x, y, width, height: shown });
+        return this.page.takePicture({ x, y, width, height: barHeight + shown });
     }
 
     async measureInDark(): Promise<Snapshot> {
@@ -685,7 +709,8 @@ export class RenderChecker {
         if (!input.input && inputSchema) {
             props = sampleFor(inputSchema) as Record<string, unknown>;
         }
-        return { bundle: withTurnedOff(input.bundle, input.without ?? []), props, data };
+        const { title, look } = input;
+        return { bundle: withTurnedOff(input.bundle, input.without ?? []), props, data, title, look };
     }
 
     private async observe(browser: Browser, input: RenderInput): Promise<Observations> {

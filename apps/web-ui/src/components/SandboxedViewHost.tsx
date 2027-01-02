@@ -1,12 +1,12 @@
 import { useEffect, useRef } from "react";
-import type { CapabilityDescriptor, ClientFrame, ConfirmationMode } from "@wyco/core";
+import type { CapabilityDescriptor, ClientFrame, ConfirmationMode, Look } from "@wyco/core";
 import { closeViewSession, invokeOnce, openViewSession, reportPress } from "../api.js";
 import { pageConnection } from "../pageConnection.js";
 import { ViewCalls } from "../viewCalls.js";
 import { ViewFocus } from "../viewFocus.js";
 import { ViewPresses } from "../viewPresses.js";
 import { ViewSession } from "../viewSession.js";
-import { VIEW_SRCDOC } from "@wyco/core/view";
+import { viewDocument } from "@wyco/core/view";
 
 const viewFocus = new ViewFocus(window);
 
@@ -16,6 +16,7 @@ export interface SandboxedViewHostProps {
     bundleCode: string;
     /** The view starts again when this changes, even if its code is the same. Its calls name it. */
     bundleKey: string;
+    look?: Look;
     viewProps?: Record<string, unknown>;
     capabilities: ReadonlyMap<string, CapabilityDescriptor>;
     onRequestConfirmation: (
@@ -36,12 +37,15 @@ export function SandboxedViewHost({
     title,
     bundleCode,
     bundleKey,
+    look,
     viewProps,
     capabilities,
     onRequestConfirmation,
     onContentHeight,
     onInput,
 }: SandboxedViewHostProps) {
+    // A string, because the manifest is a new object after each refresh
+    const page = viewDocument(look);
     const iframeRef = useRef<HTMLIFrameElement | null>(null);
     const capabilitiesRef = useRef(capabilities);
     const viewPropsRef = useRef(viewProps);
@@ -111,7 +115,7 @@ export function SandboxedViewHost({
         };
 
         iframe.addEventListener("load", onLoad, { once: true });
-        iframe.srcdoc = VIEW_SRCDOC;
+        iframe.srcdoc = page;
 
         return () => {
             iframe.removeEventListener("load", onLoad);
@@ -119,7 +123,7 @@ export function SandboxedViewHost({
             port.close();
             userChannel.port1.close();
         };
-    }, [unitId, bundleCode, bundleKey]);
+    }, [unitId, bundleCode, bundleKey, page]);
 
     // Live-update the input inside the running iframe without reloading
     useEffect(() => {
