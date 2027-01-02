@@ -95,9 +95,9 @@ function countRefused(messages: Conversation["messages"]): number {
             message.tool_calls?.forEach(({ id, function: { name } }) => names.set(id, name));
         } else if (message.role === "tool") {
             const name = names.get(message.tool_call_id);
-            const isPlan = name === "wyco_plan_units" && !message.content.includes('"guide"');
-            const isSent = name === "wyco_try_unit" || name === "wyco_submit_units";
-            const isCode = isSent && !message.content.includes('"ok": true');
+            const { guide, ok } = JSON.parse(message.content) as { guide?: unknown; ok?: boolean };
+            const isPlan = name === "wyco_plan_units" && !guide;
+            const isCode = (name === "wyco_try_unit" || name === "wyco_submit_units") && !ok;
             refused += isPlan || isCode ? 1 : 0;
         }
     }

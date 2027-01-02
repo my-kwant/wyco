@@ -381,7 +381,7 @@ export class WycoMcpFrontend {
                         jsonrpc: "2.0",
                         id,
                         result: {
-                            content: [{ type: "text", text: JSON.stringify(payload, null, 2) }, ...picture],
+                            content: [{ type: "text", text: JSON.stringify(payload) }, ...picture],
                             structuredContent: payload,
                         },
                     };

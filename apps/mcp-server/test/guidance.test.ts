@@ -250,6 +250,16 @@ describe("What agents are told", () => {
         assert.doesNotMatch(content[0].text, /cGljdHVyZQ/);
     });
 
+    it("sends the same as text, without indentation, which would only cost the agent context", async () => {
+        const answer = { capabilities: [{ id: "host.telemetry", labels: [] }] };
+        const { content, structuredContent } = await ask(frontendAnswering(answer), "tools/call", {
+            name: "wyco.catalogue",
+            arguments: {},
+        });
+        assert.equal(content[0].text, JSON.stringify(answer));
+        assert.deepEqual(structuredContent, answer);
+    });
+
     it("sends the guide with an existing unit too, and none with an error", async () => {
         const existing = frontendAnswering({ id: "a", manifest: { runs: "screen", uses: {} } });
         assert.ok((await call(existing, "wyco.get_unit", { unit_id: "a" })).guide.length > 0);
