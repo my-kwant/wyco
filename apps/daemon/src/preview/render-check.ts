@@ -15,6 +15,7 @@ import { withTurnedOff } from "../build/compiler.js";
 import type { DescribedEnvironment } from "../gate/environments.js";
 import { SchemaValidator } from "../gate/validator.js";
 import { Browser, findBrowser, type Page } from "./browser.js";
+import { CLOCK } from "./clock-script.js";
 import { HOST, PROBE, type Clicked, type Measured } from "./render-scripts.js";
 import { sampleFor } from "./sample.js";
 
@@ -59,18 +60,40 @@ export interface ClickReport {
     errors?: string[];
 }
 
+/** What a view shows at one moment, and what changed since the one before. */
+export interface MomentReport extends Omit<ClickReport, "click" | "problem" | "names" | "note"> {
+    /** In seconds. */
+    at: number;
+}
+
+/** One value of a stream that is watched over time. */
+export interface TimedValue {
+    /** In seconds, from when the view opens. */
+    at: number;
+    value?: unknown;
+    /** Sends it again after each so many seconds, until the next value. */
+    every?: number;
+}
+
 /** What a view shows, and what it does when it is used. */
 export interface TrialReport extends RenderReport {
     /** What came of each click. `text`, `drawn` and `called` are from before them. */
     clicks?: ClickReport[];
     /** A PNG in base64, taken after the last click. */
     screenshot?: string;
+    moments?: MomentReport[];
+    /** One for each moment, like `screenshot`. */
+    pictures?: string[];
 }
 
 export interface TrialInput extends RenderInput {
     /** What to click on, one after the other, by its label. */
     clicks?: readonly string[];
     screenshot?: boolean;
+    /** When to look at the view, in seconds. The clicks come first. Time is made up too, so nobody waits for it. */
+    watch?: readonly number[];
+    /** When values arrive in a view that is watched, by the ID of a stream. */
+    timeline?: Readonly<Record<string, readonly TimedValue[]>>;
 }
 
 export interface RenderInput {
@@ -93,6 +116,13 @@ const LAUNCH_TIMEOUT_MS = 10_000;
 const RUN_TIMEOUT_MS = 12_000;
 /** For opening the view once more to use it, without the clicks. */
 const USE_TIMEOUT_MS = 4000;
+/** For watching a view, however much time passes in it. */
+const WATCH_TIMEOUT_MS = 25_000;
+/** When the clicks come in a view that is watched, and how long after each other. In its own time. */
+const FIRST_CLICK_MS = 200;
+const CLICK_MS = 100;
+/** Of one stream. */
+const MAX_TIMED_VALUES = 5000;
 /** How many copies of a view to open at the same time. */
 const OPEN_AT_ONCE = 4;
 const IDLE_MS = 60_000;
@@ -162,6 +192,23 @@ function valuesFor(source: Source, supplied: unknown): unknown[] {
     return Array.from({ length: count }, (_, n) => sampleFor(source.schema, n));
 }
 
+/** By the ID of a stream, what it sends and when, in milliseconds. */
+type Schedule = Record<string, Array<{ at: number; value: unknown }>>;
+
+/** Each value as often as it is sent until `end`, which is in seconds. */
+function scheduleOf(timeline: NonNullable<TrialInput["timeline"]>, end: number): Schedule {
+    const spread = (values: readonly TimedValue[]) =>
+        values.flatMap(({ at, value, every }, i) => {
+            const until = Math.min(values[i + 1]?.at ?? Infinity, end);
+            const more = every ? Math.max(0, Math.ceil((until - at) / every) - 1) : 0;
+            return Array.from({ length: 1 + more }, (_, n) => ({
+                at: Math.round((at + n * (every ?? 0)) * 1000),
+                value,
+            }));
+        });
+    return Object.fromEntries(Object.entries(timeline).map(([id, values]) => [id, spread(values)]));
+}
+
 interface ViewSetup {
     title?: string;
     look?: Look;
@@ -169,10 +216,16 @@ interface ViewSetup {
     props: Record<string, unknown>;
     /** Made-up values, by the ID of what the view uses. */
     data: Record<string, { stream: boolean; values: unknown[] }>;
+    /** Gives the view a clock that only goes on when told to. */
+    timeline?: Schedule;
 }
 
-/** The document the shell uses, with the probe added. */
-const checkedDocument = (look?: Look) => viewDocument(look).replace("<body>", () => `<body><script>${PROBE}</script>`);
+/** The document the shell uses, with the probe added, and a clock before it if the view is watched. */
+function checkedDocument(look: Look | undefined, hasClock: boolean): string {
+    const scripts = hasClock ? [CLOCK, PROBE] : [PROBE];
+    const added = scripts.map((script) => `<script>${script}</script>`).join("");
+    return viewDocument(look).replace("<body>", () => `<body>${added}`);
+}
 
 /** Paints the title bar as the shell does. Without colors of the view, these are those of the shell. */
 function barStyleFor(look: Look = {}): string {
@@ -192,11 +245,12 @@ class OpenView {
 
     static async open(browser: Browser, { look, title = "", ...setup }: ViewSetup): Promise<OpenView> {
         const page = await browser.open();
-        await page.setTheme("light");
+        const isWatched = setup.timeline !== undefined;
+        await page.setTheme("light", isWatched ? "moving" : "still");
 
         await page.evaluate(
             `${HOST}(${JSON.stringify({
-                doc: checkedDocument(look),
+                doc: checkedDocument(look, isWatched),
                 width: USUAL_TILE_WIDTHS.to,
                 title,
                 barStyle: barStyleFor(look),
@@ -205,7 +259,9 @@ class OpenView {
         );
 
         const view = new OpenView(page);
-        await view.waitUntilSettled();
+        if (!isWatched) {
+            await view.waitUntilSettled();
+        }
         return view;
     }
 
@@ -217,6 +273,16 @@ class OpenView {
         const clicked = await this.ask<Clicked>(`click(${JSON.stringify(name)})`);
         await sleep(SETTLE_MS);
         return clicked;
+    }
+
+    /** The same without waiting, for a view with a clock. */
+    clickNow(name: string): Promise<Clicked> {
+        return this.ask(`click(${JSON.stringify(name)})`);
+    }
+
+    /** Lets time pass in a view with a clock, until so many milliseconds after it opened. */
+    async advanceTo(at: number): Promise<void> {
+        await this.ask(`advance(${at})`);
     }
 
     /** The whole tile with its title bar, as high as the shell would make it. */
@@ -299,6 +365,22 @@ function whatChanged(before: Snapshot, after: Snapshot): Omit<ClickReport, "clic
 function isBlank({ text, other, shapes, lines }: Measured): boolean {
     return !text && !other && !shapes && !lines;
 }
+
+const NOTHING_YET: Snapshot = {
+    text: "",
+    lines: 0,
+    shapes: 0,
+    emptyCharts: 0,
+    other: 0,
+    faint: [],
+    errors: [],
+    height: 0,
+    wide: false,
+    missingCharts: 0,
+    stacked: [],
+    overlaps: [],
+    calls: [],
+};
 
 const errorsOf = ({ errors }: Measured) => errors.map((error) => `Error: ${error}`);
 
@@ -418,7 +500,7 @@ export class RenderChecker {
     /** What is wrong with the values that an agent sent for a view, so that they aren't blamed on the view. */
     problemsWith(
         environment: DescribedEnvironment,
-        { input, sampleData = {} }: Pick<RenderInput, "input" | "sampleData">,
+        { input, sampleData = {}, watch, timeline = {} }: Pick<TrialInput, "input" | "sampleData" | "watch" | "timeline">,
     ): string[] {
         const wrongInput =
             input && environment.input ? this.validator.validate(environment.input, input).errors : [];
@@ -433,7 +515,25 @@ export class RenderChecker {
                 return errors.map((error) => `sample_data: "${id}" ${error}`);
             });
         });
-        return [...wrongInput.map((error) => `input: ${error}`), ...wrongSamples];
+        const wrongTimes = Object.entries(timeline).flatMap(([id, values]) => {
+            const source = sources.get(id);
+            if (!source?.stream) {
+                return [`timeline: ${source ? `"${id}" isn't a stream` : `this view has no access to "${id}"`}`];
+            }
+            const errors = values.flatMap(({ value }) => this.validator.validate(source.schema, value).errors);
+            if (values.some(({ at }, i) => i > 0 && at <= values[i - 1]!.at)) {
+                errors.push("needs a later `at` for each value than for the one before");
+            }
+            return [...new Set(errors)].map((error) => `timeline: "${id}" ${error}`);
+        });
+        if (Object.keys(timeline).length > 0 && !watch?.length) {
+            wrongTimes.push("timeline: say in `watch` at which seconds to look at the view");
+        } else if (wrongTimes.length === 0) {
+            const schedule = scheduleOf(timeline, Math.max(0, ...(watch ?? [])));
+            const tooLong = Object.keys(schedule).filter((id) => schedule[id]!.length > MAX_TIMED_VALUES);
+            wrongTimes.push(...tooLong.map((id) => `timeline: "${id}" sends more than ${MAX_TIMED_VALUES} values`));
+        }
+        return [...wrongInput.map((error) => `input: ${error}`), ...wrongSamples, ...wrongTimes];
     }
 
     check(input: RenderInput): Promise<RenderReport> {
@@ -442,17 +542,23 @@ export class RenderChecker {
 
     /** The same, and then uses the view as a person would: clicks through it, and says what each click did. */
     tryOut(input: TrialInput): Promise<TrialReport> {
-        const { clicks = [], screenshot } = input;
-        if (clicks.length === 0 && !screenshot) {
+        const { clicks = [], screenshot, watch = [] } = input;
+        const isWatched = watch.length > 0;
+        const isUsed = clicks.length > 0 || (screenshot && !isWatched);
+        if (!isUsed && !isWatched) {
             return this.check(input);
         }
 
         const work = async (browser: Browser): Promise<TrialReport> => {
-            const report = await this.inspect(browser, input);
-            const canBeUsed = report.status === "ok" || report.status === "problems";
-            return canBeUsed ? this.use(browser, input, report) : report;
+            let report: TrialReport = await this.inspect(browser, input);
+            const canBeUsed = () => report.status === "ok" || report.status === "problems";
+            if (isUsed && canBeUsed()) {
+                report = await this.use(browser, { ...input, screenshot: screenshot && !isWatched }, report);
+            }
+            return isWatched && canBeUsed() ? this.watch(browser, input, report) : report;
         };
-        return this.next(work, RUN_TIMEOUT_MS + USE_TIMEOUT_MS + clicks.length * SETTLE_MS);
+        const watching = isWatched ? WATCH_TIMEOUT_MS + 1000 : 0;
+        return this.next(work, RUN_TIMEOUT_MS + USE_TIMEOUT_MS + clicks.length * SETTLE_MS + watching);
     }
 
     /**
@@ -678,6 +784,61 @@ export class RenderChecker {
             return report;
         }
         return { ...report, status: isGone ? "broken" : "problems", problems: [...problems] };
+    }
+
+    /** Adds to the report on a view what it shows as time passes. */
+    private async watch(browser: Browser, input: TrialInput, opened: TrialReport): Promise<TrialReport> {
+        const times = [...new Set(input.watch)].sort((one, other) => one - other);
+        const timeline = scheduleOf(input.timeline ?? {}, times.at(-1)!);
+        const view = await OpenView.open(browser, { ...this.setupFor(input), timeline });
+
+        const moments: MomentReport[] = [];
+        const pictures: string[] = [];
+        let seen = NOTHING_YET;
+        const look = async () => {
+            let at = FIRST_CLICK_MS;
+            for (const name of input.clicks ?? []) {
+                await view.advanceTo(at);
+                if ("problem" in (await view.clickNow(name))) {
+                    break;
+                }
+                at += CLICK_MS;
+            }
+            for (const second of times) {
+                await view.advanceTo(second * 1000);
+                const before = seen;
+                seen = await view.measure();
+                moments.push({ at: second, ...whatChanged(before, seen) });
+                if (input.screenshot) {
+                    pictures.push(await view.takePicture(seen.height));
+                }
+            }
+        };
+
+        const problems = new Set(opened.problems);
+        try {
+            await withTimeout(look(), WATCH_TIMEOUT_MS);
+        } catch (err) {
+            if (!(err instanceof TimeoutError)) {
+                throw err;
+            }
+            problems.add("The view was too slow to watch for that long. Look at it earlier, or send fewer values.");
+        }
+        await view.close();
+
+        const isGone = moments.length > 0 && isBlank(seen);
+        for (const error of errorsOf(seen)) {
+            problems.add(error);
+        }
+        if (isGone) {
+            problems.add(`Nothing is visible any more after ${moments.at(-1)!.at} seconds.`);
+        }
+        return {
+            ...opened,
+            ...(problems.size > 0 ? { status: isGone ? "broken" : "problems", problems: [...problems] } : {}),
+            moments,
+            ...(input.screenshot ? { pictures } : {}),
+        };
     }
 
     /** Why a view is of no use without some parts. What the whole view has too doesn't count. */

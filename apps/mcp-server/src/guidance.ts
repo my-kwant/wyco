@@ -84,6 +84,8 @@ A view is opened with made-up data in a tile of usual size. \`view\` says what i
 
 Name its buttons in \`clicks\`, to see what they do before the user finds out. \`view.clicks\` says for each what the view called, with which input, and which text came or went. Nothing real is called or changed.
 
+If the view counts seconds, moves, or reacts to what lasts, look at it at the seconds in \`watch\`, and say in \`timeline\` what arrives when. Time passes at once. \`view.moments\` says for each what the view called, and which text came or went since the one before. With \`screenshot\`, there is a picture of each, in the same order. Animations stand still in it, where they are at that moment. Everywhere else, a view is opened as for somebody who wants reduced motion.
+
 A unit in the background is only built, and not run.`;
 
 export const SUBMIT_UNITS_DESCRIPTION = `Hand your drafts over to the user, once they do all that was asked for. The user has nothing before that. Name all units that belong together, so that they are asked once about all of them.

@@ -65,7 +65,7 @@ const ATTEMPT_PROPERTIES = {
     sample_data: {
         type: "object",
         description:
-            "Optional made-up values to open a view with, by the ID of what the view uses: one result, or a list of values for a stream. Those arrive within moments of each other, so a chart over time needs a time for each value that doesn't come from the clock. Without it, values are made up from the schemas.",
+            "Optional made-up values to open a view with, by the ID of what the view uses: one result, or a list of values for a stream. Those arrive within moments of each other, so a chart over time needs a time for each value that doesn't come from the clock, or a `timeline`. Without it, values are made up from the schemas.",
     },
     clicks: {
         type: "array",
@@ -80,7 +80,20 @@ const ATTEMPT_PROPERTIES = {
     },
     screenshot: {
         type: "boolean",
-        description: "For a view: adds a picture of it after the last click. Only if you can see images.",
+        description:
+            "For a view: adds a picture of it after the last click, or one for each moment in `watch`. Only if you can see images.",
+    },
+    watch: {
+        type: "array",
+        items: { type: "number" },
+        maxItems: 6,
+        description:
+            "For a view that changes over time: at which seconds to look at it, such as [1, 10, 45]. Up to 600, and you don't wait for them",
+    },
+    timeline: {
+        type: "object",
+        description:
+            "With `watch`: when a stream sends what, by its ID, in place of its sample_data. Such as { \"host.gpu\": [{ \"at\": 0, \"every\": 1, \"value\": … }, { \"at\": 10, \"value\": … }] }, in seconds. `every` sends the value again until the next one.",
     },
 };
 
@@ -237,7 +250,7 @@ interface TryAnswer extends Record<string, unknown> {
     ok?: boolean;
     drafts?: string[];
     without_code?: string[];
-    view?: { screenshot?: string };
+    view?: { screenshot?: string; pictures?: string[] };
 }
 
 /** What to do after a try. Undefined if the agent only looked at what the user has already. */
@@ -375,13 +388,13 @@ export class WycoMcpFrontend {
                     const schema = CORE_MCP_TOOLS.find((tool) => tool.name === name)?.inputSchema ?? {};
                     const args = readArguments((msg.params?.arguments ?? {}) as Record<string, unknown>, schema);
                     // Models see a picture only as an image, and would read it as text otherwise
-                    const { screenshot, ...payload } = await this.dispatchTool(name, args);
-                    const picture = screenshot ? [{ type: "image", data: screenshot, mimeType: "image/png" }] : [];
+                    const { pictures = [], ...payload } = await this.dispatchTool(name, args);
+                    const images = (pictures as string[]).map((data) => ({ type: "image", data, mimeType: "image/png" }));
                     return {
                         jsonrpc: "2.0",
                         id,
                         result: {
-                            content: [{ type: "text", text: JSON.stringify(payload) }, ...picture],
+                            content: [{ type: "text", text: JSON.stringify(payload) }, ...images],
                             structuredContent: payload,
                         },
                     };
@@ -544,13 +557,13 @@ export class WycoMcpFrontend {
             case "wyco.try_unit": {
                 const { unit_id: _, ...attempt } = args;
                 const answer = (await json(await this.request(unitRoute("/try"), attempt))) as TryAnswer;
-                const { screenshot, ...view } = answer.view ?? {};
+                const { screenshot, pictures = [], ...view } = answer.view ?? {};
                 const nextStep = nextStepAfterTry(answer);
                 return {
                     ...answer,
                     ...(answer.view ? { view } : {}),
                     ...(nextStep ? { next_step: nextStep } : {}),
-                    screenshot,
+                    pictures: screenshot ? [screenshot, ...pictures] : pictures,
                 };
             }
 

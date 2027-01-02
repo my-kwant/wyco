@@ -14,6 +14,9 @@ const MIN_OPACITY = 0.35;
 /** In pixels. Letters have a little space beside them, so less than this only touches. */
 const MIN_OVERLAP = 3;
 
+/** How much time passes in a watched view before its requests are answered, in milliseconds. */
+const STEP_MS = 100;
+
 /** A row of columns that is not there yet, because it waits for a wider window. */
 export interface StackedColumns {
     /** The `class` of the element. */
@@ -502,7 +505,7 @@ export const PROBE = `(() => {
  * Runs in the hosting page, in place of the shell: the same sandbox and message channel, but
  * every answer comes from the made-up `data`.
  */
-export const HOST = `(({ doc, bundle, props, data, width, title, barStyle }) => {
+export const HOST = `(({ doc, bundle, props, data, width, title, barStyle, timeline }) => {
     // Only for pictures. As high as that of the shell, which also has what the app can reach in it
     const bar = document.createElement("header");
     bar.style.cssText = "box-sizing:border-box;display:flex;align-items:center;height:45px;padding:0 14px;" +
@@ -557,12 +560,21 @@ export const HOST = `(({ doc, bundle, props, data, width, title, barStyle }) => 
     const calls = [];
     const cancelled = new Set();
     const timesCalled = {};
+    let received = 0;
+
+    // Only with a clock in the frame: how far it is in milliseconds, and what arrives later
+    let now = 0;
+    let waiting = [];
 
     const answer = (request) => {
         const id = request.capability_id;
         calls.push({ id, input: request.input });
 
         const send = (message, delay) => {
+            if (timeline) {
+                waiting.push({ at: now + delay, data: { req_id: request.req_id, ...message } });
+                return;
+            }
             setTimeout(() => {
                 if (!cancelled.has(request.req_id)) {
                     port.postMessage({ req_id: request.req_id, ...message });
@@ -580,6 +592,21 @@ export const HOST = `(({ doc, bundle, props, data, width, title, barStyle }) => 
             return;
         }
 
+        const planned = timeline?.[id];
+        if (planned) {
+            // What was sent before is known at once, as with a source that runs already
+            const last = planned.findLast(({ at }) => at <= now);
+            if (last) {
+                sendValue(last.value, 1);
+            }
+            for (const { at, value } of planned) {
+                if (at > now) {
+                    sendValue(value, at - now);
+                }
+            }
+            return;
+        }
+
         if (source.stream) {
             source.values.forEach((value, i) => sendValue(value, 30 + i * 60));
             return;
@@ -592,6 +619,7 @@ export const HOST = `(({ doc, bundle, props, data, width, title, barStyle }) => 
     };
 
     port.onmessage = ({ data: request }) => {
+        received++;
         if (request.type === "cancel") {
             cancelled.add(request.req_id);
         } else if (request.type === "invoke") {
@@ -636,7 +664,38 @@ export const HOST = `(({ doc, bundle, props, data, width, title, barStyle }) => 
         iframe.contentWindow.postMessage({ type: "wyco:probe", id, ...request }, "*");
     });
 
+    const replyTo = (id) => new Promise((resolve) => {
+        addEventListener("message", function onReply({ source, data }) {
+            if (source === iframe.contentWindow && data?.type === "wyco:advanced" && data.id === id) {
+                removeEventListener("message", onReply);
+                resolve(data);
+            }
+        });
+    });
+
+    /** Lets time pass in the frame, in short steps so that what the view asks for is answered in time. */
+    const advance = async (to) => {
+        while (now < to) {
+            const until = Math.min(to, now + ${STEP_MS});
+            const isDue = ({ at, data }) => at <= until && !cancelled.has(data.req_id);
+            const messages = waiting.filter(isDue).sort((one, other) => one.at - other.at);
+            waiting = waiting.filter(({ at }) => at > until);
+
+            const id = ++probes;
+            const reply = replyTo(id);
+            iframe.contentWindow.postMessage({ type: "wyco:advance", id, to: until, messages }, "*");
+            const { sent } = await reply;
+            now = until;
+            // Its requests take another way, and can come after the reply
+            while (received < sent) {
+                await new Promise((resolve) => setTimeout(resolve));
+            }
+        }
+        return {};
+    };
+
     globalThis.wycoCheck = {
+        advance: (to) => Promise.race([left, advance(to)]),
         setProps: (next) => {
             iframe.contentWindow.postMessage({ type: "wyco:props", props: next }, "*");
         },

@@ -23,6 +23,16 @@ M8 was added to 1.0 on 2026-12-27, after using the first apps that agents built 
 
 M7 comes first because the rest depend on it. An application can only be trusted with private data (M8) if an agent cannot quietly replace the code that reads it, and a template can only be reused (M9) if there is one known version to share.
 
+## Remodel: agents can see what an app does over time (2027-01-01)
+
+An agent saw a new app at one moment, with all values arriving at once. It had to guess how a gauge moves, or what happens after a minute of high load, and you were the first to find out.
+
+- **An agent can look at a view at several moments,** such as after 1, 10 and 45 seconds, with a picture of each. It says when each made-up value arrives.
+- **Nobody waits for that minute.** The view gets a clock that the check moves on.
+- **Pictures no longer show an animation halfway.** The usual check opens a view as for somebody who wants reduced motion, which it meant to do before.
+
+Apps that you have already don't change. Programs in the background still can't be tried like this.
+
 ## Remodel: you can turn off what an app does without (2027-01-01)
 
 An approval was all or nothing. If you liked an app but not its internet access, you could only decline all of it, and the agent didn't hear why.

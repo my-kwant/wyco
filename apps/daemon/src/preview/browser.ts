@@ -84,6 +84,7 @@ export class Browser {
     private readonly gone: Promise<void>;
 
     private readonly pending = new Map<number, PendingCall>();
+    private readonly frameListeners = new Map<string, (sessionId: string) => void>();
     private nextId = 1;
     closed = false;
 
@@ -126,9 +127,21 @@ export class Browser {
         const { targetId } = await this.send("Target.createTarget", { url, newWindow: true });
         const { sessionId } = await this.send("Target.attachToTarget", { targetId, flatten: true });
         const page = new Page(this, targetId, sessionId);
+        await page.followFrames();
         // It is an empty one for a moment, and what waits there fails once this one opens
         await page.evaluate(LOADED).catch(() => page.evaluate(LOADED));
         return page;
+    }
+
+    /** Calls back for each frame in a page that Chrome runs on its own. It waits until it is told to go on. */
+    async onFrame(pageSession: string, listener: (sessionId: string) => void): Promise<void> {
+        this.frameListeners.set(pageSession, listener);
+        const params = { autoAttach: true, waitForDebuggerOnStart: true, flatten: true };
+        await this.send("Target.setAutoAttach", params, pageSession);
+    }
+
+    forget(pageSession: string): void {
+        this.frameListeners.delete(pageSession);
     }
 
     /** Resolves once the process is gone and its profile is deleted. */
@@ -151,6 +164,11 @@ export class Browser {
     }
 
     private settle(message: Reply): void {
+        if (message.method === "Target.attachedToTarget") {
+            this.frameListeners.get(message.sessionId)?.(message.params.sessionId);
+            return;
+        }
+
         const call = this.pending.get(message.id);
         if (!call) {
             return;
@@ -192,7 +210,14 @@ export class Browser {
     }
 }
 
+/** Whether what a page shows may move. */
+export type Motion = "still" | "moving";
+
 export class Page {
+    /** Sessions of its frames that Chrome runs on their own, as it does with sandboxed ones. */
+    private readonly frames = new Set<string>();
+    private media: object = {};
+
     constructor(
         private readonly browser: Browser,
         private readonly targetId: string,
@@ -211,12 +236,25 @@ export class Page {
         return result.value as T;
     }
 
-    async setTheme(scheme: "light" | "dark"): Promise<void> {
-        const features = [
-            { name: "prefers-color-scheme", value: scheme },
-            { name: "prefers-reduced-motion", value: "reduce" },
-        ];
-        await this.browser.send("Emulation.setEmulatedMedia", { features }, this.sessionId);
+    /** What is set for a page doesn't reach its sandboxed frame, so each one is told too, before its code runs. */
+    followFrames(): Promise<void> {
+        return this.browser.onFrame(this.sessionId, (frame) => {
+            this.frames.add(frame);
+            // It can be gone by then
+            void this.applyMediaTo(frame).catch(() => {});
+            void this.browser.send("Runtime.runIfWaitingForDebugger", {}, frame).catch(() => {});
+        });
+    }
+
+    async setTheme(scheme: "light" | "dark", motion: Motion = "still"): Promise<void> {
+        this.media = {
+            features: [
+                { name: "prefers-color-scheme", value: scheme },
+                { name: "prefers-reduced-motion", value: motion === "still" ? "reduce" : "no-preference" },
+            ],
+        };
+        await this.applyMediaTo(this.sessionId);
+        await Promise.all([...this.frames].map((frame) => this.applyMediaTo(frame).catch(() => {})));
     }
 
     /** A PNG of a part of the page, in base64. */
@@ -227,6 +265,11 @@ export class Page {
     }
 
     async close(): Promise<void> {
+        this.browser.forget(this.sessionId);
         await this.browser.send("Target.closeTarget", { targetId: this.targetId }).catch(() => { });
+    }
+
+    private async applyMediaTo(sessionId: string): Promise<void> {
+        await this.browser.send("Emulation.setEmulatedMedia", this.media, sessionId);
     }
 }

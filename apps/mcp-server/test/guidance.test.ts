@@ -250,6 +250,17 @@ describe("What agents are told", () => {
         assert.doesNotMatch(content[0].text, /cGljdHVyZQ/);
     });
 
+    it("sends one picture for each moment of a view that was watched", async () => {
+        const moments = [{ at: 1 }, { at: 9 }];
+        const answer = { ok: true, view: { status: "ok", moments, pictures: ["Zmlyc3Q=", "c2Vjb25k"] } };
+        const { content, structuredContent } = await ask(frontendAnswering(answer), "tools/call", {
+            name: "wyco.try_unit",
+            arguments: { unit_id: "panel", screenshot: true, watch: [1, 9] },
+        });
+        assert.deepEqual(content.slice(1).map(({ data }: { data: string }) => data), ["Zmlyc3Q=", "c2Vjb25k"]);
+        assert.deepEqual(structuredContent, { ok: true, view: { status: "ok", moments } });
+    });
+
     it("sends the same as text, without indentation, which would only cost the agent context", async () => {
         const answer = { capabilities: [{ id: "host.telemetry", labels: [] }] };
         const { content, structuredContent } = await ask(frontendAnswering(answer), "tools/call", {

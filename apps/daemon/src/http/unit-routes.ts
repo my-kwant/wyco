@@ -38,6 +38,22 @@ const PartsSchema = ShownUnitSchema.extend({ turned_off: UsedSchema });
 const InputSchema = z.record(z.unknown());
 
 const MAX_CLICKS = 10;
+/** Each can come with a picture. */
+const MAX_MOMENTS = 6;
+/** How long a view can be watched, in seconds of its own time. */
+const MAX_WATCHED = 600;
+
+const TimelineSchema = z.record(
+    z.array(
+        z
+            .object({
+                at: z.number().min(0).max(MAX_WATCHED),
+                value: z.unknown(),
+                every: z.number().min(0.1).optional(),
+            })
+            .strict(),
+    ),
+);
 
 const AttemptSchema = z.object({
     source: z.string().optional(),
@@ -47,6 +63,8 @@ const AttemptSchema = z.object({
     clicks: z.array(z.string()).max(MAX_CLICKS).optional(),
     without: UsedSchema.optional(),
     screenshot: z.boolean().optional(),
+    watch: z.array(z.number().positive().max(MAX_WATCHED)).max(MAX_MOMENTS).optional(),
+    timeline: TimelineSchema.optional(),
 });
 
 /** `session_id` is what the agent calls itself. */

@@ -412,3 +412,146 @@ export default function V() {
         assert.equal(await text({ without: ["lighting.color"] }), "false false");
     });
 });
+
+describe("Watching a view over time", needsBrowser, () => {
+    const TICKING = {
+        server_id: "host",
+        description: "Load",
+        input_schema: { type: "object", properties: {} },
+        output_schema: { type: "object", properties: { load: { type: "number" } }, required: ["load"] },
+        tiers: { full: { reduce: "full" as const } },
+        tier_order: ["full"],
+        attested: true,
+    };
+
+    /** A view that can follow a stream of readings. */
+    const watchWith = (body: string) => {
+        const world = setup();
+        world.gate.registry.register({ ...TICKING, id: "host.load", shape: "stream", labels: [] }, () => {
+            calls++;
+            throw new Error("Nothing real is read");
+        });
+        world.gate.planUnits({ units: { mood: view({ "host.load": {}, "home.light": {} }) } });
+        world.gate.changeDraft("mood", {
+            source: `import { useEffect, useState } from "react";
+import { load } from "@wyco/host";
+import { light } from "@wyco/home";
+export default function V() { ${body} }`,
+        });
+        return { ...world, attempt: async (trial: object) => (await world.post("/units/mood/try", trial)).body };
+    };
+
+    const READINGS = `
+        const [{ seen, high }, count] = useState({ seen: 0, high: 0 });
+        useEffect(() => {
+            const following = load().subscribe((l) => count((s) => ({ seen: s.seen + 1, high: l.load >= 90 ? s.high + 1 : 0 })));
+            return () => following.unsubscribe();
+        }, []);
+        return <p>{seen} readings, {high} high</p>;`;
+
+    it("sends values at their time, and says what changed since the last look", async () => {
+        const started = Date.now();
+        const { ok, view: seen } = await watchWith(READINGS).attempt({
+            watch: [60, 5.5, 20.5],
+            timeline: { "host.load": [{ at: 0, every: 1, value: { load: 20 } }, { at: 10, every: 1, value: { load: 95 } }] },
+        });
+        assert.equal(ok, true, JSON.stringify(seen));
+        assert.deepEqual(
+            seen.moments.map(({ at, shows }: { at: number; shows: string[] }) => [at, ...shows]),
+            [[5.5, "6 readings, 0 high"], [20.5, "21 readings, 11 high"], [60, "60 readings, 50 high"]],
+        );
+        assert.deepEqual(seen.moments[0].calls, [{ id: "host.load", input: {} }]);
+        assert.ok(!("pictures" in seen));
+        assert.ok(Date.now() - started < 20_000, "nobody waits for that minute");
+    });
+
+    it("moves timers, dates, frames and animations together", async () => {
+        const { view: seen } = await watchWith(`
+            const [text, show] = useState("");
+            useEffect(() => {
+                const [date, began] = [Date.now(), performance.now()];
+                let ticks = 0;
+                let frame = 0;
+                const draw = () => { frame = performance.now(); requestAnimationFrame(draw); };
+                draw();
+                const timer = setInterval(() => {
+                    ticks++;
+                    const width = getComputedStyle(document.querySelector(".bar")!).width;
+                    const passed = [Date.now() - date, new Date().getTime() - date, performance.now() - began];
+                    show([ticks, ...passed, width, frame > 0 && performance.now() - frame <= 50].join(" "));
+                }, 1000);
+                return () => clearInterval(timer);
+            }, []);
+            return <div>
+                <style>{"@keyframes grow { from { width: 0 } to { width: 100px } } .bar { animation: grow 10s linear both }"}</style>
+                <div className="bar" /><p>{text}</p>
+            </div>;`).attempt({ watch: [5.01, 30] });
+        const [early, late] = seen.moments.map(({ shows }: { shows: string[] }) => shows[0]!.split(" "));
+        assert.deepEqual([...early.slice(0, 4), early[5]], ["5", "5000", "5000", "5000", "true"]);
+        assert.ok(Math.abs(parseFloat(early[4]) - 50) <= 2, early[4]);
+        assert.deepEqual([late[0], late[4]], [late[1] / 1000 + "", "100px"]);
+    });
+
+    it("takes a picture of each moment, in which an animation stands where it is then", async () => {
+        const { view: seen } = await watchWith(`
+            return <div style={{ height: 100 }}>
+                <style>{"@keyframes redden { from { background: #000000 } to { background: #ff0000 } } .box { height: 100px; animation: redden 10s linear both }"}</style>
+                <div className="box">Hi</div>
+            </div>;`).attempt({ watch: [0.5, 5, 12], screenshot: true });
+        assert.ok(!("screenshot" in seen));
+        const reds = seen.pictures.map((picture: string) => parseInt(pixels(picture, [[300, 100]])[0]!.slice(1, 3), 16));
+        assert.equal(reds.length, 3);
+        assert.ok(reds[0] < 20 && Math.abs(reds[1] - 128) < 8 && reds[2] === 255, reds.join());
+    });
+
+    it("clicks first, and then watches what comes of it", async () => {
+        const { view: seen } = await watchWith(`
+            const [text, show] = useState("Ready");
+            const run = () => { show("Working"); light({ mode: "Movie" }).then(() => setTimeout(() => show("Done"), 8000)); };
+            return <div><p>{text}</p><button onClick={run}>Start</button></div>;`).attempt({ clicks: ["Start"], watch: [3, 9] });
+        assert.deepEqual(seen.clicks[0].shows, ["Working"]);
+        const [first, second] = seen.moments;
+        assert.deepEqual([first.shows[0], first.calls], ["Working", [{ id: "home.light", input: { mode: "Movie" } }]]);
+        assert.deepEqual([second.shows, second.no_longer_shows], [["Done"], ["Working"]]);
+    });
+
+    it("reports what goes wrong only later", async () => {
+        const body = (late: string) => `
+            const [isLate, setIsLate] = useState(false);
+            useEffect(() => { const t = setTimeout(() => setIsLate(true), 7000); return () => clearTimeout(t); }, []);
+            if (isLate) { ${late} }
+            return <p>Fine</p>;`;
+        const { ok, diagnostics, view: seen } = await watchWith(body(`throw new Error("Too late");`)).attempt({ watch: [1, 8] });
+        assert.deepEqual([ok, seen.status], [false, "broken"]);
+        assert.match(diagnostics.join("\n"), /Too late[\s\S]*Nothing is visible any more after 8 seconds/);
+
+        // Timers without a delay don't keep time from passing
+        const busy = await watchWith(`
+            const [n, set] = useState(0);
+            useEffect(() => { const again = () => { set((m) => m + 1); setTimeout(again, 0); }; again(); }, []);
+            return <p>{n > 500 ? "Many" : "Few"}</p>;`).attempt({ watch: [1] });
+        assert.deepEqual(busy.view.moments[0].shows, ["Many"]);
+    });
+
+    it("says what is wrong with the times", async () => {
+        const { attempt, post } = watchWith(`return <p>Hi</p>;`);
+        const problemsWith = async (trial: object) => (await attempt(trial)).diagnostics.join("\n");
+        const at = (...times: number[]) => times.map((second) => ({ at: second, value: { load: 1 } }));
+        assert.match(await problemsWith({ timeline: { "host.load": at(0) } }), /^timeline: say in `watch`/);
+        const watch = [1];
+        assert.match(await problemsWith({ watch, timeline: { "host.load": at(2, 1) } }), /"host\.load" needs a later `at`/);
+        assert.match(await problemsWith({ watch, timeline: { "home.light": at(0) } }), /"home\.light" isn't a stream/);
+        assert.match(await problemsWith({ watch, timeline: { "host.other": at(0) } }), /no access to "host\.other"/);
+        assert.match(await problemsWith({ watch, timeline: { "host.load": [{ at: 0, value: {} }] } }), /"host\.load" .*load/);
+        const often = [{ at: 0, every: 0.1, value: { load: 1 } }];
+        assert.match(await problemsWith({ watch: [600], timeline: { "host.load": often } }), /more than 5000 values/);
+        assert.equal((await post("/units/mood/try", { watch: [601] })).status, 400);
+        assert.equal((await post("/units/mood/try", { watch: [1, 2, 3, 4, 5, 6, 7] })).status, 400);
+    });
+
+    it("opens a view without motion everywhere else", async () => {
+        const body = `return <p>{matchMedia("(prefers-reduced-motion: reduce)").matches ? "Still" : "Moving"}</p>;`;
+        const { view: seen } = await watchWith(body).attempt({ watch: [1] });
+        assert.deepEqual([seen.text, seen.moments[0].shows], ["Still", ["Moving"]]);
+    });
+});

@@ -1,6 +1,7 @@
 import type { JsonSchema } from "@wyco/core";
 
-const START = Date.UTC(2026, 0, 5, 9);
+/** When made-up times start. */
+export const START = Date.UTC(2026, 0, 5, 9);
 const HOUR = 3_600_000;
 
 /** Uneven steps in [0, 1], so made-up numbers draw a line that moves. */

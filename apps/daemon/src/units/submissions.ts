@@ -4,7 +4,7 @@ import { environmentId, environmentToSave, type DescribedEnvironment } from "../
 import type { Draft, SubmitUpdateResult, UnitRecord, UnitVersion, WycoGate } from "../gate/gate.js";
 import { staysOff } from "../gate/turned-off.js";
 import { UnitError, type UnitSet } from "../gate/unit-set.js";
-import type { RenderChecker, RenderReport, TrialReport } from "../preview/render-check.js";
+import type { RenderChecker, RenderReport, TrialInput, TrialReport } from "../preview/render-check.js";
 import { buildUnit } from "./code.js";
 import { applyEdits } from "./edits.js";
 import { RevisionError, type RevisionProposal } from "./revisions.js";
@@ -21,6 +21,10 @@ export interface Attempt extends Pick<Draft, "source" | "input" | "sample_data">
     /** Optional parts to open a view without, by ID, as if the user had turned them off. */
     without?: string[];
     screenshot?: boolean;
+    /** When to look at a view, in seconds of its own time. */
+    watch?: number[];
+    /** When values arrive in a view that is watched. Not kept: it says what to look at, and not how the view opens. */
+    timeline?: TrialInput["timeline"];
 }
 
 export interface TryAnswer {
@@ -171,7 +175,8 @@ export class SubmissionQueue {
     }
 
     /** Builds the latest code of a unit. If that is a view, also uses it with made-up data. */
-    private async check(unitId: string, { clicks, without = [], screenshot, ...sent }: Attempt): Promise<TryAnswer> {
+    private async check(unitId: string, attempt: Attempt): Promise<TryAnswer> {
+        const { clicks, without = [], screenshot, watch, timeline, ...sent } = attempt;
         const { draft, latest } = this.gate.getUnit(unitId)!;
         let environment: DescribedEnvironment;
         try {
@@ -187,7 +192,8 @@ export class SubmissionQueue {
         const { input, sample_data: sampleData } = draft ?? sent;
         const built = await buildUnit(environment, latest.source!);
         const isView = environment.runs === "screen";
-        const problems = isView ? (this.renderChecker?.problemsWith(environment, { input, sampleData }) ?? []) : [];
+        const made = { input, sampleData, watch, timeline };
+        const problems = isView ? (this.renderChecker?.problemsWith(environment, made) ?? []) : [];
         const needed = without.filter((id) => staysOff([id], latest.manifest).length === 0);
         problems.push(...needed.map((id) => `without: "${id}" isn't marked as optional in the plan of this unit`));
         const diagnostics = [...built.diagnostics, ...problems];
@@ -201,7 +207,7 @@ export class SubmissionQueue {
         }
         const { look } = latest.manifest;
         const opened = { environment, bundle: built.code, title: unitTitle(unitId), look, input, sampleData };
-        const view = await this.renderChecker.tryOut({ ...opened, clicks, without, screenshot });
+        const view = await this.renderChecker.tryOut({ ...opened, clicks, without, screenshot, watch, timeline });
         if (view.status === "broken") {
             return { ok: false, diagnostics: [...(view.problems ?? []), UNUSABLE], ...warnings, view };
         }

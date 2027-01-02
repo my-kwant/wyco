@@ -785,6 +785,19 @@ Built on 2026-12-30, after an agent that made apps for real lights asked for bot
 * **A picture only if asked for,** since not every model can see one. In the first try it showed at once that titles and hints ran together, which the text alone didn't make plain.
 * **Only clicks so far.** An agent can't type, choose from a list or drag a slider.
 
+**Watching a view over time.** `wyco.try_unit` takes two more fields. `watch` says at which seconds to look at a view, and `timeline` when a stream sends what:
+
+```json
+{ "watch": [4, 16, 50], "timeline": { "host.gpu": [{ "at": 0, "every": 1, "value": … }, { "at": 5, "every": 1, "value": … }] } }
+```
+
+* **Time is made up too.** Scripts in the view's frame replace its clock before its code runs ([clock-script.ts](../apps/daemon/src/preview/clock-script.ts)). Timers, dates, animation frames and CSS animations go on together, and only when the daemon says so. Chrome's own virtual time doesn't reach a sandboxed frame.
+* **The answer says what each moment brought:** calls, lines of text and errors since the one before. With `screenshot` there is a picture of each. The same values give the same moments.
+* **Only the watched copy has that clock.** The usual check opens the view in real time first, as it has to notice a view that hangs.
+* **That check now opens views without motion.** It always asked for that, but what is set for a page didn't reach the frame, so a picture could show a transition halfway.
+* **A `timeline` isn't kept in the draft.** It says what to look at, and not how the view opens, so the check before an approval doesn't use it.
+* **Not covered:** the time stamps of events, `document.timeline`, and how smooth a view really is. Units in the background are still only built, and not run.
+
 ## Inputs, built
 
 Built on 2026-12-30, as the second part of [step 2](#step-2-planned). A background unit can take an input, or give one answer, and then each call has a run of its own:
