@@ -1,5 +1,6 @@
 /** What tests and other packages use of the daemon. `index.ts` starts it instead. */
 export { SubmissionQueue, type Attempt, type SubmissionAnswer, type TryAnswer } from "./units/submissions.js";
+export { codeInUse } from "./units/code.js";
 export { ProgramRunner } from "./units/programs.js";
 export { EnvironmentStore } from "./units/environment-store.js";
 export { RevisionError, RevisionStore, type RevisionErrorCode } from "./units/revisions.js";

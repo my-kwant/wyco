@@ -14,6 +14,8 @@ export type StateAccess = "read" | "read_write";
 export interface PartGrant {
     tier: string;
     confirm?: ConfirmationMode;
+    /** The user can turn it off. */
+    optional?: true;
 }
 
 /** One view or program, and everything it may use. */
@@ -31,8 +33,6 @@ export interface Part {
     units?: string[];
     /** Capabilities and documents it reaches through those. */
     through?: string[];
-    /** Capabilities the user cannot decline. */
-    required?: string[];
 }
 
 export interface UnitOutput {
@@ -93,8 +93,8 @@ function finish(app: AppDescription, problems: string[]): ReadResult {
     return problems.length > 0 ? { problems } : { app, problems: [] };
 }
 
-function grantOf({ tier, confirm }: PartGrant): PartGrant {
-    return confirm ? { tier, confirm } : { tier };
+function grantOf({ tier, confirm, optional }: { tier: string; confirm?: ConfirmationMode; optional?: boolean }): PartGrant {
+    return { tier, ...(confirm ? { confirm } : {}), ...(optional ? { optional } : {}) };
 }
 
 /** Descriptions do not change what a document may hold. */
@@ -129,12 +129,12 @@ const Unit = z
                         tier: z.string().optional(),
                         /** Asks the user before every call. Only for calls that change something. */
                         confirm: z.enum(["none", "per_invocation", "typed_confirm"]).optional(),
+                        /** True if the unit is still of use without it. The user can turn it off, and the code then finds undefined. */
+                        optional: z.boolean().optional(),
                     })
                     .strict(),
             )
             .default({}),
-        /** The names in `uses` that it cannot do without. The user can decline each of the others. */
-        required: z.array(z.string()).default([]),
         /**
          * Views that appear inside this one. Its code does not get their data, so they are not in `uses`.
          * An app with several windows is a view of its own that shows them.
@@ -168,9 +168,9 @@ function unitIdOf(app: AppDescription, part: Part): string {
 }
 
 function usesOf(part: Part): Unit["uses"] {
-    const capabilities = Object.entries(part.capabilities).map(([id, { tier, confirm }]) => [
+    const capabilities = Object.entries(part.capabilities).map(([id, { tier, ...rest }]) => [
         id,
-        { ...(tier === onlyTierOf(id) ? {} : { tier }), ...(confirm ? { confirm } : {}) },
+        { ...(tier === onlyTierOf(id) ? {} : { tier }), ...rest },
     ]);
     const files = Object.entries(part.state).map(([name, access]) => [name, { tier: access === "read" ? "read" : "write" }]);
     return Object.fromEntries([...capabilities, ...files, ...(part.units ?? []).map((id) => [id, {}])]);
@@ -187,15 +187,13 @@ function writeUnits(app: AppDescription): Units {
     }
 
     for (const part of app.parts) {
-        const uses = usesOf(part);
         result[unitIdOf(app, part)] = {
             purpose:
                 app.parts.length === 1
                     ? app.purpose
                     : `${part.kind === "view" ? "The window" : "The background program"} for ${part.app ?? app.name}`,
             runs: part.kind === "view" ? "screen" : "background",
-            uses,
-            required: part.required ?? Object.keys(uses),
+            uses: usesOf(part),
             ...(part.input ? { input: part.input } : {}),
             ...(part.output ? { output: part.output } : {}),
         } as Unit;
@@ -281,10 +279,9 @@ const units: ManifestForm = {
                 capabilities: {},
                 state: {},
                 units: usedUnits(id),
-                required: unit.required ?? [],
             };
 
-            for (const [name, { tier, confirm }] of Object.entries(unit.uses ?? {})) {
+            for (const [name, { tier, ...rest }] of Object.entries(unit.uses ?? {})) {
                 const tiers = state[name]
                     ? Object.keys(FILE_TIERS)
                     : Object.keys(OFFERS.find((offer) => offer.id === name)?.tiers ?? {});
@@ -298,7 +295,7 @@ const units: ManifestForm = {
                 } else if (state[name] && FILE_TIERS[chosen]) {
                     part.state[name] = FILE_TIERS[chosen];
                 } else if (!state[name] && chosen) {
-                    part.capabilities[name] = grantOf({ tier: chosen, confirm });
+                    part.capabilities[name] = grantOf({ tier: chosen, ...rest });
                 } else {
                     problems.push(
                         tiers.length > 0
@@ -308,9 +305,6 @@ const units: ManifestForm = {
                 }
             }
 
-            for (const name of part.required!.filter((name) => !unit.uses?.[name])) {
-                problems.push(`${id}.required: "${name}" is not in uses.`);
-            }
             for (const name of unit.shows ?? []) {
                 if (all[name]?.runs !== "screen") {
                     problems.push(`${id}.shows: there is no view "${name}".`);

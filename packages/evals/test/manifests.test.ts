@@ -54,7 +54,6 @@ describe("Grading the manifests of units", () => {
             view["nas.shares.list"].tier = "full";
             delete watcher["nas.metrics.watch"];
             watcher["nas.fan.setTargetTemp"] = { confirm: "per_invocation" };
-            units["nas-watcher"].required = [];
         });
         assert.deepEqual(mistakes.sort(), [
             "missing: watcher: nas.metrics.watch",
@@ -75,7 +74,6 @@ describe("Grading the manifests of units", () => {
         purpose: "A view",
         runs: "screen",
         uses,
-        required: Object.keys(uses),
         ...more,
     });
     const answer = (id: string, units: Manifest) => mistakesIn(id, (m) => { m.units = units; });
@@ -128,7 +126,7 @@ describe("Grading the manifests of units", () => {
         ]);
     });
 
-    it("notices a unit that was not used again, and a line the user cannot decline", () => {
+    it("notices a unit that was not used again, and a line the user cannot turn off", () => {
         assert.deepEqual(answer("reuse", { full: view(SHARES) }), [
             "too_much: nearly-full: nas.shares.list",
             "missing: nearly-full: the unit hot-shares",
@@ -137,18 +135,19 @@ describe("Grading the manifests of units", () => {
 
         const both = { ...SHARES, "nas.fan.setTargetTemp": {} };
         assert.deepEqual(answer("optional", { nas: view(both) }), [
-            "too_much: view: nas.fan.setTargetTemp cannot be declined",
+            "too_much: view: nas.fan.setTargetTemp cannot be turned off",
         ]);
-        assert.deepEqual(answer("optional", { nas: view(both, { required: [] }) }), [
-            "missing: view: nas.shares.list is not required",
+        const all = Object.fromEntries(Object.entries(both).map(([id, grant]) => [id, { ...grant, optional: true }]));
+        assert.deepEqual(answer("optional", { nas: view(all) }), [
+            "missing: view: nas.shares.list is optional, though nothing is left without it",
         ]);
+        assert.deepEqual(answer("keep-apart", { home: view(SHARES, { shows: ["sky"] }), sky: view({ "weather.hourly": { optional: true } }) }), []);
     });
 
     it("counts what a unit gets through another, and reading as part of writing a file", () => {
         const through = mistakesIn("view-and-program", (m) => {
             delete m.units["nas-view"].uses["nas.metrics.watch"];
             m.units["nas-view"].uses["nas-watcher"] = {};
-            m.units["nas-view"].required = [];
             m.units["nas-watcher"].output = { shape: "stream", schema: { type: "number" } };
         });
         assert.deepEqual(through, []);
@@ -168,7 +167,7 @@ describe("Grading the manifests of units", () => {
         assert.match(refusal("reuse", { a: view({ "nas.shares.list": {} }) }), /a\.uses: say which tier of "nas\.shares\.list": count, metadata_only, full/);
         assert.match(refusal("reuse", { a: view({ "nas.shares": {} }) }), /no capability, file or unit "nas\.shares"/);
         assert.match(refusal("saved-state", { a: view({ list: {} }), list: { purpose: "A list", file: {} } }), /which tier of "list": read, write/);
-        assert.match(refusal("reuse", { a: view(SHARES, { required: ["fan"] }) }), /a\.required: "fan" is not in uses/);
+        assert.match(refusal("reuse", { a: view(SHARES, { required: [] }) }), /a: Unrecognized key\(s\) in object: 'required'/);
         assert.match(refusal("reuse", { a: view({}, { shows: ["hot-shares"] }) }), /there is no view "hot-shares"/);
         assert.match(refusal("reuse", { a: view({ b: {} }), b: view(SHARES) }), /the unit "b" has no output/);
 

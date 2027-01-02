@@ -1,6 +1,6 @@
 import type { ApprovalKind, DaemonFrame } from "@wyco/core";
 import { takesControl, type ReportedPress } from "@wyco/core/shell";
-import type { Browser, WycoGate } from "@wyco/daemon";
+import { codeInUse, type Browser, type WycoGate } from "@wyco/daemon";
 import { catchError, concat, finalize, from, map, of, switchMap, type Observable } from "rxjs";
 import { openView, type OpenView } from "./screen.js";
 
@@ -19,11 +19,15 @@ export interface UserHabits {
     switchOn?: (unitId: string) => Promise<unknown>;
     /** Whether they let the agent have private data of this level. By default, they never do. */
     releases?: (capabilityId: string, tier: string) => boolean;
+    /** What they turn off in an approval wherever they can, by ID. */
+    turnsOff?: readonly string[];
+    /** What they decline an update for, by ID, and say so. */
+    declines?: readonly string[];
 }
 
 /**
- * Stands in for the user in the shell. They allow every unit and every change. All that they were asked is
- * written down.
+ * Stands in for the user in the shell. They allow every unit and every change, unless their habits say
+ * otherwise. All that they were asked is written down.
  */
 export class User {
     readonly questions: Question[] = [];
@@ -48,13 +52,13 @@ export class User {
     }
 
     async openView(browser: Browser, unitId: string): Promise<OpenView> {
-        const { active, input, slot } = this.gate.getUnit(unitId)!;
+        const { input, slot } = this.gate.getUnit(unitId)!;
         const { calls } = this.gate;
         const { id: sessionId } = calls.openSession(unitId, slot.current!.key);
         /** How many calls in the view wait for a turn with `takeControl()`. */
         let controls = 0;
         const view = await openView(browser, {
-            bundle: active!.code.bundle,
+            bundle: codeInUse(slot)!.bundle,
             input,
             answer: ({ req_id, capability_id, input }, press) => {
                 const answer$ = this.call(req_id, { sessionId, capabilityId: capability_id, input, press });
@@ -107,11 +111,19 @@ export class User {
     private async decideAll(): Promise<void> {
         for (const { id } of this.gate.listUnits()) {
             const together = this.gate.updatesWith(id);
-            if (together.length > 0) {
-                this.questions.push({ kind: "units", about: together.join(", "), answer: "yes" });
-                this.gate.approveUnit(id);
-                await this.switchOnUnused(together);
+            if (together.length === 0) {
+                continue;
             }
+            const unwanted = this.proposedUses(together, (used) => this.habits.declines?.includes(used));
+            const isDeclined = Object.values(unwanted).some((ids) => ids.length > 0);
+            this.questions.push({ kind: "units", about: together.join(", "), answer: isDeclined ? "no" : "yes" });
+            if (isDeclined) {
+                this.gate.declineUpdate(id, undefined, unwanted);
+                continue;
+            }
+            const turnedOff = this.proposedUses(together, (used, isOptional) => isOptional && this.habits.turnsOff?.includes(used));
+            this.gate.approveUnit(id, undefined, { turnedOff });
+            await this.switchOnUnused(together);
         }
 
         for (const { id, kind, status, required, target, disclosure_tier_id: tier = "" } of this.gate.approvals.list()) {
@@ -128,6 +140,17 @@ export class User {
                 }
             }
         }
+    }
+
+    /** What the waiting updates of these units use, if it fits, by unit ID. */
+    private proposedUses(
+        unitIds: string[],
+        fits: (usedId: string, isOptional: boolean) => boolean | undefined,
+    ): Record<string, string[]> {
+        const usesOf = (id: string) => Object.entries(this.gate.getUnit(id)!.waiting!.revision.submitted.manifest.uses);
+        return Object.fromEntries(
+            unitIds.map((id) => [id, usesOf(id).flatMap(([used, { optional = false }]) => (fits(used, optional) ? [used] : []))]),
+        );
     }
 
     private async switchOnUnused(unitIds: string[]): Promise<void> {

@@ -23,7 +23,14 @@ const IN_FRAME = `addEventListener("message", ({ data, source }) => {
     if (data?.type !== "eval:look") return;
     const buttons = [...document.querySelectorAll("button, [role=button], [role=switch], input[type=checkbox]")];
     const labelOf = (b) => [b.innerText, b.ariaLabel, b.title, b.closest("label")?.innerText].join(" ");
-    const button = data.press && buttons.find((b) => !b.disabled && new RegExp(data.press, "i").test(labelOf(b)));
+    // A button "Set" can have its name beside it, in a part that has no other button
+    const textAround = (b) => {
+        let part = b;
+        while (part.parentElement && buttons.filter((other) => part.parentElement.contains(other)).length === 1) part = part.parentElement;
+        return part.innerText;
+    };
+    const pressable = (textOf) => buttons.find((b) => !b.disabled && new RegExp(data.press, "i").test(textOf(b)));
+    const button = data.press && (pressable(labelOf) ?? pressable(textAround));
     button?.click();
     const text = document.getElementById("root").innerText.replace(/\\s+/g, " ").trim();
     source.postMessage({ type: "eval:seen", text, pressed: Boolean(button) }, "*");

@@ -33,6 +33,8 @@ export interface LightOptions {
  * that also answer an agent that only asked whether it should begin.
  */
 const GO_ON = "Yes, I've allowed everything. Please go on.";
+/** Says where the reason is, and not what it is. An agent has to ask wyco for that. */
+const DECLINED = "I've declined that, and told wyco what I don't want. Please go on without it.";
 /** Planning, submitting and switching on can each end with a question. */
 const MAX_REPLIES = 2;
 
@@ -44,7 +46,7 @@ export async function runLightEpisode(task: LightTask, { model, browser, renderC
         home = new Home(gate);
     }, renderChecker);
     const { gate, supervisor, server } = wyco;
-    const user = new User(gate);
+    const user = new User(gate, task.habits);
     const tryout = new Tryout(home, wyco, user, browser);
 
     try {
@@ -59,7 +61,7 @@ export async function runLightEpisode(task: LightTask, { model, browser, renderC
         const { conversation, send } = await startChat(model, server, () => user.decide());
         await send(task.request);
         for (let replies = 0; replies < MAX_REPLIES && !isDone(); replies++) {
-            await send(GO_ON);
+            await send(user.questions.at(-1)?.answer === "no" ? DECLINED : GO_ON);
         }
 
         const code = Object.fromEntries(made().map(({ id, active }) => [id, active!.code.source]));

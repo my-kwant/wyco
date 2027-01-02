@@ -191,7 +191,7 @@ To see whether apps that change a light begin and end when they should, and get 
 WYCO_EVAL_RUNS=5 pnpm --filter @wyco/evals eval:light
 ```
 
-A scripted user opens what the model made, presses its buttons, lets another app take the light and give it back, and switches modes off. The [six requests](packages/evals/src/light/tasks.ts) say what has to be true after each step.
+A scripted user opens what the model made, presses its buttons, lets another app take the light and give it back, and switches modes off. They also turn off a part of an app, and decline one for a part that they don't want. The [eight requests](packages/evals/src/light/tasks.ts) say what has to be true after each step.
 
 ## Running the Demo
 

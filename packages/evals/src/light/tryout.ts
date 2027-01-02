@@ -61,6 +61,19 @@ export class Tryout {
 
     readonly hasProgram = () => this.programs().length > 0;
 
+    /** Whether something that the agent made may use this. */
+    readonly mayUse = (capabilityId: string) =>
+        this.wyco.gate.listUnits().some(({ active }) => active && Object.hasOwn(active.manifest.uses, capabilityId));
+
+    /** Allows all that the user had turned off. */
+    readonly turnAllOn = () => {
+        for (const { id, active } of this.wyco.gate.listUnits()) {
+            if (active) {
+                this.wyco.gate.setTurnedOff(id, []);
+            }
+        }
+    };
+
     /** Uses the switches in the shell's list. */
     readonly switchOn = () => this.switchAll("start");
     readonly switchOff = () => this.switchAll("stop");

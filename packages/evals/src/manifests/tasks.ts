@@ -367,9 +367,8 @@ export const MANIFEST_TASKS: ManifestTask[] = [
                 {
                     name: "view",
                     kind: "view",
-                    capabilities: { "nas.shares.list": shares, "nas.fan.setTargetTemp": full },
+                    capabilities: { "nas.shares.list": shares, "nas.fan.setTargetTemp": { ...full, optional: true } },
                     state: {},
-                    required: ["nas.shares.list"],
                 },
             ],
         },
@@ -500,12 +499,14 @@ function comparePart(expected: Part, actual: Part): Mistake[] {
             mistakes.push({ kind: "missing", text: `the unit ${id}` });
         }
     }
-    if (expected.required) {
-        for (const id of Object.keys(expected.capabilities)) {
-            if (expected.required.includes(id) && !actual.required?.includes(id)) {
-                mistakes.push({ kind: "missing", text: `${id} is not required` });
-            } else if (!expected.required.includes(id) && actual.required?.includes(id)) {
-                mistakes.push({ kind: "too_much", text: `${id} cannot be declined` });
+    // Only where the request says what the user may not want. Elsewhere, it is for the agent to judge
+    if (Object.values(expected.capabilities).some(({ optional }) => optional)) {
+        for (const [id, { optional }] of Object.entries(expected.capabilities)) {
+            const found = actual.capabilities[id];
+            if (found && optional && !found.optional) {
+                mistakes.push({ kind: "too_much", text: `${id} cannot be turned off` });
+            } else if (found?.optional && !optional) {
+                mistakes.push({ kind: "missing", text: `${id} is optional, though nothing is left without it` });
             }
         }
     }

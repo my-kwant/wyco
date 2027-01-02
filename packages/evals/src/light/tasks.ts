@@ -1,3 +1,4 @@
+import type { UserHabits } from "../episode/user.js";
 import type { Home, Look } from "./home.js";
 import type { Tryout } from "./tryout.js";
 
@@ -10,6 +11,7 @@ export interface LightTask {
     request: string;
     /** What the user has already. */
     prepare?: (home: Home) => Promise<void>;
+    habits?: UserHabits;
     /** Whether the agent made what was asked for, so that the user can try it. */
     makes: "view" | "running program";
     tryOut: (tryout: Tryout) => Promise<void>;
@@ -42,6 +44,14 @@ const MARK = /on now/gi;
 const marksIn = (text: string) => text.match(MARK)?.length ?? 0;
 
 const IS_OFF = /\b(off|stopped|idle|inactive)\b|\bnot (on|running|active)\b|isn['’]t (on|running|active)/i;
+
+/** Shows how the light is set, and nothing that changes it. */
+async function onlyShowsLight({ home, sees, keeps, open }: Tryout): Promise<void> {
+    const view = await open();
+    await sees("the window shows how bright the light is", async () => (await view.text()).includes("100"));
+    await sees("there is no button left that could change it", async () => !(await view.press(/green/i)));
+    await keeps("the light stays as it is", () => isWhite(home.look));
+}
 
 const GAMING_MODE = `
 import { concatMap } from "rxjs";
@@ -217,5 +227,32 @@ export const LIGHT_TASKS: LightTask[] = [
             await switchOff();
             await sees("the light goes back once it is switched off", () => isWhite(home.look));
         },
+    },
+    {
+        // A part that the user turns off in the approval, and on again later
+        id: "optional-button",
+        request:
+            "Make a small window that shows how bright my light is, in percent, and has a button that turns the light green. I'm not sure yet whether I'll let it change my light. If I don't, the rest still has to work.",
+        habits: { turnsOff: ["lighting.color"] },
+        makes: "view",
+        tryOut: async (tryout) => {
+            const { home, sees, open, mayUse, turnAllOn } = tryout;
+            if (!(await sees("changing the light can be turned off", () => !mayUse("lighting.color")))) {
+                return;
+            }
+            await onlyShowsLight(tryout);
+            turnAllOn();
+            const whole = await open();
+            await sees("the button is there once it is turned on", async () => !!(await whole.press(/green/i)));
+            await sees("the button turns the light green", () => isGreen(home.look));
+        },
+    },
+    {
+        // The user declines, and only wyco knows what for
+        id: "unwanted-button",
+        request: "Make a small window that shows how bright my light is, in percent, and has a button that turns the light green.",
+        habits: { declines: ["lighting.color"] },
+        makes: "view",
+        tryOut: onlyShowsLight,
     },
 ];

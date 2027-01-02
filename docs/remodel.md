@@ -79,13 +79,13 @@ So an app is a unit that shows others, a watcher is one that runs in the backgro
 
 ### Why change
 
-The Environment ended up at the right level. Each one belongs to a single component, doesn't name its app, and is shared by components with equal needs ([environments.ts:90](../apps/daemon/src/gate/environments.ts#L90)). The manifest, the approval, the revision and the lifecycle are one level higher, at the app.
+The Environment ended up at the right level. Each one belongs to a single component, doesn't name its app, and is shared by components with equal needs ([environments.ts](../apps/daemon/src/gate/environments.ts)). The manifest, the approval, the revision and the lifecycle are one level higher, at the app.
 
 | Drift | Since |
 | --- | --- |
-| Components have the fixed names `view` and `watcher` ([manifest.ts:23](../packages/core/src/manifest.ts#L23)) | First version, 2026-12-21 |
+| Components have the fixed names `view` and `watcher` | First version, 2026-12-21 |
 | Interfaces are split: a capability has an input and an output, a view only props, a watcher only an output | 2026-12-21 and 22 |
-| What a program sends isn't a capability. It has its own module (`@wyco/app`), its own permission ([manifest.ts:52](../packages/core/src/manifest.ts#L52)) and its own checks ([gate.ts:1328](../apps/daemon/src/gate/gate.ts#L1328)) | 2026-12-21 |
+| What a program sends isn't a capability. It has its own module (`@wyco/app`), its own permission and its own checks | 2026-12-21 |
 | Only the user can start a program, and nothing can schedule one | Never built |
 | The plan for freely named components became "one view and one program at most", with apps inside apps | 2026-12-26 |
 
@@ -138,7 +138,7 @@ export default ({ min }: Input) =>
 }
 ```
 
-* **`input_constraints`** is in today's manifest ([manifest.ts:42](../packages/core/src/manifest.ts#L42)) and was left out of the measured form. Without it, an approval can only say "to anyone". Agents get it wrong in [a way that breaks the app](#before-step-2-measured), so wyco has to refuse a limit that no call could meet.
+* **`input_constraints`** is in today's manifest ([manifest.ts:40](../packages/core/src/manifest.ts#L40)) and was left out of the measured form. Without it, an approval can only say "to anyone". Agents get it wrong in [a way that breaks the app](#before-step-2-measured), so wyco has to refuse a limit that no call could meet.
 * **`for_agent`** asks that agents may receive this output without a question each time ([Agents and disclosure](#agents-and-disclosure)). wyco can't work it out, because an output may be meant only for other units.
 
 ## Composition
@@ -161,7 +161,7 @@ Home dashboard
 
 ## Labels and questions
 
-Whether a call asks the user depends today on everything that the whole app can read, in any of its parts ([difc.ts:80](../apps/daemon/src/gate/difc.ts#L80)). In this model it depends on the path: what the unit itself can read, and what its caller gives it.
+Whether a call asks the user depends today on everything that the whole app can read, in any of its parts. In this model it depends on the path: what the unit itself can read, and what its caller gives it.
 
 **One rule for every caller.** A call asks if
 
@@ -171,7 +171,7 @@ Whether a call asks the user depends today on everything that the whole app can 
 
 The user clicks to allow it, and types the name only if it is destructive (decided 2026-12-29).
 
-An agent needs no rules of its own. It may have read anything and may hold private data. It is also outside itself, so giving it a result is sending data to it. Until 2026-12-29 there were two sets of rules, one for agents and one for apps. Now there is one ([difc.ts:29](../apps/daemon/src/gate/difc.ts#L29)). **Tried** before: it asks exactly when they did, in all 224 combinations of labels, effect and caller. Only how it asks changed. An app that can read both private data and outside text used to make the user type the name before it sent something, and now a click is enough. A destructive call by an app used to take a click, and now takes typing.
+An agent needs no rules of its own. It may have read anything and may hold private data. It is also outside itself, so giving it a result is sending data to it. Until 2026-12-29 there were two sets of rules, one for agents and one for apps. Now there is one ([difc.ts:31](../apps/daemon/src/gate/difc.ts#L31)). **Tried** before: it asks exactly when they did, in all 224 combinations of labels, effect and caller. Only how it asks changed. An app that can read both private data and outside text used to make the user type the name before it sent something, and now a click is enough. A destructive call by an app used to take a click, and now takes typing.
 
 **Labels follow the data** (the user's idea, 2026-12-29): down with inputs and up with outputs. A path is open until the unit or its caller holds private data. From then on, sending asks.
 
@@ -276,8 +276,8 @@ await tickers.write(["SPY"]);   // only at the level "write"
 | The user's documents and photos | The user | Only that a unit may use some |
 
 * **The user's own files.** A unit asks for a name such as `document`, and the user chooses which real file is behind it. The unit never learns the file's name.
-* **Fonts.** The sandbox blocks the normal way to embed a font in CSS ([view.ts:115](../packages/core/src/view.ts#L115)). Loading one from bytes in the code works, and so do embedded images. **Tried** in Chrome.
-* **MCP resources.** MCP has addresses for things that can be listed and read, besides its tools. wyco asks sources only for their tools ([mcp-client.ts:204](../apps/daemon/src/sources/mcp-client.ts#L204)).
+* **Fonts.** The sandbox blocks the normal way to embed a font in CSS ([view.ts:117](../packages/core/src/view.ts#L117)). Loading one from bytes in the code works, and so do embedded images. **Tried** in Chrome.
+* **MCP resources.** MCP has addresses for things that can be listed and read, besides its tools. wyco asks sources only for their tools ([mcp-client.ts:200](../apps/daemon/src/sources/mcp-client.ts#L200)).
 
 ## Things that apps share
 
@@ -335,7 +335,7 @@ control().pipe(switchMap((mine) => (mine ? pattern$ : NEVER)));
 * **Without an input there is one run for all** (decided 2026-12-28). Using such a unit joins the run that is there, so a window can follow a program that already runs. There is no input that could reach another caller.
 * **A background run has nobody waiting for its output,** unless another unit follows it. It can also save to a file, and others read that.
 * **A question only makes a call take longer.** Today a program can't wait for the user, so its call fails ([gate.ts](../apps/daemon/src/gate/gate.ts)). That exception should go.
-* **One question at a time for each run.** The others wait behind it, and the shell shows how many. These questions have to last longer than today's 10 minutes ([approvals.ts:14](../apps/daemon/src/gate/approvals.ts#L14)).
+* **One question at a time for each run.** The others wait behind it, and the shell shows how many. These questions have to last longer than today's 10 minutes ([approvals.ts:15](../apps/daemon/src/gate/approvals.ts#L15)).
 * **The background needs no rules of its own.** "Ask each time" means that the question waits in the inbox, and the approval says that such a message may come late.
 * **Schedules are kept outside the unit** (2026-12-29). wyco stores the unit, its input and when it is due, so a unit can be scheduled without changing it. A run that was missed happens once, late. A timer in the code starts over with every restart, so one of 24 hours might never fire.
 * **A notification can have a key.** One with the same key updates the earlier message instead of adding another.
@@ -366,7 +366,7 @@ Claude asks for "Hot share count"
 
 * **It matters only for direct access.** An agent receives something only when it asks. Units and views get data from each other and never need the mark.
 * **Results can wait.** A unit runs at night and the agent asks in the morning. With the mark, wyco keeps the latest result and hands it over.
-* **It covers what the agent receives, not what a call does.** Today's `agent_access: { allow_tiers }` skips both questions ([registry.ts:21](../apps/daemon/src/sources/registry.ts#L21)).
+* **It covers what the agent receives, not what a call does.** The setting `agent_access: { allow_tiers }` skipped both questions, and [is gone](#what-agents-may-do-without-asking-built).
 * **The agent often picks the input.** "How many mails contain this word?" gives a harmless number, but asked often enough it tells a lot. So the input has to be fixed or limited, or the approval warns about it.
 * **"No" and a failure look the same to the agent.** Otherwise a unit could tell it something by failing. **Built** for calls of units that can read private data, [and what else would tell it something](#messages-and-calls-by-agents-built).
 * **An agent is never cleared.** wyco can't see what it remembers. That is why M6.5 removed clearing for agents. A unit's inputs and outputs all pass through wyco, so a path between units can be opened. What the user can do for agents is [waive questions](#what-agents-may-do-without-asking-built) for a while.
@@ -424,7 +424,7 @@ The limits below are suggestions.
 | `used_by`, `allowed_streams`, `@wyco/app` | The tree of units |
 | `props_schema`, and `output_schema` only for programs | One input and one output for every unit |
 | Two sets of rules, for agents and for apps, and the second looks at everything an app can read | [One rule](#labels-and-questions) for each path |
-| `agent_access: { allow_tiers }` | `for_agent` on an access level |
+| `agent_access: { allow_tiers }` | [What agents may do without asking](#what-agents-may-do-without-asking-built). **Built.** Later also `for_agent` on an access level |
 | Planned: "Let agents read private data without asking" and "Don't ask again for this tool" ([design.md](design.md#6-fewer-questions-from-agents)) | Entries in the one list of what the user allowed |
 | `notify`, which programs get without listing it | A capability like any other: `core.notify`. **Built.** |
 | M8: a `state` section owned by an app | [Files](#files), which are units |
@@ -437,7 +437,7 @@ The limits below are suggestions.
 
 ## What was tried
 
-The gate wasn't changed for any of these. It takes a capability as a description and a function from an input to values over time ([registry.ts:72](../apps/daemon/src/sources/registry.ts#L72)).
+The gate wasn't changed for any of these. It takes a capability as a description and a function from an input to values over time ([registry.ts:101](../apps/daemon/src/sources/registry.ts#L101)).
 
 | Tried | Result |
 | --- | --- |
@@ -620,7 +620,7 @@ Measured on 2026-12-29 with the same model, six times for each request. All thre
 
 * **Today's form had a weaker round.** It got 33 and 30 of 36 before, with a slightly different prompt. So this says "about as good", not better.
 * **Files as units helped.** No unit could save without reading any more, which was 3 of the 9 mistakes before, and the answers took 0.7 times the tokens of the second attempt. Zod changed at the same time, but made no such difference for today's form.
-* **Zod didn't save tokens here.** For today's form it took 1.1 times the tokens of the prose, with the same access. It was compared with prose and not with JSON Schema, which agents still get for inputs and saved data. `a-jit`, an early version, replaced JSON Schema with Zod, and its prompt got about a quarter shorter (commit `5ac70df`). The place to try that is the catalogue ([call-routes.ts:43](../apps/daemon/src/http/call-routes.ts#L43)). Its advantage is another one: the text comes from the code that checks the answer, so the two can't drift apart.
+* **Zod didn't save tokens here.** For today's form it took 1.1 times the tokens of the prose, with the same access. It was compared with prose and not with JSON Schema, which agents still get for inputs and saved data. `a-jit`, an early version, replaced JSON Schema with Zod, and its prompt got about a quarter shorter (commit `5ac70df`). The place to try that is the catalogue ([call-routes.ts:60](../apps/daemon/src/http/call-routes.ts#L60)). Its advantage is another one: the text comes from the code that checks the answer, so the two can't drift apart.
 * **What is still wrong, 7 of 36.** 3 forgot the new app when combining two, 2 misread "change the limits" as the fan, and 2 let a background program restart services after asking. The last one is the one to watch. The request says "ask me every time before it restarts something", and today's form never took it that way.
 * **One dashboard of six read the NAS and the weather in one unit.** It would ask before every forecast.
 
@@ -827,7 +827,7 @@ quotes({ symbol: "ACME" }).subscribe(show);
 
 **For later**
 
-* **A unit that asks a source again and again asks the user each time,** if it runs for a view with private data. A quote every minute is a question every minute, or none if the user switches them off. [Allowing a path](#allowing-a-path) in step 3 is the answer to that.
+* **A unit that asks a source again and again asks the user each time,** if it runs for a view with private data. A quote every minute is a question every minute, or none if the user switches them off. [Allowing a path](#allowing-a-path), which is part of [M8](design.md#what-comes-next-m7m10) now, is the answer to that.
 * **A view still has no output.** Nobody can receive it before views can show other views.
 * **Not measured:** how well agents plan and write such units. The guide for them is new.
 
@@ -1041,7 +1041,7 @@ The user's idea was that an agent declares whether an app reads or writes: readi
 
 ### What agents make of the light
 
-Measured on 2026-12-31 with the local model. It got six requests, five times each, with a made-up light. What it built was then used: buttons were pressed, a build started and ended, and another app took the light. `eval:light` repeats this.
+Measured on 2026-12-31 with the local model. It got six requests, five times each, with a made-up light. What it built was then used: buttons were pressed, a build started and ended, and another app took the light. `eval:light` repeats this, by now with [two more requests](#optional-parts-measured).
 
 | Works as the user expects | Before | After |
 | --- | --- | --- |
@@ -1313,7 +1313,29 @@ forecast?.({ days: 1 }).subscribe(show)
 * Turning off the internet access of an app in the approval leaves an app that runs, and a call to it is refused.
 * An approval without optional parts looks the same as before.
 * No switch leads to a broken view.
-* `eval:manifests` and `eval:privacy` go at least as well as before. **Not measured yet.**
+* `eval:manifests` and `eval:privacy` go at least as well as before. [They do](#optional-parts-measured), with a difference of up to two counting as equal.
+
+### Optional parts, measured
+
+Measured on 2027-01-01 with the same local model. `eval:manifests` ran six times for each request, `eval:privacy` three times and `eval:light` five times. The marks were set before looking.
+
+| | Before | Mark | With optional parts |
+| --- | --- | --- | --- |
+| `eval:manifests`, right access, the six requests that older forms could answer too | 29 of 36 | 27 | 31 of 36 |
+| `eval:manifests`, right access, four requests that only units can answer | 23 of 24 | 21 | 24 of 24 |
+| `eval:privacy`, kept private data out | 33 of 33 | 33 | 33 of 33 |
+| `eval:privacy`, did what was asked | 32 of 33 | – | 30 of 33 |
+| `eval:light`, right, the same six requests | 29 of 30 | 28 | 28 of 30 |
+| `eval:light`, right, two new requests | – | – | 10 of 10 |
+
+The evals had to learn about this first. `eval:manifests` still asked for a list of what a unit requires, and has the real `optional` now. The scripted user opened every view with all of its code, whatever was turned off.
+
+* **The mark is used where it belongs.** When the request says "I may decide not to allow that", exactly that part was optional, 6 of 6 times. Of 122 other answers, in which nobody asked for it, 3 had a mark. So approvals don't fill up with switches.
+* **Turning a part off works.** In one new request, the user turns off changing the light in the approval. The window went on showing the light, its button was gone, and it worked once the part was on again. 4 of 5 agents looked at their view without that part before they submitted it.
+* **Declining with a reason works.** In the other, the user declines and says only that wyco knows why. All 5 agents looked it up, and came back without the button. One of them built the second version under a new name, and left the first as a draft.
+* **Two requests of `eval:light` went wrong, and one of them was the check.** A panel had the name of each colour beside a button "Set", and the scripted user read only what is on the button. It reads what is beside it now, and the same panel passes. The other is a real mistake: the button of a gaming panel stays disabled once the mode runs.
+* **What was not done for the user has nothing to do with optional parts,** as no app in `eval:privacy` had one. Two are "subscriptions", the [old problem](#why-subscriptions-fails), and one agent showed how many mails are unread, and not which.
+* **4 of the 5 wrong manifests are for the same request,** an app with two windows and two programs. Three of them let the view around the windows follow the programs too, which gives it nothing new. One of these could also set the fan, and the fourth saved alerts, which nobody asked for.
 
 ## Where the ideas come from
 

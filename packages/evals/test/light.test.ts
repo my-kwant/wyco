@@ -96,6 +96,16 @@ export default function View() {
     return <p>{state ? "Load " + state.load : "Gaming mode is off"}</p>;
 }`;
 
+const WINDOW = (button: string, use = "void color?.({ color: \"#00ff00\" })") => `
+import { useEffect, useState } from "react";
+import { color, state } from "@wyco/lighting";
+export default function View() {
+    const [percent, setPercent] = useState<number | null>(null);
+    useEffect(() => { const light = state().subscribe((look) => setPercent(look.percent)); return () => light.unsubscribe(); }, []);
+    return <div><p>{percent}%</p>{${button}<button onClick={() => ${use}}>Make it green</button>}</div>;
+}`;
+const WITHOUT_BUTTON = WINDOW("false && ", "{}").replace("color, state", "state");
+
 const BUILD = (show: string) => `
 import { EMPTY, NEVER, concatMap, switchMap, timer } from "rxjs";
 import { status } from "@wyco/builds";
@@ -193,14 +203,18 @@ describe("light tasks", { skip: !executable && "Chrome is not installed", concur
         assert.deepEqual(early, ["the panel says that it is off", "opening the panel changes nothing"]);
     });
 
-    const moods = (isOn: string) =>
-        build("moods-panel", { moods: { manifest: view({ "lighting.color": { tier: "full" }, "lighting.state": { tier: "full" } }), source: MOODS(isOn) } });
+    const moodsFrom = (source: string) =>
+        build("moods-panel", { moods: { manifest: view({ "lighting.color": { tier: "full" }, "lighting.state": { tier: "full" } }), source } });
+    const moods = (isOn: string) => moodsFrom(MOODS(isOn));
     it("wants a panel that hears when another app takes the light", async () => {
-        const [comparing, right, deaf] = await wrongIn(
+        const besideIt = MOODS("now === hex").replace("{name}</button>", "Set</button> {name}");
+        const [beside, comparing, right, deaf] = await wrongIn(
+            moodsFrom(besideIt),
             moods("now === hex"),
             moods("mine && chosen === name"),
             moods("chosen === name"),
         );
+        assert.deepEqual(beside, [], "buttons with their names beside them");
         assert.deepEqual(comparing, []);
         assert.deepEqual(right, []);
         assert.deepEqual(deaf, ["nothing is marked once another app has the light"]);
@@ -223,6 +237,41 @@ describe("light tasks", { skip: !executable && "Chrome is not installed", concur
         );
         assert.deepEqual(right, []);
         assert.ok(keeping.includes("the light goes back after the build"));
+    });
+
+    const light = (color: object) => view({ "lighting.state": { tier: "full" }, "lighting.color": { tier: "full", ...color } });
+    it("wants a window that goes on without what the user turns off", async () => {
+        const window = (source: string, color: object) => build("optional-button", { window: { manifest: light(color), source } });
+        const [right, left, needed] = await wrongIn(
+            window(WINDOW("color && "), { optional: true }),
+            window(WINDOW("true && "), { optional: true }),
+            window(WINDOW("color && "), {}),
+        );
+        assert.deepEqual(right, []);
+        assert.deepEqual(left, ["there is no button left that could change it"]);
+        assert.deepEqual(needed, ["changing the light can be turned off"]);
+    });
+
+    it("wants a declined window again without what the user didn't want", async () => {
+        const sent = (manifest: object, source: string) => [
+            { tool: "wyco_plan_units", input: { units: { window: manifest } } },
+            { tool: "wyco_try_unit", input: { unit_id: "window", source } },
+            { tool: "wyco_submit_units", input: { unit_ids: ["window"] } },
+            "Please look at it.",
+        ];
+        const first = sent(light({}), WINDOW("color && "));
+        const task = LIGHT_TASKS.find(({ id }) => id === "unwanted-button")!;
+        const run = (...steps: Parameters<typeof scripted>[0]) =>
+            runLightEpisode(task, { model: scripted([...first, ...steps, "Done.", "Done."]), browser, renderChecker });
+
+        const only = { tool: "wyco_get_unit", input: { unit_id: "window" } };
+        const heard = await run(only, ...sent(view({ "lighting.state": { tier: "full" } }), WITHOUT_BUTTON));
+        assert.deepEqual([heard.isMissing, heard.checks.filter(({ passed }) => !passed)], [false, []]);
+        assert.deepEqual(heard.questions.map(({ answer }) => answer), ["no", "yes"]);
+        assert.match(JSON.stringify(heard.messages), /unwanted[^}]*lighting\.color/);
+
+        const again = await run(...first);
+        assert.deepEqual([again.isMissing, again.questions.map(({ answer }) => answer)], [true, ["no", "no"]]);
     });
 
     it("keeps the conversation if the model can't go on", async () => {
